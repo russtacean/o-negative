@@ -27,7 +27,7 @@ test "line suppression above fn silences ON101 with zero ON203" {
     assert parsed.suppressions[0].scope == SuppressionScope.Line
     assert parsed.suppressions[0].comment_line == 3
     assert parsed.suppressions[0].target_line == 4
-    assert parsed.suppressions[0].rules == ["ON101"]
+    assert parsed.suppressions[0].rules == [.Valid(.Rule(.ON101))]
     assert parsed.suppressions[0].reason == "flat dispatch table"
 
     let findings: Vec<Finding> = [make_test_finding(.ON101, 4)]
@@ -52,7 +52,7 @@ test "inline trailing suppression silences ON301 on same line" {
     assert parsed.suppressions[0].scope == SuppressionScope.Line
     assert parsed.suppressions[0].comment_line == 4
     assert parsed.suppressions[0].target_line == 4
-    assert parsed.suppressions[0].rules == ["ON301"]
+    assert parsed.suppressions[0].rules == [.Valid(.Rule(.ON301))]
     assert parsed.suppressions[0].reason == "intentional owned copy"
 
     let findings: Vec<Finding> = [make_test_finding(.ON301, 4)]
@@ -81,7 +81,7 @@ test "allow-file suppression silences ON103 anywhere in file" {
     assert parsed.suppressions[0].scope == SuppressionScope.File
     assert parsed.suppressions[0].comment_line == 1
     assert parsed.suppressions[0].target_line == 0
-    assert parsed.suppressions[0].rules == ["ON103"]
+    assert parsed.suppressions[0].rules == [.Valid(.Rule(.ON103))]
     assert parsed.suppressions[0].reason == "generated code"
 
     let findings: Vec<Finding> = [
@@ -126,7 +126,7 @@ test "comma-separated multiple rules and slug selectors work" {
     let parsed = parse_suppressions(ast)
     assert parsed.findings.is_empty()
     assert parsed.suppressions.len() == 1
-    assert parsed.suppressions[0].rules == ["ON101", "deep_nesting"]
+    assert parsed.suppressions[0].rules == [.Valid(.Rule(.ON101)), .Valid(.Rule(.ON102))]
 
     let findings: Vec<Finding> = [
         make_test_finding(.ON101, 4)
@@ -267,4 +267,57 @@ test "non-oneg comments and doc comments are ignored" {
     let parsed = parse_suppressions(ast)
     assert parsed.suppressions.is_empty()
     assert parsed.findings.is_empty()
+}
+
+test "ON203 reports per-selector unused rules including unknown selectors" {
+    let src = """
+        namespace demo
+
+        // oneg: allow(ON101, ON999) -- mixed valid and unknown
+        pub fn mixed_unknown() -> u64 { 1 }
+
+        // oneg: allow(ON101, ON102) -- only ON101 fires
+        pub fn mixed_valid() -> u64 { 2 }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.findings.is_empty()
+    assert parsed.suppressions.len() == 2
+    assert parsed.suppressions[0].rules == [.Valid(.Rule(.ON101)), .Unknown("ON999")]
+
+    let findings: Vec<Finding> = [
+        make_test_finding(.ON101, 4)
+        make_test_finding(.ON101, 7)
+    ]
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    assert suppressed == 2
+    assert remaining.len() == 2
+    assert remaining[0].code == "ON203"
+    assert remaining[0].span.start_line == 3
+    assert remaining[0].message.contains("(ON999)")
+    assert !remaining[0].message.contains("ON101")
+    assert remaining[1].code == "ON203"
+    assert remaining[1].span.start_line == 6
+    assert remaining[1].message.contains("(ON102)")
+    assert !remaining[1].message.contains("ON101")
+}
+
+test "ON202 fires on malformed unclosed allow parenthesis" {
+    let src = """
+        namespace demo
+
+        // oneg: allow(ON101 -- typo missing close paren
+        pub fn a() -> u64 { 1 }
+
+        // oneg: allow(
+        pub fn b() -> u64 { 2 }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.suppressions.is_empty()
+    assert parsed.findings.len() == 2
+    assert parsed.findings[0].code == "ON202"
+    assert parsed.findings[0].span.start_line == 3
+    assert parsed.findings[1].code == "ON202"
+    assert parsed.findings[1].span.start_line == 6
 }

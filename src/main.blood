@@ -6,25 +6,32 @@ pub struct CliError {
     pub message: str
 }
 
+/// Output serialization format for CLI commands.
+@derive(Copy, Eq, Show)
+pub enum OutputFormat {
+    Text
+    Json
+}
+
 /// Parsed options for `oneg check`.
 @derive(Eq, Show)
 pub struct CheckOptions {
     pub paths: Vec<str> = []
-    pub json: bool = false
+    pub format: OutputFormat = .Text
     pub diff_ref: Option<str> = .None
     pub max_findings: u64 = 0
     pub strict: bool = false
     pub config_path: Option<str> = .None
     pub max_complexity: Option<u64> = .None
-    pub allow: Vec<str> = []
-    pub deny: Vec<str> = []
+    pub allow: Vec<RuleSpec> = []
+    pub deny: Vec<RuleSpec> = []
 }
 
 /// Top-level CLI command parsed from command-line arguments.
 @derive(Eq, Show)
 pub enum CliCommand {
     Check(CheckOptions)
-    Rules(bool)
+    Rules(OutputFormat)
     Explain(str)
     Help
     Version
@@ -72,9 +79,6 @@ priv fn reject_bool_flag_value(flag: str, inline_val: Option<str>) fails { CliEr
 
 priv fn take_flag_value(args: Vec<str>, mut idx: u64, flag: str, inline_val: Option<str>) -> str fails { CliError } {
     if inline_val is .Some(val) {
-        if val.starts_with("-") {
-            fail CliError { message: "flag '$flag' requires a value, got '$val'" }
-        }
         return val.clone()
     }
     if idx + 1 >= args.len() {
@@ -95,10 +99,10 @@ priv fn parse_u64_flag(flag: str, raw: str) -> u64 fails { CliError } {
     }
 }
 
-priv fn take_rule_spec_flag(args: Vec<str>, mut idx: u64, flag: str, inline_val: Option<str>) -> str fails { CliError } {
-    let spec = take_flag_value(args, mut idx, flag, inline_val)?
-    if !is_valid_rule_or_group(spec) {
-        fail CliError { message: "invalid rule or group '$spec' for '$flag'" }
+priv fn take_rule_spec_flag(args: Vec<str>, mut idx: u64, flag: str, inline_val: Option<str>) -> RuleSpec fails { CliError } {
+    let raw = take_flag_value(args, mut idx, flag, inline_val)?
+    let .Some(spec) = parse_rule_spec(raw) else {
+        fail CliError { message: "invalid rule or group '$raw' for '$flag'" }
     }
     spec
 }
@@ -108,7 +112,7 @@ priv fn apply_check_flag(args: Vec<str>, mut idx: u64, arg: str, mut opts: Check
     match flag {
         "--json" => {
             reject_bool_flag_value("--json", inline_val)?
-            opts.json = true
+            opts.format = .Json
         }
         "--strict" => {
             reject_bool_flag_value("--strict", inline_val)?
@@ -166,17 +170,17 @@ priv fn parse_check_args(args: Vec<str>) -> CliCommand fails { CliError } {
 }
 
 priv fn parse_rules_args(args: Vec<str>) -> CliCommand fails { CliError } {
-    let as_json = false
+    let format = OutputFormat.Text
     for idx in 1..args.len() {
         let arg = args[idx]
         match arg {
             "--help" | "-h" => return .Help
-            "--json" => as_json = true
+            "--json" => format = .Json
             _ if arg.starts_with("-") => fail CliError { message: "unknown flag '$arg' for 'rules'" }
             _ => fail CliError { message: "unexpected argument '$arg' for 'rules'" }
         }
     }
-    .Rules(as_json)
+    .Rules(format)
 }
 
 priv fn parse_explain_args(args: Vec<str>) -> CliCommand fails { CliError } {
@@ -213,11 +217,9 @@ priv fn parse_cli_args(args: Vec<str>) -> CliCommand fails { CliError } {
     }
 }
 
-priv fn apply_cli_overrides(base: Config, opts: CheckOptions) -> Config {
-    let cfg = base.clone()
+priv fn apply_cli_overrides(move cfg: Config, opts: CheckOptions) -> Config {
     cfg.thresholds.cognitive_complexity = opts.max_complexity ?? cfg.thresholds.cognitive_complexity
     cfg.allow.append_cloned(opts.allow)
-    cfg.deny.append_cloned(opts.deny)
     cfg.cli_deny.append_cloned(opts.deny)
     cfg
 }
@@ -247,8 +249,15 @@ priv fn resolve_start_dir(paths: Vec<str>) -> str needs { std.sys.Fs } {
     first.clone()
 }
 
+priv fn resolve_git_target_dir(paths: Vec<str>) -> str needs { std.sys.Fs } {
+    if !paths.is_empty() && std.path.is_abs(paths[0]) {
+        return resolve_start_dir(paths)
+    }
+    "."
+}
+
 priv fn absolutize_dir(dir: str, cwd: Option<str>) -> str {
-    if dir.starts_with("/") {
+    if std.path.is_abs(dir) {
         return std.path.normalize(dir)
     }
     if cwd is .Some(base) {
@@ -271,20 +280,28 @@ priv fn load_effective_config(opts: CheckOptions) -> Config needs { std.sys.Fs, 
             ConfigError { path, message } => fail CliError { message: "config error in '$path': $message" }
         }
     }
-    apply_cli_overrides(base, opts)
+    apply_cli_overrides(move base, opts)
+}
+
+priv fn resolve_diff_context(
+    opts: CheckOptions
+) -> (Option<Set<str>>, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { CliError } {
+    if opts.diff_ref is .Some(git_ref) {
+        let git_dir = resolve_git_target_dir(opts.paths)
+        let (changed, canonical_cwd) = git_changed_files(git_ref, git_dir) catch {
+            WalkError { message, .. } => fail CliError { message: message }
+        }
+        return (.Some(move changed), canonical_cwd)
+    }
+    (.None, std.sys.Env.var("PWD") ?? "")
 }
 
 priv fn run_check_command(opts: CheckOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { CliError } {
     let cfg = load_effective_config(opts)?
     let files = discover_blood_files(opts.paths, cfg) catch {
-        std.sys.IoError { .. } => fail CliError { message: "failed to read target path(s)" }
+        WalkError { message, .. } => fail CliError { message: message }
     }
-
-    let changed_files: Option<Set<str>> = if opts.diff_ref is .Some(git_ref) {
-        .Some(git_changed_files(git_ref)?)
-    } else {
-        .None
-    }
+    let (changed_files, cwd) = resolve_diff_context(opts)?
 
     let asts: Vec<FileAst> = Vec.with_capacity(files.len())
     for file_path in files {
@@ -295,14 +312,12 @@ priv fn run_check_command(opts: CheckOptions) -> u8 needs { std.sys.Fs, std.sys.
         asts.push(parse_file(file_path, src))
     }
 
-    let cwd = std.sys.Env.var("PWD") ?? ""
     let (all_findings, suppressed_count) = check_sources_with_cwd(asts, cfg, changed_files, cwd)
     let (emitted, summary, ok) = build_report_state(all_findings, files.len(), suppressed_count, opts.max_findings, opts.strict)
 
-    let output = if opts.json {
-        format_json_report(emitted, summary, ok)
-    } else {
-        format_text_report(emitted, summary)
+    let output = match opts.format {
+        .Json => format_json_report(emitted, summary, ok)
+        .Text => format_text_report(emitted, summary)
     }
     write_stdout(output)?
 
@@ -320,12 +335,11 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.P
             write_stdout("oneg $ONEG_VERSION\n")?
             0
         }
-        .Rules(as_json) => {
+        .Rules(format) => {
             let rules = all_rules()
-            let out = if as_json {
-                format_rules_json(rules)
-            } else {
-                format_rules_text(rules)
+            let out = match format {
+                .Json => format_rules_json(rules)
+                .Text => format_rules_text(rules)
             }
             write_stdout(out)?
             0

@@ -42,14 +42,14 @@ test "parse_cli_args parses check with all flags" {
     let cmd = parse_cli_args(args)?
     match cmd {
         .Check(opts) => {
-            assert opts.json
+            assert opts.format == OutputFormat.Json
             assert opts.diff_ref == .Some("main")
             assert opts.max_findings == 10
             assert opts.strict
             assert opts.config_path == .Some("custom.toml")
             assert opts.max_complexity == .Some(25)
-            assert opts.allow.len() == 1 && opts.allow[0] == "ON304"
-            assert opts.deny.len() == 1 && opts.deny[0] == "ON403"
+            assert opts.allow.len() == 1 && opts.allow[0] == RuleSpec.Rule(.ON304)
+            assert opts.deny.len() == 1 && opts.deny[0] == RuleSpec.Rule(.ON403)
             assert opts.paths.len() == 2 && opts.paths[0] == "src" && opts.paths[1] == "pkg/foo.blood"
         }
         _ => assert false
@@ -61,7 +61,7 @@ test "parse_cli_args defaults check path to dot" {
     match cmd {
         .Check(opts) => {
             assert opts.paths.len() == 1 && opts.paths[0] == "."
-            assert !opts.json
+            assert opts.format == OutputFormat.Text
             assert !opts.strict
             assert opts.max_findings == 0
         }
@@ -71,10 +71,10 @@ test "parse_cli_args defaults check path to dot" {
 
 test "parse_cli_args parses rules, explain, help, and version" {
     let r1 = parse_cli_args(["rules"])?
-    assert r1 == CliCommand.Rules(false)
+    assert r1 == CliCommand.Rules(.Text)
 
     let r2 = parse_cli_args(["rules", "--json"])?
-    assert r2 == CliCommand.Rules(true)
+    assert r2 == CliCommand.Rules(.Json)
 
     let e1 = parse_cli_args(["explain", "ON101"])?
     assert e1 == CliCommand.Explain("ON101")
@@ -174,13 +174,24 @@ test "format_json_report emits schema_version 1 with escaping and truncation cou
         truncated: 3
     }
     let json = format_json_report([f], summary, false)
-    assert json.contains("\"schema_version\": 1")
-    assert json.contains("\"ok\": false")
-    assert json.contains("\"files\": 2, \"warnings\": 3, \"advice\": 1, \"suppressed\": 2, \"shown\": 1, \"truncated\": 3")
-    assert json.contains("\"code\": \"ON201\"")
-    assert json.contains("\"line\": 7")
-    assert json.contains("\"col\": 3")
-    assert json.contains("\"message\": \"missing \\\"reason\\\"\\nline2\"")
+    let raw = std.bytes.of_str(json)
+    let root = std.json.Cursor.new(raw)
+    assert root.field("schema_version")?.as_u64()? == 1
+    assert !root.field("ok")?.as_bool()?
+
+    let sum_c = root.field("summary")?
+    assert sum_c.field("files")?.as_u64()? == 2
+    assert sum_c.field("warnings")?.as_u64()? == 3
+    assert sum_c.field("advice")?.as_u64()? == 1
+    assert sum_c.field("suppressed")?.as_u64()? == 2
+    assert sum_c.field("shown")?.as_u64()? == 1
+    assert sum_c.field("truncated")?.as_u64()? == 3
+
+    let first = root.field("findings")?.index(0)?
+    assert first.field("code")?.as_str()? == "ON201"
+    assert first.field("line")?.as_u64()? == 7
+    assert first.field("col")?.as_u64()? == 3
+    assert first.field("message")?.as_str()? == "missing \"reason\"\nline2"
 }
 
 test "format_rules_text, format_rules_json, and format_explain_text" {
@@ -230,7 +241,7 @@ test "check_sources evaluates suppressions, config allow/deny, and diff filterin
 
     // Allow ON203 via config
     let cfg_allow = default_config()
-    cfg_allow.allow.push("ON203")
+    cfg_allow.allow.push(.Rule(.ON203))
     let (findings_allowed, _) = check_sources([ast_a, ast_b], cfg_allow, .None)
     assert findings_allowed.len() == 2
     for f in findings_allowed {
@@ -255,7 +266,7 @@ test "build_report_state caps findings and respects strict mode" {
 
     // cfg.deny promotes Advice -> Warn
     let cfg_deny = default_config()
-    cfg_deny.deny.push("ON403")
+    cfg_deny.deny.push(.Rule(.ON403))
     let promoted = apply_config_policy(cfg_deny, [adv])
     assert promoted.len() == 1
     assert promoted[0].severity == Severity.Warn
@@ -348,13 +359,28 @@ test "parse_cli_args supports --flag=value, -- separator, and rejects flag-like 
             assert opts.max_findings == 7
             assert opts.config_path == .Some("ci/oneg.toml")
             assert opts.max_complexity == .Some(18)
-            assert opts.allow.len() == 1 && opts.allow[0] == "ON304"
-            assert opts.deny.len() == 1 && opts.deny[0] == "ON403"
+            assert opts.allow.len() == 1 && opts.allow[0] == RuleSpec.Rule(.ON304)
+            assert opts.deny.len() == 1 && opts.deny[0] == RuleSpec.Rule(.ON403)
             assert opts.paths.len() == 2
             assert opts.paths[0] == "--literal-file.blood"
             assert opts.paths[1] == "-dash.blood"
         }
         _ => assert false
+    }
+
+    // Inline `--flag=val` allows values starting with `-`
+    let cmd_dash_cfg = parse_cli_args(["check", "--config=-custom.toml"])?
+    match cmd_dash_cfg {
+        .Check(opts) => assert opts.config_path == .Some("-custom.toml")
+        _ => assert false
+    }
+
+    // Inline negative integer reaches parse_u64_flag for a clear integer error
+    let res_neg = try parse_cli_args(["check", "--max-findings=-5"])
+    assert res_neg.is_err()
+    if res_neg is .Err(e) {
+        assert e.message.contains("non-negative integer")
+        assert e.message.contains("-5")
     }
 
     // Reject `--diff --json` (value starting with `-`)
@@ -381,16 +407,18 @@ allow = ["ON403"]
     let (base_cfg, _) = parse_config_str("oneg.toml", toml_text, default_config())?
     let opts = CheckOptions {
         paths: ["."]
-        json: false
+        format: .Text
         diff_ref: .None
         max_findings: 0
         strict: false
         config_path: .None
         max_complexity: .None
         allow: []
-        deny: ["ON403", "ON206"]
+        deny: [.Rule(.ON403), .Rule(.ON206)]
     }
-    let eff_cfg = apply_cli_overrides(base_cfg, opts)
+    let eff_cfg = apply_cli_overrides(move base_cfg, opts)
+    assert eff_cfg.deny.is_empty()
+    assert eff_cfg.cli_deny.len() == 2
 
     let f_allow = make_cli_test_finding(.ON403, "src/foo_tests.blood", 1, 1, "t1", "m1", "h1")
     let f_pfi = make_cli_test_finding(.ON206, "src/foo_tests.blood", 2, 1, "t2", "m2", "h2")
@@ -398,4 +426,36 @@ allow = ["ON403"]
     assert kept.len() == 2
     assert kept[0].code == "ON403" && kept[0].severity == Severity.Warn
     assert kept[1].code == "ON206" && kept[1].severity == Severity.Warn
+}
+
+test "sort_findings breaks ties by end position and message" {
+    let f_b = make_finding(
+        .ON501
+        "a.blood"
+        Span { start_line: 10, start_col: 1, end_line: 10, end_col: 15 }
+        "f"
+        "second message"
+        "hint"
+    )
+    let f_a = make_finding(
+        .ON501
+        "a.blood"
+        Span { start_line: 10, start_col: 1, end_line: 10, end_col: 15 }
+        "f"
+        "first message"
+        "hint"
+    )
+    let f_shorter = make_finding(
+        .ON501
+        "a.blood"
+        Span { start_line: 10, start_col: 1, end_line: 10, end_col: 8 }
+        "f"
+        "zzz"
+        "hint"
+    )
+    let xs: Vec<Finding> = [f_b, f_a, f_shorter]
+    sort_findings(mut xs)
+    assert xs[0].span.end_col == 8
+    assert xs[1].message == "first message"
+    assert xs[2].message == "second message"
 }

@@ -270,9 +270,9 @@ test "pipeline: suppression, per-file-ignores, deny promotion, truncation, and v
     let cfg = default_config()
     cfg.per_file_ignores.push(PerFileIgnore {
         pattern: "*_tests.blood"
-        rules: ["ON204"]
+        rules: [.Rule(.ON204)]
     })
-    cfg.deny.push("ON303")
+    cfg.deny.push(.Rule(.ON303))
 
     let (all_findings, suppressed_count) = check_sources(asts, cfg, .None)
     assert suppressed_count == 1

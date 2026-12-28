@@ -6,15 +6,18 @@ test "all_rules has 19 unique non-empty rules" {
     let codes: Set<str> = Set.new()
     let slugs: Set<str> = Set.new()
     for r in rules {
+        let grp_str = rule_group_str(r.group)
+        assert rule_code(r.id) == r.code
         assert !r.code.is_empty()
         assert !r.slug.is_empty()
-        assert !r.group.is_empty()
+        assert !grp_str.is_empty()
         assert !r.summary.is_empty()
         assert !r.rationale.is_empty()
         assert !r.bad_example.is_empty()
         assert !r.good_example.is_empty()
-        assert is_valid_rule_or_group(r.group)
-        assert matches_rule_spec(r.code, r.slug, r.group)
+        assert is_valid_rule_or_group(grp_str)
+        assert rule_matches_spec(r.id, .Group(r.group))
+        assert matches_rule_spec(r.code, r.slug, grp_str)
         assert codes.insert(r.code.clone())
         assert slugs.insert(r.slug.clone())
     }
@@ -26,9 +29,10 @@ test "find_rule matches by code, slug, and returns None when missing" {
     let by_code = find_rule("ON101")
     assert by_code.is_some()
     if by_code is .Some(r) {
+        assert r.id == RuleId.ON101
         assert r.code == "ON101"
         assert r.slug == "cognitive_complexity"
-        assert r.group == "ON1xx"
+        assert r.group == RuleGroup.ON1xx
         assert r.default_severity == Severity.Warn
     }
 
@@ -146,9 +150,10 @@ test "all_rule_ids and typed RuleId metadata helpers stay consistent" {
         assert find_rule_id(code) == .Some(id)
         assert find_rule_id(slug) == .Some(id)
         assert parse_rule_group(grp_str) == .Some(grp)
+        assert meta.id == id
         assert meta.code == code
         assert meta.slug == slug
-        assert meta.group == grp_str
+        assert meta.group == grp
         assert meta.default_severity == sev
         assert seen_codes.insert(code)
         assert seen_slugs.insert(slug)
@@ -245,4 +250,30 @@ test "new_file_ctx and emit append findings using ctx.ast.path" {
     assert ctx.findings[1].severity == Severity.Advice
     assert ctx.findings[1].file == "src/sample.blood"
     assert ctx.findings[1].span == span2
+}
+
+test "parse_rule_spec, rule_matches_spec, and rule_spec_str cover rules, slugs, and groups" {
+    assert parse_rule_spec("ON101") == .Some(.Rule(.ON101))
+    assert parse_rule_spec("cognitive_complexity") == .Some(.Rule(.ON101))
+    assert parse_rule_spec("ON3xx") == .Some(.Group(.ON3xx))
+    assert parse_rule_spec("ON503") == .Some(.Rule(.ON503))
+    assert parse_rule_spec("blocking_in_defer") == .Some(.Rule(.ON503))
+    assert parse_rule_spec("ON999").is_none()
+    assert parse_rule_spec("ON6xx").is_none()
+    assert parse_rule_spec("").is_none()
+
+    assert rule_matches_spec(.ON101, .Rule(.ON101))
+    assert !rule_matches_spec(.ON102, .Rule(.ON101))
+    assert rule_matches_spec(.ON301, .Group(.ON3xx))
+    assert !rule_matches_spec(.ON401, .Group(.ON3xx))
+
+    assert rule_spec_str(.Rule(.ON101)) == "ON101"
+    assert rule_spec_str(.Rule(.ON503)) == "ON503"
+    assert rule_spec_str(.Group(.ON2xx)) == "ON2xx"
+
+    let on204 = rule_meta(.ON204)
+    assert on204.rationale.contains("std.r#test.TempDir")
+    assert on204.good_example.contains("std.r#test.TempDir")
+    assert !on204.rationale.contains("std.test.TempDir")
+    assert !on204.good_example.contains("std.test.TempDir")
 }

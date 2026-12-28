@@ -89,10 +89,42 @@ test "discover_blood_files recurses directories, skips .git and .blood, respects
     }
 }
 
+test "discover_blood_files does not skip checkouts under ancestor .blood directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/user/.blood/worktrees/app/src")?
+        std.sys.Fs.make_dir_all("/home/user/.blood/worktrees/app/.blood/cache")?
+        std.sys.Fs.make_dir_all("/home/user/.blood/worktrees/app/.git/hooks")?
+        std.sys.write_text("/home/user/.blood/worktrees/app/src/main.blood", "namespace app\n")?
+        std.sys.write_text("/home/user/.blood/worktrees/app/.blood/cache/dep.blood", "namespace dep\n")?
+        std.sys.write_text("/home/user/.blood/worktrees/app/.git/hooks/pre.blood", "namespace hook\n")?
+
+        let cfg = default_config()
+        let found = discover_blood_files(["/home/user/.blood/worktrees/app"], cfg)?
+        assert found.len() == 1
+        assert found[0] == "/home/user/.blood/worktrees/app/src/main.blood"
+
+        let direct = discover_blood_files(["/home/user/.blood/worktrees/app/src/main.blood"], cfg)?
+        assert direct.len() == 1
+        assert direct[0] == "/home/user/.blood/worktrees/app/src/main.blood"
+    }
+}
+
+test "discover_blood_files returns WalkError naming missing path" {
+    provide { std.sys.MemFs } {
+        let res = try discover_blood_files(["does/not/exist.blood"], default_config())
+        assert res.is_err()
+        if res is .Err(e) {
+            assert e.path == "does/not/exist.blood"
+            assert e.message.contains("does/not/exist.blood")
+        }
+    }
+}
+
 @tag("integration")
 test "git_changed_files succeeds on current git repo" {
     provide { std.sys.Host } {
-        let changed = git_changed_files("HEAD")?
+        let (changed, canonical_cwd) = git_changed_files("HEAD", ".")?
+        assert !canonical_cwd.is_empty()
         // In a valid git repo, the call succeeds; any returned path must be non-empty.
         for p in changed.items_view() {
             assert !p.is_empty()

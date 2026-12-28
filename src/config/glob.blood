@@ -1,12 +1,11 @@
 namespace oneg
 
 priv fn strip_dot_slash(s: str) -> view str {
-    if s.starts_with("./") {
-        let rest: view str = s[2..s.len()]
-        return rest
+    let rest: view str = s[..]
+    while rest.starts_with("./") {
+        rest = rest[2..]
     }
-    let full: view str = s[0..s.len()]
-    full
+    rest
 }
 
 priv fn basename_of(path: view str) -> view str {
@@ -18,54 +17,66 @@ priv fn basename_of(path: view str) -> view str {
         }
     }
     if last_slash is .Some(pos) {
-        let tail: view str = path[(pos + 1)..len]
+        let tail: view str = path[(pos + 1)..]
         return tail
     }
     path
 }
 
-priv fn glob_step_double_star(pat: view str, text: view str, pi: u64, stride: u64, mut dp: Vec<bool>) {
+priv fn clear_bool_row(mut row: Vec<bool>) {
+    for i in 0..row.len() {
+        row[i] = false
+    }
+}
+
+priv fn glob_step_double_star(
+    pat: view str
+    text: view str
+    pi: u64
+    mut prev: Vec<bool>
+    mut curr: Vec<bool>
+) -> u64 {
     let plen = pat.len()
     let tlen = text.len()
     let has_slash = pi + 2 < plen && pat.byte(pi + 2) == '/'
-    let next_pi = if has_slash { pi + 3 } else { pi + 2 }
     for ti in 0..=tlen {
-        if !dp[pi * stride + ti] {
+        if !prev[ti] {
             continue
         }
         if !has_slash || ti == 0 || text.byte(ti - 1) == '/' {
-            dp[next_pi * stride + ti] = true
+            curr[ti] = true
         }
         if ti < tlen {
-            dp[pi * stride + (ti + 1)] = true
+            prev[ti + 1] = true
         }
     }
+    if has_slash { 3 } else { 2 }
 }
 
-priv fn glob_step_star(text: view str, pi: u64, stride: u64, mut dp: Vec<bool>) {
+priv fn glob_step_star(text: view str, mut prev: Vec<bool>, mut curr: Vec<bool>) {
     let tlen = text.len()
     for ti in 0..=tlen {
-        if !dp[pi * stride + ti] {
+        if !prev[ti] {
             continue
         }
-        dp[(pi + 1) * stride + ti] = true
+        curr[ti] = true
         if ti < tlen && text.byte(ti) != '/' {
-            dp[pi * stride + (ti + 1)] = true
+            prev[ti + 1] = true
         }
     }
 }
 
-priv fn glob_step_single(text: view str, pbyte: u8, pi: u64, stride: u64, mut dp: Vec<bool>) {
+priv fn glob_step_single(text: view str, pbyte: u8, prev: Vec<bool>, mut curr: Vec<bool>) {
     let tlen = text.len()
     let is_any = pbyte == '?'
     for ti in 0..tlen {
-        if !dp[pi * stride + ti] {
+        if !prev[ti] {
             continue
         }
         let ch = text.byte(ti)
         let matched = if is_any { ch != '/' } else { ch == pbyte }
         if matched {
-            dp[(pi + 1) * stride + (ti + 1)] = true
+            curr[ti + 1] = true
         }
     }
 }
@@ -73,22 +84,27 @@ priv fn glob_step_single(text: view str, pbyte: u8, pi: u64, stride: u64, mut dp
 priv fn glob_dp_match(pat: view str, text: view str) -> bool {
     let plen = pat.len()
     let tlen = text.len()
-    let stride = tlen + 1
-    let dp = Vec.filled((plen + 1) * stride, false)
-    dp[0] = true
+    let prev = Vec.filled(tlen + 1, false)
+    let curr = Vec.filled(tlen + 1, false)
+    prev[0] = true
 
-    for pi in 0..plen {
+    let pi: u64 = 0
+    while pi < plen {
+        clear_bool_row(mut curr)
         let pbyte = pat.byte(pi)
         let is_double_star = pbyte == '*' && pi + 1 < plen && pat.byte(pi + 1) == '*'
         if is_double_star {
-            glob_step_double_star(pat, text, pi, stride, mut dp)
+            pi += glob_step_double_star(pat, text, pi, mut prev, mut curr)
         } else if pbyte == '*' {
-            glob_step_star(text, pi, stride, mut dp)
+            glob_step_star(text, mut prev, mut curr)
+            pi += 1
         } else {
-            glob_step_single(text, pbyte, pi, stride, mut dp)
+            glob_step_single(text, pbyte, prev, mut curr)
+            pi += 1
         }
+        std.mem.swap(mut prev, mut curr)
     }
-    dp[plen * stride + tlen]
+    prev[tlen]
 }
 
 /// Matches a file path against a glob pattern supporting `*`, `**`, and `?`.

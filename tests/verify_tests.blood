@@ -228,9 +228,10 @@ test "pbt: glob_matches crash-freedom and reflexivity" {
     verify.property(verify.TrialOptions { trials: 100, name: "glob_matches_reflexivity" }) { mut t =>
         let pat = draw_from_alphabet(mut t, GLOB_ALPHABET, 24)
         let path = draw_from_alphabet(mut t, GLOB_ALPHABET, 24)
-        let _ = glob_matches(pat, path)
+        let direct = glob_matches(pat, path)
+        let prefixed = glob_matches("././$pat", "././$path")
         let lit = draw_from_alphabet(mut t, LIT_PATH_ALPHABET, 24)
-        glob_matches(lit, lit)
+        direct == prefixed && glob_matches(lit, lit)
     }
 }
 

@@ -43,11 +43,11 @@ reason = "domain layer must stay pure"
     assert cfg.thresholds.nesting_depth == 6
     assert cfg.thresholds.duplicate_tokens == 50
     assert cfg.allow.len() == 2
-    assert cfg.allow[0] == "ON304"
-    assert cfg.allow[1] == "ON1xx"
+    assert cfg.allow[0] == RuleSpec.Rule(.ON304)
+    assert cfg.allow[1] == RuleSpec.Group(.ON1xx)
     assert cfg.deny.len() == 2
-    assert cfg.deny[0] == "ON206"
-    assert cfg.deny[1] == "str_clear_in_pure"
+    assert cfg.deny[0] == RuleSpec.Rule(.ON206)
+    assert cfg.deny[1] == RuleSpec.Rule(.ON303)
     assert cfg.exclude.len() == 2
     assert cfg.exclude[0] == "target/**"
     assert cfg.per_file_ignores.len() == 2
@@ -155,11 +155,12 @@ reason = "child boundary"
         assert cfg.thresholds.duplicate_tokens == 40
         // extend_allow appends to parent allow
         assert cfg.allow.len() == 2
-        assert cfg.allow[0] == "ON304"
-        assert cfg.allow[1] == "ON403"
+        assert cfg.allow[0] == RuleSpec.Rule(.ON304)
+        assert cfg.allow[1] == RuleSpec.Rule(.ON403)
         // deny replaces parent deny
         assert cfg.deny.len() == 1
-        assert cfg.deny[0] == "ON303"
+        assert cfg.deny[0] == RuleSpec.Rule(.ON303)
+        assert cfg.root_dir == .Some("/repo/pkg")
         // extend_exclude appends to parent exclude
         assert cfg.exclude.len() == 2
         assert cfg.exclude[0] == "vendor/**"
@@ -268,6 +269,56 @@ test "glob_matches supports *, **, ?, and basename matching" {
     assert !glob_matches("?.blood", "/.blood")
 
     assert glob_matches("src/*.blood", "./src/main.blood")
+    assert glob_matches("././src/*.blood", "./././src/main.blood")
+    assert glob_matches("**/sub/*.blood", "sub/a.blood")
+    assert glob_matches("**/sub/*.blood", "a/b/sub/c.blood")
+    assert !glob_matches("**/sub/*.blood", "a/b/other/c.blood")
+    assert glob_matches("a***/b", "a/b")
+    assert glob_matches("a***/b", "axxx/yyy/b")
+    assert glob_matches("**/", "a/b/")
+    assert !glob_matches("**/", "a/b")
+}
+
+test "parse_config_str rejects empty boundary forbid list" {
+    let text = """
+[[boundaries]]
+from = "src/domain/*.blood"
+forbid = []
+reason = "domain layer must stay pure"
+"""
+    let res = try parse_config_str("oneg.toml", text, default_config())
+    assert res.is_err()
+    if res is .Err(e) {
+        assert e.message.contains("forbid")
+        assert e.message.contains("empty")
+    }
+}
+
+test "config_match_path relativizes absolute paths against root_dir for rules and excludes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/pkg/src/domain")?
+        let text = """
+[files]
+exclude = ["gen/**"]
+
+[per-file-ignores]
+"src/domain/*.blood" = ["ON101"]
+"""
+        std.sys.write_text("/repo/pkg/oneg.toml", text)?
+        let cfg = load_config_file("/repo/pkg/oneg.toml")?
+        assert cfg.root_dir == .Some("/repo/pkg")
+
+        assert config_match_path(cfg, "/repo/pkg/src/domain/order.blood") == "src/domain/order.blood"
+        assert config_match_path(cfg, "/other/src/domain/order.blood") == "/other/src/domain/order.blood"
+        assert config_match_path(cfg, "src/domain/order.blood") == "src/domain/order.blood"
+
+        assert is_rule_id_allowed(cfg, "/repo/pkg/src/domain/order.blood", .ON101)
+        assert !is_rule_id_allowed(cfg, "/repo/pkg/src/domain/order.blood", .ON102)
+        assert !is_rule_id_allowed(cfg, "/other/src/domain/order.blood", .ON101)
+
+        assert is_file_excluded(cfg, "/repo/pkg/gen/auto.blood")
+        assert !is_file_excluded(cfg, "/repo/pkg/src/main.blood")
+    }
 }
 
 test "is_rule_allowed, is_rule_denied, and is_file_excluded" {

@@ -1,7 +1,7 @@
 namespace oneg
 
 /// Aggregate counts for a completed `oneg check` run.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct ReportSummary {
     pub files: u64
     pub warnings: u64
@@ -9,16 +9,6 @@ pub struct ReportSummary {
     pub suppressed: u64
     pub shown: u64
     pub truncated: u64
-}
-
-@derive(Copy, std.Json)
-priv struct JsonSummary {
-    files: u64
-    warnings: u64
-    advice: u64
-    suppressed: u64
-    shown: u64
-    truncated: u64
 }
 
 @derive(std.Json)
@@ -40,7 +30,7 @@ priv struct JsonFinding {
 priv struct JsonReport {
     schema_version: u64
     ok: bool
-    summary: JsonSummary
+    summary: ReportSummary
     findings: Vec<JsonFinding>
 }
 
@@ -71,11 +61,14 @@ priv fn compare_findings(a: Finding, b: Finding) -> Ordering {
         .then_with() { std.bytes.cmp(a.file, b.file) }
         .then_with() { Ord.cmp(a.span.start_line, b.span.start_line) }
         .then_with() { Ord.cmp(a.span.start_col, b.span.start_col) }
+        .then_with() { Ord.cmp(a.span.end_line, b.span.end_line) }
+        .then_with() { Ord.cmp(a.span.end_col, b.span.end_col) }
         .then_with() { std.bytes.cmp(a.code, b.code) }
+        .then_with() { std.bytes.cmp(a.message, b.message) }
 }
 
 /// Sorts findings with `Severity.Warn` before `Severity.Advice`, then by file,
-/// start line, start column, and rule code.
+/// start/end position, rule code, and message.
 priv fn sort_findings(mut findings: Vec<Finding>) {
     findings.sort_by { a, b => compare_findings(a, b) }
 }
@@ -117,24 +110,10 @@ priv fn to_json_rule(r: RuleMeta) -> JsonRule {
     JsonRule {
         code: r.code.clone()
         slug: r.slug.clone()
-        group: r.group.clone()
+        group: rule_group_str(r.group)
         default_severity: severity_str(r.default_severity)
         summary: r.summary.clone()
     }
-}
-
-priv fn inline_summary_object(pretty: str) -> str {
-    let start = pretty.find("\"summary\": {\n") catch {
-        NotFound => return pretty.clone()
-    }
-    let end = pretty.find_from("\n  }", start) catch {
-        NotFound => return pretty.clone()
-    }
-    let head: view str = pretty[..start]
-    let body: view str = pretty[start..(end + 4)]
-    let tail: view str = pretty[(end + 4)..]
-    let compact = body.to_owned().replace("\n    ", " ").replace("\n  }", " }")
-    "$head$compact$tail"
 }
 
 /// Formats findings and summary in structured `schema_version: 1` JSON.
@@ -142,38 +121,32 @@ priv fn format_json_report(findings: Vec<Finding>, summary: ReportSummary, ok: b
     let report = JsonReport {
         schema_version: 1
         ok: ok
-        summary: JsonSummary {
-            files: summary.files
-            warnings: summary.warnings
-            advice: summary.advice
-            suppressed: summary.suppressed
-            shown: summary.shown
-            truncated: summary.truncated
-        }
+        summary: summary
         findings: [to_json_finding(f) for f in findings]
     }
-    let pretty = std.json.encode_pretty(report)
-    "${inline_summary_object(pretty)}\n"
+    let out = std.json.encode_pretty(report)
+    out.push("\n")
+    out
 }
 
-priv fn pad_right(s: str, width: u64) -> str {
-    let out = s.clone()
+priv fn push_padded(mut out: str, s: str, width: u64) {
+    out.push(s)
     if s.len() < width {
         for _ in 0..(width - s.len()) {
             out.push(" ")
         }
     }
-    out
 }
 
 /// Formats the rule catalog for `oneg rules`.
 priv fn format_rules_text(rules: Vec<RuleMeta>) -> str {
     let out: str = ""
     for r in rules {
-        let code = pad_right(r.code, 7)
-        let sev = pad_right(severity_str(r.default_severity), 8)
-        let slug = pad_right(r.slug, 28)
-        out.push("$code$sev$slug${r.summary}\n")
+        push_padded(mut out, r.code, 7)
+        push_padded(mut out, severity_str(r.default_severity), 8)
+        push_padded(mut out, r.slug, 28)
+        out.push(r.summary)
+        out.push("\n")
     }
     out
 }
@@ -184,7 +157,9 @@ priv fn format_rules_json(rules: Vec<RuleMeta>) -> str {
         schema_version: 1
         rules: [to_json_rule(r) for r in rules]
     }
-    "${std.json.encode_pretty(report)}\n"
+    let out = std.json.encode_pretty(report)
+    out.push("\n")
+    out
 }
 
 priv fn indent_lines(text: str) -> str {
@@ -197,12 +172,13 @@ priv fn indent_lines(text: str) -> str {
 
 /// Formats detailed documentation for a single rule (`oneg explain <CODE|SLUG>`).
 priv fn format_explain_text(rule: RuleMeta) -> str {
+    let grp = rule_group_str(rule.group)
     let sev = severity_str(rule.default_severity)
     let bad = indent_lines(rule.bad_example)
     let good = indent_lines(rule.good_example)
     """
     ${rule.code} (${rule.slug})
-    Group: ${rule.group} | Default: $sev
+    Group: $grp | Default: $sev
 
     Summary:
       ${rule.summary}

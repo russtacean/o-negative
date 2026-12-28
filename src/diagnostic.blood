@@ -72,6 +72,13 @@ pub enum RuleId {
     ON503
 }
 
+/// Typed rule selector matching either an individual rule or an entire rule group.
+@derive(Copy, Eq, Show)
+pub enum RuleSpec {
+    Rule(RuleId)
+    Group(RuleGroup)
+}
+
 /// 1-indexed line and column span within a source file.
 @derive(Copy, Eq, Show)
 pub struct Span {
@@ -98,14 +105,23 @@ pub struct Finding {
 /// Static metadata for a rule, used by `oneg rules` and `oneg explain`.
 @derive(Eq, Show)
 pub struct RuleMeta {
+    pub id: RuleId
     pub code: str
     pub slug: str
-    pub group: str
+    pub group: RuleGroup
     pub default_severity: Severity
     pub summary: str
     pub rationale: str
     pub bad_example: str
     pub good_example: str
+}
+
+/// Compact static identity, grouping, and default severity for a single rule.
+priv struct RuleInfo {
+    code: str
+    slug: str
+    group: RuleGroup
+    default_severity: Severity
 }
 
 /// Per-file analysis context passed through file-scoped rule modules.
@@ -141,60 +157,48 @@ priv fn all_rule_ids() -> Vec<RuleId> {
     ]
 }
 
-priv fn rule_identity(id: RuleId) -> (str, str) {
+priv fn rule_info(id: RuleId) -> RuleInfo {
     match id {
-        .ON101 => ("ON101", "cognitive_complexity")
-        .ON102 => ("ON102", "deep_nesting")
-        .ON103 => ("ON103", "duplicate_function_body")
-        .ON201 => ("ON201", "suppression_without_reason")
-        .ON202 => ("ON202", "blanket_suppression")
-        .ON203 => ("ON203", "unused_suppression")
-        .ON204 => ("ON204", "hardcoded_tmp_path")
-        .ON205 => ("ON205", "unasserted_verify_call")
-        .ON206 => ("ON206", "wall_clock_sleep_in_test")
-        .ON301 => ("ON301", "unannotated_str_slice")
-        .ON302 => ("ON302", "clone_on_borrowed_key")
-        .ON303 => ("ON303", "str_clear_in_pure")
-        .ON304 => ("ON304", "bare_item_visibility")
-        .ON401 => ("ON401", "broad_host_effect")
-        .ON402 => ("ON402", "raw_libc_effect")
-        .ON403 => ("ON403", "live_layer_in_test")
-        .ON501 => ("ON501", "boundary_violation")
-        .ON502 => ("ON502", "blocking_in_lock")
-        .ON503 => ("ON503", "blocking_in_defer")
+        .ON101 => RuleInfo { code: "ON101", slug: "cognitive_complexity", group: .ON1xx, default_severity: .Warn }
+        .ON102 => RuleInfo { code: "ON102", slug: "deep_nesting", group: .ON1xx, default_severity: .Warn }
+        .ON103 => RuleInfo { code: "ON103", slug: "duplicate_function_body", group: .ON1xx, default_severity: .Warn }
+        .ON201 => RuleInfo { code: "ON201", slug: "suppression_without_reason", group: .ON2xx, default_severity: .Warn }
+        .ON202 => RuleInfo { code: "ON202", slug: "blanket_suppression", group: .ON2xx, default_severity: .Warn }
+        .ON203 => RuleInfo { code: "ON203", slug: "unused_suppression", group: .ON2xx, default_severity: .Warn }
+        .ON204 => RuleInfo { code: "ON204", slug: "hardcoded_tmp_path", group: .ON2xx, default_severity: .Warn }
+        .ON205 => RuleInfo { code: "ON205", slug: "unasserted_verify_call", group: .ON2xx, default_severity: .Warn }
+        .ON206 => RuleInfo { code: "ON206", slug: "wall_clock_sleep_in_test", group: .ON2xx, default_severity: .Advice }
+        .ON301 => RuleInfo { code: "ON301", slug: "unannotated_str_slice", group: .ON3xx, default_severity: .Warn }
+        .ON302 => RuleInfo { code: "ON302", slug: "clone_on_borrowed_key", group: .ON3xx, default_severity: .Warn }
+        .ON303 => RuleInfo { code: "ON303", slug: "str_clear_in_pure", group: .ON3xx, default_severity: .Advice }
+        .ON304 => RuleInfo { code: "ON304", slug: "bare_item_visibility", group: .ON3xx, default_severity: .Warn }
+        .ON401 => RuleInfo { code: "ON401", slug: "broad_host_effect", group: .ON4xx, default_severity: .Warn }
+        .ON402 => RuleInfo { code: "ON402", slug: "raw_libc_effect", group: .ON4xx, default_severity: .Advice }
+        .ON403 => RuleInfo { code: "ON403", slug: "live_layer_in_test", group: .ON4xx, default_severity: .Advice }
+        .ON501 => RuleInfo { code: "ON501", slug: "boundary_violation", group: .ON5xx, default_severity: .Warn }
+        .ON502 => RuleInfo { code: "ON502", slug: "blocking_in_lock", group: .ON5xx, default_severity: .Warn }
+        .ON503 => RuleInfo { code: "ON503", slug: "blocking_in_defer", group: .ON5xx, default_severity: .Warn }
     }
 }
 
 /// Returns the canonical code string (e.g. `"ON101"`) for a rule identifier.
 priv fn rule_code(id: RuleId) -> str {
-    let (code, _) = rule_identity(id)
-    code
+    rule_info(id).code
 }
 
 /// Returns the canonical snake_case slug for a rule identifier.
 priv fn rule_slug(id: RuleId) -> str {
-    let (_, slug) = rule_identity(id)
-    slug
+    rule_info(id).slug
 }
 
 /// Returns the rule group family (`ON1xx`..`ON5xx`) for a rule identifier.
 priv fn rule_group(id: RuleId) -> RuleGroup {
-    match id {
-        .ON101 | .ON102 | .ON103 => .ON1xx
-        .ON201 | .ON202 | .ON203 | .ON204 | .ON205 | .ON206 => .ON2xx
-        .ON301 | .ON302 | .ON303 | .ON304 => .ON3xx
-        .ON401 | .ON402 | .ON403 => .ON4xx
-        .ON501 | .ON502 | .ON503 => .ON5xx
-    }
+    rule_info(id).group
 }
 
 /// Returns the default severity for a rule identifier.
 priv fn rule_default_severity(id: RuleId) -> Severity {
-    match id {
-        .ON206 | .ON303 | .ON402 | .ON403 => .Advice
-        .ON101 | .ON102 | .ON103 | .ON201 | .ON202 | .ON203 | .ON204 | .ON205
-        | .ON301 | .ON302 | .ON304 | .ON401 | .ON501 | .ON502 | .ON503 => .Warn
-    }
+    rule_info(id).default_severity
 }
 
 priv fn rule_docs(id: RuleId) -> (str, str, str, str) {
@@ -237,9 +241,9 @@ priv fn rule_docs(id: RuleId) -> (str, str, str, str) {
         )
         .ON204 => (
             "Test uses a hardcoded `/tmp/...` path literal with a host filesystem provider",
-            "Hardcoded `/tmp/` paths race across parallel test runs and leak state across invocations when a host filesystem provider (`Host`, `Fs.Live`, etc.) is wired; pure or `MemFs`-backed tests are excluded. Use `std.test.TempDir.with_prefix(...)` with a deferred cleanup.",
+            "Hardcoded `/tmp/` paths race across parallel test runs and leak state across invocations when a host filesystem provider (`Host`, `Fs.Live`, etc.) is wired; pure or `MemFs`-backed tests are excluded. Use `std.r#test.TempDir.with_prefix(...)` with a deferred cleanup.",
             "test \"writes file\" {\n    provide { std.sys.Host } {\n        let p = \"/tmp/oneg_test.txt\"\n    }\n}",
-            "test \"writes file\" {\n    provide { std.sys.Host } {\n        let dir = std.test.TempDir.with_prefix(\"oneg\")?\n        defer std.test.TempDir.close_quiet(move dir)\n    }\n}"
+            "test \"writes file\" {\n    provide { std.sys.Host } {\n        let dir = std.r#test.TempDir.with_prefix(\"oneg\")?\n        defer std.r#test.TempDir.close_quiet(move dir)\n    }\n}"
         )
         .ON205 => (
             "Verification call result is discarded without asserting its verdict",
@@ -318,13 +322,14 @@ priv fn rule_docs(id: RuleId) -> (str, str, str, str) {
 
 /// Returns complete static metadata for a single built-in rule.
 priv fn rule_meta(id: RuleId) -> RuleMeta {
-    let (code, slug) = rule_identity(id)
+    let info = rule_info(id)
     let (summary, rationale, bad_example, good_example) = rule_docs(id)
     RuleMeta {
-        code: code
-        slug: slug
-        group: rule_group_str(rule_group(id))
-        default_severity: rule_default_severity(id)
+        id: id
+        code: info.code
+        slug: info.slug
+        group: info.group
+        default_severity: info.default_severity
         summary: summary
         rationale: rationale
         bad_example: bad_example
@@ -339,27 +344,39 @@ priv fn all_rules() -> Vec<RuleMeta> {
 
 /// Finds a rule identifier by exact code (e.g. `"ON101"`) or slug (e.g. `"cognitive_complexity"`).
 priv fn find_rule_id(query: str) -> Option<RuleId> {
-    match query {
-        "ON101" | "cognitive_complexity" => .Some(.ON101)
-        "ON102" | "deep_nesting" => .Some(.ON102)
-        "ON103" | "duplicate_function_body" => .Some(.ON103)
-        "ON201" | "suppression_without_reason" => .Some(.ON201)
-        "ON202" | "blanket_suppression" => .Some(.ON202)
-        "ON203" | "unused_suppression" => .Some(.ON203)
-        "ON204" | "hardcoded_tmp_path" => .Some(.ON204)
-        "ON205" | "unasserted_verify_call" => .Some(.ON205)
-        "ON206" | "wall_clock_sleep_in_test" => .Some(.ON206)
-        "ON301" | "unannotated_str_slice" => .Some(.ON301)
-        "ON302" | "clone_on_borrowed_key" => .Some(.ON302)
-        "ON303" | "str_clear_in_pure" => .Some(.ON303)
-        "ON304" | "bare_item_visibility" => .Some(.ON304)
-        "ON401" | "broad_host_effect" => .Some(.ON401)
-        "ON402" | "raw_libc_effect" => .Some(.ON402)
-        "ON403" | "live_layer_in_test" => .Some(.ON403)
-        "ON501" | "boundary_violation" => .Some(.ON501)
-        "ON502" | "blocking_in_lock" => .Some(.ON502)
-        "ON503" | "blocking_in_defer" => .Some(.ON503)
-        _ => .None
+    for id in all_rule_ids() {
+        let info = rule_info(id)
+        if query == info.code || query == info.slug {
+            return .Some(id)
+        }
+    }
+    .None
+}
+
+/// Parses a rule code, slug, or group prefix (`"ON1xx"`..`"ON5xx"`) into a typed `RuleSpec`.
+priv fn parse_rule_spec(s: str) -> Option<RuleSpec> {
+    if parse_rule_group(s) is .Some(g) {
+        return .Some(.Group(g))
+    }
+    if find_rule_id(s) is .Some(id) {
+        return .Some(.Rule(id))
+    }
+    .None
+}
+
+/// Returns true if `id` matches the typed rule selector `spec`.
+priv fn rule_matches_spec(id: RuleId, spec: RuleSpec) -> bool {
+    match spec {
+        .Rule(target) => id == target
+        .Group(grp) => rule_group(id) == grp
+    }
+}
+
+/// Returns the canonical code or group string for a typed rule selector.
+priv fn rule_spec_str(spec: RuleSpec) -> str {
+    match spec {
+        .Rule(id) => rule_code(id)
+        .Group(grp) => rule_group_str(grp)
     }
 }
 
@@ -370,7 +387,7 @@ priv fn find_rule(query: str) -> Option<RuleMeta> {
 
 /// Returns true if `spec` is a valid rule code, slug, or group prefix (`"ON1xx"`..`"ON5xx"`).
 priv fn is_valid_rule_or_group(spec: str) -> bool {
-    parse_rule_group(spec).is_some() || find_rule_id(spec).is_some()
+    parse_rule_spec(spec).is_some()
 }
 
 /// Returns true if a finding with `code`/`slug` matches `spec` (exact code, exact slug, or group prefix).
@@ -378,19 +395,21 @@ priv fn matches_rule_spec(code: str, slug: str, spec: str) -> bool {
     if spec == code || spec == slug {
         return true
     }
-    let .Some(group) = parse_rule_group(spec) else {
-        return false
+    if parse_rule_spec(spec) is .Some(parsed) {
+        if find_rule_id(code) is .Some(id) {
+            return rule_matches_spec(id, parsed)
+        }
+        if parsed is .Group(group) {
+            return match group {
+                .ON1xx => code.starts_with("ON1")
+                .ON2xx => code.starts_with("ON2")
+                .ON3xx => code.starts_with("ON3")
+                .ON4xx => code.starts_with("ON4")
+                .ON5xx => code.starts_with("ON5")
+            }
+        }
     }
-    if find_rule_id(code) is .Some(id) {
-        return rule_group(id) == group
-    }
-    match group {
-        .ON1xx => code.starts_with("ON1")
-        .ON2xx => code.starts_with("ON2")
-        .ON3xx => code.starts_with("ON3")
-        .ON4xx => code.starts_with("ON4")
-        .ON5xx => code.starts_with("ON5")
-    }
+    false
 }
 
 /// Builds a `Finding` with canonical code, slug, and default severity derived from `rule`.
@@ -402,11 +421,12 @@ priv fn make_finding(
     message: str
     hint: str
 ) -> Finding {
+    let info = rule_info(rule)
     Finding {
         rule: rule
-        code: rule_code(rule)
-        slug: rule_slug(rule)
-        severity: rule_default_severity(rule)
+        code: info.code
+        slug: info.slug
+        severity: info.default_severity
         file: file.clone()
         span: span
         symbol: symbol.clone()

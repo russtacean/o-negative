@@ -52,6 +52,7 @@ o-negative/
 │   │   ├── walk.blood            # .blood file discovery (via walk) + git --diff
 │   │   ├── suppress.blood        # Inline `// oneg: allow(...)` & `allow-file(...)` (ON201–ON203)
 │   │   ├── index.blood           # Cross-file duplicate function index (ON103)
+│   │   ├── pipeline.blood        # End-to-end analysis pipeline, policy filtering, and report state
 │   │   └── report.blood          # Compact terminal + versioned --json + --max-findings cap
 │   └── rules/
 │       ├── complexity.blood      # ON101–ON102
@@ -187,7 +188,7 @@ reason = "domain layer must stay pure and I/O-free"
 | `ON201` | `suppression_without_reason` | `warn` | `// oneg: allow(...)` or `allow-file(...)` without `-- <reason>`. |
 | `ON202` | `blanket_suppression` | `warn` | `// oneg: allow` or `allow(*)` without explicit rule codes. |
 | `ON203` | `unused_suppression` | `warn` | Inline suppression matching zero findings. |
-| `ON204` | `hardcoded_tmp_path` | `warn` | String literal starting with `"/tmp/"` inside a `test` block that wires a host-FS provider (`Host`, `Fs.Live`, etc.; pure and `MemFs`-backed tests are excluded) — hints `std.test.TempDir.with_prefix(...)` + `defer close_quiet`. |
+| `ON204` | `hardcoded_tmp_path` | `warn` | String literal starting with `"/tmp/"` inside a `test` block that wires a host-FS provider (`Host`, `Fs.Live`, etc.; pure and `MemFs`-backed tests are excluded) — hints `std.r#test.TempDir.with_prefix(...)` + `defer close_quiet`. |
 | `ON205` | `unasserted_verify_call` | `warn` | `verify.simulate(...)`, `verify.campaign(...)`, or `*.try_explore`/`try_liveness`/`try_conform`/`try_linearizable` inside a `test` block whose result is discarded without `.assert_ok()` or `.assert_proved()`. |
 | `ON206` | `wall_clock_sleep_in_test` | `advice` | `std.tasks.sleep(...)` inside a `test` block without `provide { ... Tasks.Deterministic ... }` (excluding `@tag("integration")` tests). |
 

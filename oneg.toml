@@ -14,10 +14,40 @@ exclude = []
 
 [[boundaries]]
 from = "src/rules/*.blood"
-forbid = ["std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.os.Libc"]
+forbid = ["std.sys.Host", "std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.sys.Env", "std.sys.Clock", "std.os.Libc"]
 reason = "rule modules must stay pure and I/O-free"
 
 [[boundaries]]
 from = "src/syntax/*.blood"
-forbid = ["std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.os.Libc"]
+forbid = ["std.sys.Host", "std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.sys.Env", "std.sys.Clock", "std.os.Libc"]
 reason = "syntax layer must stay pure and I/O-free"
+
+[[boundaries]]
+from = "src/diagnostic.blood"
+forbid = ["std.sys.Host", "std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.sys.Env", "std.sys.Clock", "std.os.Libc"]
+reason = "diagnostic registry must stay pure and I/O-free"
+
+[[boundaries]]
+from = "src/config/glob.blood"
+forbid = ["std.sys.Host", "std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.sys.Env", "std.sys.Clock", "std.os.Libc"]
+reason = "glob matcher must stay pure and I/O-free"
+
+[[boundaries]]
+from = "src/engine/pipeline.blood"
+forbid = ["std.sys.Host", "std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.sys.Env", "std.sys.Clock", "std.os.Libc"]
+reason = "analysis pipeline must stay pure and I/O-free"
+
+[[boundaries]]
+from = "src/engine/suppress.blood"
+forbid = ["std.sys.Host", "std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.sys.Env", "std.sys.Clock", "std.os.Libc"]
+reason = "suppression engine must stay pure and I/O-free"
+
+[[boundaries]]
+from = "src/engine/report.blood"
+forbid = ["std.sys.Host", "std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.sys.Env", "std.sys.Clock", "std.os.Libc"]
+reason = "report formatter must stay pure and I/O-free"
+
+[[boundaries]]
+from = "src/engine/index.blood"
+forbid = ["std.sys.Host", "std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.sys.Env", "std.sys.Clock", "std.os.Libc"]
+reason = "duplicate index must stay pure and I/O-free"

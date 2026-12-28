@@ -1,5 +1,12 @@
 namespace oneg
 
+/// Error returned during filesystem discovery or git diff inspection.
+@derive(Eq, Show)
+pub struct WalkError {
+    pub path: str
+    pub message: str
+}
+
 priv fn has_ignored_dir_segment(path: str) -> bool {
     let parts = path.split("/")
     for part in parts {
@@ -12,6 +19,7 @@ priv fn has_ignored_dir_segment(path: str) -> bool {
 
 priv fn add_if_valid_blood_file(
     raw_path: str
+    rel_path: str
     cfg: Config
     mut seen: Set<str>
     mut out: Vec<str>
@@ -20,7 +28,7 @@ priv fn add_if_valid_blood_file(
     if !norm.ends_with(".blood") {
         return
     }
-    if has_ignored_dir_segment(norm) {
+    if !rel_path.is_empty() && has_ignored_dir_segment(rel_path) {
         return
     }
     if is_file_excluded(cfg, norm) {
@@ -33,27 +41,45 @@ priv fn add_if_valid_blood_file(
 }
 
 /// Discovers all `.blood` files under `paths` (supporting both files and directories),
-/// skipping `.git`, `.blood`, and files matching `cfg.exclude`. Returns sorted normalized paths.
-priv fn discover_blood_files(paths: Vec<str>, cfg: Config) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// pruning `.git` and `.blood` subtrees and skipping files matching `cfg.exclude`.
+/// Returns sorted normalized paths.
+priv fn discover_blood_files(paths: Vec<str>, cfg: Config) -> Vec<str> needs { std.sys.Fs } fails { WalkError } {
     let dir_roots: Vec<str> = []
     let files: Vec<str> = []
     let seen: Set<str> = Set.new()
 
     for p in paths {
-        let st = std.sys.Fs.stat(p)?
-        if st.kind == std.sys.FileKind.File {
-            add_if_valid_blood_file(p, cfg, mut seen, mut files)
-        } else {
-            dir_roots.push(p.clone())
+        let st = std.sys.Fs.stat(p) catch {
+            std.sys.IoError { .. } => fail WalkError {
+                path: p.clone()
+                message: "failed to stat target path '$p'"
+            }
+        }
+        match st.kind {
+            .File => add_if_valid_blood_file(p, "", cfg, mut seen, mut files)
+            .Dir => dir_roots.push(p.clone())
+            _ => fail WalkError {
+                path: p.clone()
+                message: "target path '$p' is neither a file nor a directory"
+            }
         }
     }
 
     if !dir_roots.is_empty() {
         let opts = walk.Options.new(dir_roots)
+        opts.enter_git = false
+        opts.excludes.push(walk.Glob.parse(".git/"))
+        opts.excludes.push(walk.Glob.parse(".blood/"))
         let w = walk.Walk.new(opts)
         while w.next() is .Some(entry) {
             if entry.kind == std.sys.FileKind.File {
-                add_if_valid_blood_file(entry.path, cfg, mut seen, mut files)
+                add_if_valid_blood_file(entry.path, entry.rel, cfg, mut seen, mut files)
+            }
+        }
+        for err_path in w.all_errors() {
+            fail WalkError {
+                path: err_path.clone()
+                message: "failed to traverse directory '$err_path'"
             }
         }
     }
@@ -82,38 +108,67 @@ priv fn parse_git_file_list(stdout: str, mut out: Set<str>) {
     parse_git_file_list_rooted(stdout, "", mut out)
 }
 
-priv fn run_git_stdout(args: Vec<str>, desc: str) -> str needs { std.sys.Process } fails { CliError } {
+priv fn run_git_stdout(move args: Vec<str>, desc: str, err_path: str) -> str needs { std.sys.Process } fails { WalkError } {
     let cmd = std.sys.command("git")
-    for a in args {
-        cmd.args.push(a.clone())
-    }
+    cmd.args = move args
     let out = std.sys.Process.run(cmd) catch {
-        std.sys.IoError { .. } => fail CliError { message: "failed to run `$desc`" }
+        std.sys.IoError { .. } => fail WalkError { path: err_path.clone(), message: "failed to run `$desc`" }
         std.sys.Nonzero { output } => {
             let detail = output.stderr.trim()
             if detail.is_empty() {
-                fail CliError { message: "`$desc` exited with non-zero status" }
+                fail WalkError { path: err_path.clone(), message: "`$desc` exited with non-zero status" }
             }
-            fail CliError { message: "`$desc` failed: $detail" }
+            fail WalkError { path: err_path.clone(), message: "`$desc` failed: $detail" }
         }
     }
     out.stdout
 }
 
-/// Returns the set of normalized absolute file paths changed relative to `git_ref`
-/// (including tracked diffs and untracked non-ignored working-tree files).
-priv fn git_changed_files(git_ref: str) -> Set<str> needs { std.sys.Process } fails { CliError } {
-    let root_args: Vec<str> = ["rev-parse", "--show-toplevel"]
-    let repo_root = run_git_stdout(root_args, "git rev-parse --show-toplevel")?.trim()
+/// Returns `(changed_files, canonical_cwd)` relative to `git_ref` from `target_dir`
+/// (including tracked diffs and untracked non-ignored working-tree files across the repo).
+priv fn git_changed_files(git_ref: str, target_dir: str) -> (Set<str>, str) needs { std.sys.Process } fails { WalkError } {
+    let dir = if target_dir.is_empty() { "." } else { target_dir }
 
-    let diff_args: Vec<str> = ["-c", "core.quotepath=false", "diff", "--name-only", git_ref.clone()]
-    let diff_stdout = run_git_stdout(diff_args, "git diff --name-only $git_ref")?
+    let root_args: Vec<str> = ["-C", dir.clone(), "rev-parse", "--show-toplevel"]
+    let repo_root = run_git_stdout(move root_args, "git rev-parse --show-toplevel", dir)?.trim()
 
-    let untracked_args: Vec<str> = ["-c", "core.quotepath=false", "ls-files", "--full-name", "--others", "--exclude-standard"]
-    let untracked_stdout = run_git_stdout(untracked_args, "git ls-files --full-name --others --exclude-standard")?
+    let prefix_args: Vec<str> = ["-C", dir.clone(), "rev-parse", "--show-prefix"]
+    let prefix = run_git_stdout(move prefix_args, "git rev-parse --show-prefix", dir)?.trim()
+
+    let canonical_cwd = if prefix.is_empty() {
+        repo_root.clone()
+    } else {
+        std.path.normalize(std.path.join(repo_root, prefix))
+    }
+
+    let diff_args: Vec<str> = [
+        "-C"
+        repo_root.clone()
+        "-c"
+        "core.quotepath=false"
+        "-c"
+        "diff.relative=false"
+        "diff"
+        "--name-only"
+        git_ref.clone()
+        "--"
+    ]
+    let diff_stdout = run_git_stdout(move diff_args, "git diff --name-only $git_ref", repo_root)?
+
+    let untracked_args: Vec<str> = [
+        "-C"
+        repo_root.clone()
+        "-c"
+        "core.quotepath=false"
+        "ls-files"
+        "--full-name"
+        "--others"
+        "--exclude-standard"
+    ]
+    let untracked_stdout = run_git_stdout(move untracked_args, "git ls-files --full-name --others --exclude-standard", repo_root)?
 
     let changed: Set<str> = Set.new()
     parse_git_file_list_rooted(diff_stdout, repo_root, mut changed)
     parse_git_file_list_rooted(untracked_stdout, repo_root, mut changed)
-    changed
+    (changed, canonical_cwd)
 }

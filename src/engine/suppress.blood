@@ -7,13 +7,20 @@ pub enum SuppressionScope {
     File
 }
 
+/// A single rule selector parsed from an inline suppression directive.
+@derive(Eq, Show)
+pub enum SuppressionRule {
+    Valid(RuleSpec)
+    Unknown(str)
+}
+
 /// A parsed, valid inline suppression directive eligible to silence findings.
 @derive(Eq, Show)
 pub struct Suppression {
     pub scope: SuppressionScope
     pub comment_line: u64
     pub target_line: u64
-    pub rules: Vec<str>
+    pub rules: Vec<SuppressionRule>
     pub reason: str
     pub span: Span
 }
@@ -23,6 +30,20 @@ pub struct Suppression {
 pub struct SuppressionParseResult {
     pub suppressions: Vec<Suppression>
     pub findings: Vec<Finding>
+}
+
+priv fn suppression_rule_str(rule: SuppressionRule) -> str {
+    match rule {
+        .Valid(spec) => rule_spec_str(spec)
+        .Unknown(raw) => raw.clone()
+    }
+}
+
+priv fn suppression_rule_matches(rule: SuppressionRule, id: RuleId) -> bool {
+    match rule {
+        .Valid(spec) => rule_matches_spec(id, spec)
+        .Unknown(_) => false
+    }
 }
 
 priv fn make_on201_finding(file: str, span: Span) -> Finding {
@@ -47,12 +68,12 @@ priv fn make_on202_finding(file: str, span: Span) -> Finding {
     )
 }
 
-priv fn make_on203_finding(file: str, sup: Suppression) -> Finding {
-    let joined = std.text.join(sup.rules, ", ")
+priv fn make_on203_finding(file: str, span: Span, unused: Vec<str>) -> Finding {
+    let joined = std.text.join(unused, ", ")
     make_finding(
         .ON203
         file
-        sup.span
+        span
         ""
         "inline suppression `($joined)` matches zero findings"
         "remove this unused suppression directive"
@@ -69,30 +90,18 @@ priv fn is_directive_boundary(s: str, idx: u64) -> bool {
 
 priv fn parse_directive_head(body: str) -> Option<(SuppressionScope, str)> {
     if body.starts_with("allow-file") && is_directive_boundary(body, 10) {
-        let rest: view str = body[10..body.len()]
+        let rest: view str = body[10..]
         return .Some((SuppressionScope.File, rest.trim()))
     }
     if body.starts_with("allow") && is_directive_boundary(body, 5) {
-        let rest: view str = body[5..body.len()]
+        let rest: view str = body[5..]
         return .Some((SuppressionScope.Line, rest.trim()))
     }
     .None
 }
 
-priv fn find_close_paren(s: str) -> Option<u64> {
-    if s.len() <= 1 {
-        return .None
-    }
-    for i in 1..s.len() {
-        if s.byte(i) == ')' {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
-priv fn parse_rule_list(inner: str) -> (Vec<str>, bool) {
-    let rules: Vec<str> = []
+priv fn parse_rule_list(inner: str) -> (Vec<SuppressionRule>, bool) {
+    let rules: Vec<SuppressionRule> = []
     let has_wildcard = false
     let parts = inner.split(",")
     for part in parts {
@@ -102,8 +111,10 @@ priv fn parse_rule_list(inner: str) -> (Vec<str>, bool) {
         }
         if spec == "*" {
             has_wildcard = true
+        } else if parse_rule_spec(spec) is .Some(parsed) {
+            rules.push(.Valid(parsed))
         } else {
-            rules.push(move spec)
+            rules.push(.Unknown(move spec))
         }
     }
     (rules, has_wildcard)
@@ -114,7 +125,7 @@ priv fn parse_reason(tail: str) -> str {
     if !trimmed.starts_with("--") {
         return ""
     }
-    let after: view str = trimmed[2..trimmed.len()]
+    let after: view str = trimmed[2..]
     after.trim()
 }
 
@@ -146,7 +157,7 @@ priv fn parse_comment_suppression(
     if !trimmed.starts_with("oneg:") {
         return
     }
-    let after_prefix: view str = trimmed[5..trimmed.len()]
+    let after_prefix: view str = trimmed[5..]
     let body = after_prefix.trim()
     let .Some((scope, after_kw)) = parse_directive_head(body) else {
         return
@@ -157,19 +168,22 @@ priv fn parse_comment_suppression(
         return
     }
 
-    let .Some(close_idx) = find_close_paren(after_kw) else {
-        return
+    let close_idx = after_kw.find_from(")", 1) catch {
+        NotFound => {
+            findings.push(make_on202_finding(ast.path, c.span))
+            return
+        }
     }
 
     let inner_view: view str = after_kw[1..close_idx]
-    let (rules, has_wildcard) = parse_rule_list(inner_view.clone())
+    let (rules, has_wildcard) = parse_rule_list(inner_view)
     if has_wildcard || rules.is_empty() {
         findings.push(make_on202_finding(ast.path, c.span))
         return
     }
 
-    let tail_view: view str = after_kw[(close_idx + 1)..after_kw.len()]
-    let reason = parse_reason(tail_view.clone())
+    let tail_view: view str = after_kw[(close_idx + 1)..]
+    let reason = parse_reason(tail_view)
     if reason.is_empty() {
         findings.push(make_on201_finding(ast.path, c.span))
     }
@@ -190,7 +204,7 @@ priv fn parse_comment_suppression(
 }
 
 /// Scans comments in `ast` for `// oneg: allow(...)` and `// oneg: allow-file(...)`
-/// directives, emitting `ON201` (missing reason) and `ON202` (blanket suppression) findings.
+/// directives, emitting `ON201` (missing reason) and `ON202` (blanket/malformed suppression) findings.
 priv fn parse_suppressions(ast: FileAst) -> SuppressionParseResult {
     let suppressions: Vec<Suppression> = []
     let findings: Vec<Finding> = []
@@ -210,31 +224,49 @@ priv fn is_suppression_meta_rule(rule: RuleId) -> bool {
     }
 }
 
-priv fn suppression_matches_finding(sup: Suppression, f: Finding) -> bool {
+priv fn find_matching_rule_in_suppression(sup: Suppression, f: Finding) -> Option<u64> {
     let line_ok = match sup.scope {
         .File => true
         .Line => sup.target_line == f.span.start_line
     }
-    line_ok && sup.rules.any { spec => matches_rule_spec(f.code, f.slug, spec) }
-}
-
-priv fn find_matching_suppression(suppressions: Vec<Suppression>, f: Finding) -> Option<u64> {
-    for idx in 0..suppressions.len() {
-        if suppression_matches_finding(suppressions[idx], f) {
-            return .Some(idx)
+    if !line_ok {
+        return .None
+    }
+    for rule_idx in 0..sup.rules.len() {
+        if suppression_rule_matches(sup.rules[rule_idx], f.rule) {
+            return .Some(rule_idx)
         }
     }
     .None
 }
 
+priv fn find_matching_suppression_rule(suppressions: Vec<Suppression>, f: Finding) -> Option<(u64, u64)> {
+    for sup_idx in 0..suppressions.len() {
+        if find_matching_rule_in_suppression(suppressions[sup_idx], f) is .Some(rule_idx) {
+            return .Some((sup_idx, rule_idx))
+        }
+    }
+    .None
+}
+
+priv fn collect_unused_rule_labels(sup: Suppression, sup_used: Vec<bool>) -> Vec<str> {
+    let unused: Vec<str> = []
+    for rule_idx in 0..sup.rules.len() {
+        if !sup_used[rule_idx] {
+            unused.push(suppression_rule_str(sup.rules[rule_idx]))
+        }
+    }
+    unused
+}
+
 /// Filters `findings` against `suppressions`, returning `(remaining_findings, suppressed_count)`.
-/// Never suppresses `ON201`, `ON202`, or `ON203` themselves, and emits `ON203` for any unused suppression.
+/// Never suppresses `ON201`, `ON202`, or `ON203` themselves, and emits `ON203` for any unused selector.
 priv fn apply_suppressions(
     file_path: str
     suppressions: Vec<Suppression>
     findings: Vec<Finding>
 ) -> (Vec<Finding>, u64) {
-    let used: Vec<bool> = Vec.filled(suppressions.len(), false)
+    let used: Vec<Vec<bool>> = [Vec.filled(sup.rules.len(), false) for sup in suppressions]
     let remaining: Vec<Finding> = []
     let suppressed_count: u64 = 0
 
@@ -243,17 +275,18 @@ priv fn apply_suppressions(
             remaining.push(f.clone())
             continue
         }
-        if find_matching_suppression(suppressions, f) is .Some(idx) {
-            used[idx] = true
+        if find_matching_suppression_rule(suppressions, f) is .Some((sup_idx, rule_idx)) {
+            used[sup_idx][rule_idx] = true
             suppressed_count += 1
         } else {
             remaining.push(f.clone())
         }
     }
 
-    for idx in 0..suppressions.len() {
-        if !used[idx] {
-            remaining.push(make_on203_finding(file_path, suppressions[idx]))
+    for sup_idx in 0..suppressions.len() {
+        let unused = collect_unused_rule_labels(suppressions[sup_idx], used[sup_idx])
+        if !unused.is_empty() {
+            remaining.push(make_on203_finding(file_path, suppressions[sup_idx].span, unused))
         }
     }
 
