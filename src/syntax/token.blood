@@ -190,3 +190,38 @@ pub struct LexResult {
     pub comments: Vec<Comment>
     pub line_count: u64
 }
+
+/// Half-open token index range `[start, end)`.
+@derive(Copy, Eq, Show)
+pub struct TokRange {
+    pub start: u64
+    pub end: u64
+}
+
+/// Nested delimiter balance counters for `(`, `[`, and `{`.
+@derive(Copy, Eq, Show)
+pub struct DelimDepth {
+    pub paren: u64 = 0
+    pub bracket: u64 = 0
+    pub brace: u64 = 0
+}
+
+/// Returns true if `b` is an ASCII lowercase letter `'a'..'z'`.
+priv fn is_ascii_lower(b: u8) -> bool {
+    b >= 'a' && b <= 'z'
+}
+
+/// Returns true if `b` is an ASCII uppercase letter `'A'..'Z'`.
+priv fn is_ascii_upper(b: u8) -> bool {
+    b >= 'A' && b <= 'Z'
+}
+
+/// Returns true if `b` is an ASCII decimal digit `'0'..'9'`.
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+/// Returns true if `s` starts with an ASCII uppercase letter `'A'..'Z'`.
+priv fn starts_with_ascii_upper(s: str) -> bool {
+    !s.is_empty() && is_ascii_upper(s.byte(0))
+}

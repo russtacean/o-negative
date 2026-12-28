@@ -188,3 +188,80 @@ priv fn expr_chains(a: str, b: Bytes, s: str) {
     assert lookup_local_type(lt, "r") == KnownType.Unknown
     assert lookup_local_type(lt, "ok") == KnownType.Str
 }
+
+test "collect_local_types stops RHS before next-line enum variant but keeps multiline method chains" {
+    let src = """
+namespace sample
+
+priv fn multiline(raw: str) -> Option<str> {
+    let s = "hello"
+    .Some(s)
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "s") == KnownType.Str
+
+    let src2 = """
+namespace sample
+
+priv fn chained(raw: str) -> Result<Bytes, u64> {
+    let trimmed = raw
+        .trim()
+    let b = Bytes.new()
+    .Ok(b)
+}
+"""
+    let lt2 = parse_first_fn_types(src2)
+    assert lookup_local_type(lt2, "trimmed") == KnownType.Str
+    assert lookup_local_type(lt2, "b") == KnownType.Bytes
+}
+
+test "collect_local_types poisons shadowing in loop, destructuring let, is patterns, and closures" {
+    let src = """
+namespace sample
+
+priv fn shadow_all(
+    s_loop: str
+    s_opt: str
+    s_tup: str
+    s_struct: str
+    s_shorthand: str
+    s_is: str
+    s_clos: str
+    s_mut_clos: str
+    s_move_clos: str
+    keep: str
+    field: str
+    opt: Option<u64>
+    pair: (u64, u64)
+    box_val: Box
+    xs: Vec<u64>
+) {
+    loop (s_loop = 0) {
+        break
+    }
+    let .Some(s_opt) = opt else { return }
+    let (s_tup, _) = pair
+    let Box { field: s_struct, s_shorthand, .. } = box_val
+    if opt is .Some(s_is) {
+        let _ = s_is
+    }
+    let _ = xs.map { s_clos => s_clos + 1 }
+    let _ = xs.map { mut s_mut_clos => s_mut_clos }
+    let _ = xs.map { move s_move_clos => s_move_clos }
+    let _ = { keep }
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "s_loop") == KnownType.Unknown
+    assert lookup_local_type(lt, "s_opt") == KnownType.Unknown
+    assert lookup_local_type(lt, "s_tup") == KnownType.Unknown
+    assert lookup_local_type(lt, "s_struct") == KnownType.Unknown
+    assert lookup_local_type(lt, "s_shorthand") == KnownType.Unknown
+    assert lookup_local_type(lt, "s_is") == KnownType.Unknown
+    assert lookup_local_type(lt, "s_clos") == KnownType.Unknown
+    assert lookup_local_type(lt, "s_mut_clos") == KnownType.Unknown
+    assert lookup_local_type(lt, "s_move_clos") == KnownType.Unknown
+    assert lookup_local_type(lt, "keep") == KnownType.Str
+    assert lookup_local_type(lt, "field") == KnownType.Str
+}

@@ -75,45 +75,32 @@ priv fn find_let_type_end(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
     pos
 }
 
+priv fn is_newline_method_dot(tokens: Vec<Token>, pos: u64) -> bool {
+    tokens[pos].kind == TokenKind.Dot
+        && pos + 1 < tokens.len()
+        && tokens[pos + 1].kind == TokenKind.Ident
+        && !starts_with_ascii_upper(tokens[pos + 1].text)
+}
+
 priv fn is_rhs_terminator(tokens: Vec<Token>, start: u64, pos: u64, k: TokenKind) -> bool {
     if k == TokenKind.Semi || k == TokenKind.RBrace {
         return true
     }
-    pos > start && starts_new_line(tokens, pos) && k != TokenKind.Dot
-}
-
-priv fn update_delim_depth(k: TokenKind, mut paren: u64, mut brace: u64, mut bracket: u64) {
-    match k {
-        .LParen => paren += 1
-        .RParen => {
-            if paren > 0 { paren -= 1 }
-        }
-        .LBrace => brace += 1
-        .RBrace => {
-            if brace > 0 { brace -= 1 }
-        }
-        .LBracket => bracket += 1
-        .RBracket => {
-            if bracket > 0 { bracket -= 1 }
-        }
-        _ => ()
-    }
+    pos > start && starts_new_line(tokens, pos) && !is_newline_method_dot(tokens, pos)
 }
 
 priv fn find_rhs_end(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
     let pos = start
-    let paren: u64 = 0
-    let brace: u64 = 0
-    let bracket: u64 = 0
+    let d = DelimDepth {}
     while pos < limit {
         let k = tokens[pos].kind
         if k == TokenKind.Eof {
             break
         }
-        if paren == 0 && brace == 0 && bracket == 0 && is_rhs_terminator(tokens, start, pos, k) {
+        if delim_depth_is_zero(d) && is_rhs_terminator(tokens, start, pos, k) {
             break
         }
-        update_delim_depth(k, mut paren, mut brace, mut bracket)
+        step_delim_depth(k, mut d)
         pos += 1
     }
     pos
@@ -157,15 +144,15 @@ priv fn classify_ctor_path(path: str) -> KnownType {
 
 priv fn infer_ctor_type(tokens: Vec<Token>, start: u64, end: u64) -> KnownType {
     let pos = start
-    let path = parse_dotted_path(tokens, mut pos)
+    let path = parse_dotted_path_in(tokens, mut pos, end)
     if path.is_empty() {
         return .Unknown
     }
-    skip_generics(tokens, mut pos)
+    pos = skip_generics_in(tokens, pos, end)
     if pos >= end || tokens[pos].kind != TokenKind.LParen {
         return .Unknown
     }
-    let close = find_matching_paren(tokens, pos)
+    let close = find_matching_paren_in(tokens, pos, end)
     if close >= end || tokens[close].kind != TokenKind.RParen {
         return .Unknown
     }
@@ -190,16 +177,14 @@ priv fn has_disqualifying_chain_prefix(tokens: Vec<Token>, start: u64, end: u64)
     if start < end && is_tok_kw(tokens, start, .Try) {
         return true
     }
-    let paren: u64 = 0
-    let brace: u64 = 0
-    let bracket: u64 = 0
+    let d = DelimDepth {}
     let pos = start
     while pos < end {
         let k = tokens[pos].kind
-        if paren == 0 && brace == 0 && bracket == 0 && is_chain_disqualifying_op(tokens[pos]) {
+        if delim_depth_is_zero(d) && is_chain_disqualifying_op(tokens[pos]) {
             return true
         }
-        update_delim_depth(k, mut paren, mut brace, mut bracket)
+        step_delim_depth(k, mut d)
         pos += 1
     }
     false
@@ -260,12 +245,187 @@ priv fn record_local_type(mut types: Map<str, KnownType>, name: str, ty: KnownTy
     types.insert(name.clone(), ty)
 }
 
+priv fn is_pattern_binder_ident(tokens: Vec<Token>, pos: u64, start: u64, limit: u64) -> bool {
+    if pos >= limit || tokens[pos].kind != TokenKind.Ident || tokens[pos].kw != Keyword.None {
+        return false
+    }
+    if tokens[pos].text == "_" || is_prev_dot(tokens, pos, start) {
+        return false
+    }
+    if pos + 1 < limit {
+        match tokens[pos + 1].kind {
+            .Dot | .Colon | .LBrace | .LParen => return false
+            _ => ()
+        }
+    }
+    true
+}
+
+priv fn is_let_pattern_end(tokens: Vec<Token>, start: u64, pos: u64, k: TokenKind) -> bool {
+    match k {
+        .Eq | .Colon | .Semi | .RBrace => return true
+        _ => ()
+    }
+    tokens[pos].kw == Keyword.Else || (pos > start && starts_new_line(tokens, pos))
+}
+
+priv fn poison_destructuring_let(tokens: Vec<Token>, start: u64, limit: u64, mut types: Map<str, KnownType>) -> u64 {
+    let pos = start
+    let d = DelimDepth {}
+    while pos < limit {
+        let k = tokens[pos].kind
+        if k == TokenKind.Eof {
+            break
+        }
+        if delim_depth_is_zero(d) && is_let_pattern_end(tokens, start, pos, k) {
+            return if k == TokenKind.Eq { pos + 1 } else { pos }
+        }
+        if is_pattern_binder_ident(tokens, pos, start, limit) {
+            record_local_type(mut types, tokens[pos].text, .Unknown)
+        }
+        step_delim_depth(k, mut d)
+        pos += 1
+    }
+    pos
+}
+
+priv fn poison_loop_binders(tokens: Vec<Token>, start: u64, end: u64, mut types: Map<str, KnownType>) {
+    let pos = start
+    let d = DelimDepth {}
+    let at_seg = true
+    while pos < end {
+        let k = tokens[pos].kind
+        if at_seg && k == TokenKind.Ident && tokens[pos].kw == Keyword.None {
+            record_local_type(mut types, tokens[pos].text, .Unknown)
+            at_seg = false
+        }
+        if k == TokenKind.Comma && delim_depth_is_zero(d) {
+            at_seg = true
+        } else {
+            step_delim_depth(k, mut d)
+        }
+        pos += 1
+    }
+}
+
+priv fn poison_is_pattern(tokens: Vec<Token>, is_idx: u64, limit: u64, mut types: Map<str, KnownType>) -> u64 {
+    let pos = is_idx + 1
+    if pos < limit && tokens[pos].kind == TokenKind.Dot {
+        pos += 1
+    }
+    let _ = parse_dotted_path_in(tokens, mut pos, limit)
+    if pos >= limit || tokens[pos].kind != TokenKind.LParen {
+        return is_idx + 1
+    }
+    let close = find_matching_paren_in(tokens, pos, limit)
+    let p = pos + 1
+    while p < close {
+        if is_pattern_binder_ident(tokens, p, pos + 1, close) {
+            record_local_type(mut types, tokens[p].text, .Unknown)
+        }
+        p += 1
+    }
+    if close < limit { close + 1 } else { limit }
+}
+
+priv fn is_closure_type_abort(k: TokenKind) -> bool {
+    match k {
+        .Semi | .LBrace | .RBrace | .Eq | .Eof => true
+        _ => false
+    }
+}
+
+priv fn step_closure_type_depth(k: TokenKind, mut d: DelimDepth, mut angle: u64) {
+    match k {
+        .Lt => angle += 1
+        .Gt => {
+            if angle > 0 { angle -= 1 }
+        }
+        .Shr => angle = if angle >= 2 { angle - 2 } else { 0 }
+        _ => step_delim_depth(k, mut d)
+    }
+}
+
+priv fn skip_closure_param_type(tokens: Vec<Token>, start: u64, limit: u64) -> Option<u64> {
+    let pos = start
+    let d = DelimDepth {}
+    let angle: u64 = 0
+    while pos < limit {
+        let k = tokens[pos].kind
+        if delim_depth_is_zero(d) && angle == 0 {
+            if k == TokenKind.Comma || k == TokenKind.FatArrow {
+                return .Some(pos)
+            }
+            if is_closure_type_abort(k) {
+                return .None
+            }
+        }
+        step_closure_type_depth(k, mut d, mut angle)
+        pos += 1
+    }
+    .None
+}
+
+priv fn find_closure_arrow(tokens: Vec<Token>, start: u64, limit: u64) -> Option<u64> {
+    let pos = start
+    while pos < limit {
+        if is_tok_kw(tokens, pos, .Mut) || is_tok_kw(tokens, pos, .Move) {
+            pos += 1
+        }
+        if pos >= limit || tokens[pos].kind != TokenKind.Ident || tokens[pos].kw != Keyword.None {
+            return .None
+        }
+        pos += 1
+        if pos < limit && tokens[pos].kind == TokenKind.Colon {
+            let .Some(after_ty) = skip_closure_param_type(tokens, pos + 1, limit) else {
+                return .None
+            }
+            pos = after_ty
+        }
+        if pos < limit && tokens[pos].kind == TokenKind.FatArrow {
+            return .Some(pos)
+        }
+        if pos < limit && tokens[pos].kind == TokenKind.Comma {
+            pos += 1
+            continue
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn poison_closure_params(tokens: Vec<Token>, start: u64, arrow_idx: u64, mut types: Map<str, KnownType>) {
+    let pos = start
+    while pos < arrow_idx {
+        if is_tok_kw(tokens, pos, .Mut) || is_tok_kw(tokens, pos, .Move) {
+            pos += 1
+        }
+        if pos < arrow_idx && tokens[pos].kind == TokenKind.Ident && tokens[pos].text != "_" {
+            record_local_type(mut types, tokens[pos].text, .Unknown)
+            pos += 1
+        }
+        if pos < arrow_idx && tokens[pos].kind == TokenKind.Colon {
+            pos = skip_closure_param_type(tokens, pos + 1, arrow_idx + 1) ?? arrow_idx
+        }
+        if pos < arrow_idx && tokens[pos].kind == TokenKind.Comma {
+            pos += 1
+        } else {
+            break
+        }
+    }
+}
+
+// Returns `rhs_start` (not `rhs_end`) so nested `let`s inside block RHSes are visited.
 priv fn process_let_binding(tokens: Vec<Token>, i: u64, limit: u64, mut types: Map<str, KnownType>) -> u64 {
-    if i + 1 >= limit || tokens[i + 1].kind != TokenKind.Ident {
-        return i + 1
+    let is_plain_let = i + 2 < limit
+        && tokens[i + 1].kind == TokenKind.Ident
+        && tokens[i + 1].kw == Keyword.None
+        && (tokens[i + 2].kind == TokenKind.Colon || tokens[i + 2].kind == TokenKind.Eq)
+    if !is_plain_let {
+        return poison_destructuring_let(tokens, i + 1, limit, mut types)
     }
     let pos = i + 2
-    if pos < limit && tokens[pos].kind == TokenKind.Colon {
+    if tokens[pos].kind == TokenKind.Colon {
         let type_start = pos + 1
         let type_end = find_let_type_end(tokens, type_start, limit)
         let type_text = join_tokens(tokens, type_start, type_end)
@@ -276,34 +436,59 @@ priv fn process_let_binding(tokens: Vec<Token>, i: u64, limit: u64, mut types: M
             type_end
         }
     }
-    if pos < limit && tokens[pos].kind == TokenKind.Eq {
-        let rhs_start = pos + 1
-        let rhs_end = find_rhs_end(tokens, rhs_start, limit)
-        record_local_type(mut types, tokens[i + 1].text, infer_rhs_type(tokens, rhs_start, rhs_end))
-        return rhs_start
-    }
-    i + 1
+    let rhs_start = pos + 1
+    let rhs_end = find_rhs_end(tokens, rhs_start, limit)
+    record_local_type(mut types, tokens[i + 1].text, infer_rhs_type(tokens, rhs_start, rhs_end))
+    rhs_start
 }
 
-/// Collects known local variable types from function parameters and `let` bindings in `tokens[body_start..body_end]`.
+priv fn step_local_type_token(
+    tokens: Vec<Token>
+    i: u64
+    body_start: u64
+    limit: u64
+    mut types: Map<str, KnownType>
+) -> u64 {
+    match tok_kw(tokens, i) {
+        .For if i + 2 < limit
+            && tokens[i + 1].kind == TokenKind.Ident
+            && is_tok_kw(tokens, i + 2, .In) => {
+            record_local_type(mut types, tokens[i + 1].text, .Unknown)
+            i + 3
+        }
+        .Loop if i + 1 < limit && tokens[i + 1].kind == TokenKind.LParen => {
+            let close = find_matching_paren_in(tokens, i + 1, limit)
+            poison_loop_binders(tokens, i + 2, close, mut types)
+            if close < limit { close + 1 } else { limit }
+        }
+        .Is if !is_prev_dot(tokens, i, body_start) =>
+            poison_is_pattern(tokens, i, limit, mut types)
+        .Let => process_let_binding(tokens, i, limit, mut types)
+        _ => i + 1
+    }
+}
+
+/// Collects known local variable types from function parameters and bindings in `tokens[body_start..body_end]`.
 priv fn collect_local_types(params: Vec<Param>, tokens: Vec<Token>, body_start: u64, body_end: u64) -> LocalTypes {
     let types: Map<str, KnownType> = Map.new()
     for p in params {
         record_local_type(mut types, p.name, infer_type_text(p.type_text))
     }
-    let limit = if body_end > tokens.len() { tokens.len() } else { body_end }
-    let i = body_start
-    while i < limit {
-        match tok_kw(tokens, i) {
-            .For if i + 2 < limit
-                && tokens[i + 1].kind == TokenKind.Ident
-                && is_tok_kw(tokens, i + 2, .In) => {
-                record_local_type(mut types, tokens[i + 1].text, .Unknown)
-                i += 3
+    let .Some(body) = inner_body_range(tokens, body_start, body_end) else {
+        return LocalTypes { types: types }
+    }
+    let i = body.start
+    while i < body.end {
+        if tokens[i].kind == TokenKind.LBrace {
+            if find_closure_arrow(tokens, i + 1, body.end) is .Some(arrow_idx) {
+                poison_closure_params(tokens, i + 1, arrow_idx, mut types)
+                i = arrow_idx + 1
+                continue
             }
-            .Let => i = process_let_binding(tokens, i, limit, mut types)
-            _ => i += 1
+            i += 1
+            continue
         }
+        i = step_local_type_token(tokens, i, body.start, body.end, mut types)
     }
     LocalTypes { types: types }
 }

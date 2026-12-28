@@ -243,17 +243,6 @@ priv fn is_blocking_method_call_at(tokens: Vec<Token>, j: u64, scan_end: u64) ->
     }
 }
 
-/// Returns true if tokens at `j` begin a non-dot-preceded dotted identifier chain within `[scan_start, scan_end)`.
-priv fn is_dotted_chain_at(tokens: Vec<Token>, j: u64, scan_start: u64, scan_end: u64) -> bool {
-    if is_prev_dot(tokens, j, scan_start) {
-        return false
-    }
-    tokens[j].kind == TokenKind.Ident
-        && j + 2 < scan_end
-        && tokens[j + 1].kind == TokenKind.Dot
-        && tokens[j + 2].kind == TokenKind.Ident
-}
-
 /// Emits an `ON502` (lock) or `ON503` (defer) finding for a detected blocking call.
 priv fn emit_blocking_finding(
     mut ctx: FileCtx

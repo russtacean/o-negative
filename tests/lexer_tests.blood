@@ -339,3 +339,89 @@ provide { std.sys.Host } {
     assert path_last_segment("plain") == "plain"
     assert path_last_segment("") == ""
 }
+
+test "find_provide_blocks handles chained calls, keywords, conditional layers, and subrange clamping" {
+    let src = """
+provide { std.sys.MemFs.new().with_file("a", "b").with_file("c", "d") } {
+    provide { move fs_layer } {
+        provide { if cond { MemFs } else { Fs.Live } } {
+            let x = 1
+        }
+    }
+}
+"""
+    let lexed = lex(src)
+    let blocks = find_provide_blocks(lexed.tokens, 0, lexed.tokens.len())
+    assert blocks.len() == 3
+
+    assert blocks[0].layers.len() == 1
+    assert blocks[0].layers[0].path == "std.sys.MemFs.new"
+    assert blocks[0].layers[0].followed_by_paren
+    let leaf0: view str = provide_entry_leaf(blocks[0].layers[0])
+    assert leaf0 == "MemFs"
+
+    assert blocks[1].layers.len() == 1
+    assert blocks[1].layers[0].path == "fs_layer"
+
+    assert blocks[2].layers.len() == 2
+    assert blocks[2].layers[0].path == "MemFs"
+    assert blocks[2].layers[1].path == "Fs.Live"
+    let leaf_live: view str = provide_entry_leaf(blocks[2].layers[1])
+    assert leaf_live == "Live"
+
+    let sub_lexed = lex("provide { A } { let x = 1 }")
+    let sub_limit: u64 = 7
+    let clamped = find_provide_blocks(sub_lexed.tokens, 0, sub_limit)
+    assert clamped.len() == 1
+    if clamped[0].body_range is .Some(r) {
+        assert r.start <= r.end
+        assert r.end <= sub_limit
+    } else {
+        assert false
+    }
+
+    let unclosed = lex("provide { A } {")
+    let unclosed_blocks = find_provide_blocks(unclosed.tokens, 0, unclosed.tokens.len())
+    assert unclosed_blocks.len() == 1
+    if unclosed_blocks[0].body_range is .Some(r) {
+        assert r.start <= r.end
+        assert r.end <= unclosed.tokens.len()
+    } else {
+        assert false
+    }
+}
+
+test "unquote_str_lit preserves unclosed triple-quoted strings" {
+    let unclosed = "\"\"\"abc\""
+    assert unquote_str_lit(unclosed) == unclosed
+    assert unquote_str_lit("\"\"\"\"") == "\"\"\"\""
+    assert unquote_str_lit("\"\"\"hello\"\"\"") == "hello"
+}
+
+test "token_scan shared primitives handle bounds, braces, dotted chains, and DelimDepth" {
+    let lexed = lex("{ a.b(c) }")
+    assert inner_body_range(lexed.tokens, 0, 999) is .Some(_)
+    if inner_body_range(lexed.tokens, 0, 8) is .Some(r) {
+        assert r.start == 1
+        assert r.end == 7
+        assert is_dotted_chain_at(lexed.tokens, r.start, r.start, r.end)
+        assert !is_dotted_chain_at(lexed.tokens, r.start + 2, r.start, r.end)
+    } else {
+        assert false
+    }
+
+    let empty_braces = lex("{}")
+    assert inner_body_range(empty_braces.tokens, 0, 2).is_none()
+    assert inner_body_range(empty_braces.tokens, 5, 2).is_none()
+
+    let d = DelimDepth {}
+    assert delim_depth_is_zero(d)
+    step_delim_depth(.LParen, mut d)
+    step_delim_depth(.LBracket, mut d)
+    step_delim_depth(.LBrace, mut d)
+    assert !delim_depth_is_zero(d)
+    step_delim_depth(.RBrace, mut d)
+    step_delim_depth(.RBracket, mut d)
+    step_delim_depth(.RParen, mut d)
+    assert delim_depth_is_zero(d)
+}

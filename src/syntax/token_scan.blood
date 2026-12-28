@@ -1,14 +1,7 @@
 namespace oneg
 
-/// Half-open token index range `[start, end)`.
-@derive(Copy, Eq)
-pub struct TokRange {
-    pub start: u64
-    pub end: u64
-}
-
 /// A single layer provider entry parsed from a `provide { ... }` header.
-@derive(Eq)
+@derive(Eq, Show)
 pub struct ProvideLayerEntry {
     pub path: str
     pub followed_by_paren: bool
@@ -16,7 +9,7 @@ pub struct ProvideLayerEntry {
 }
 
 /// A parsed `provide { layers... } { body... }` block inside a token range.
-@derive(Eq)
+@derive(Eq, Show)
 pub struct ProvideBlock {
     pub header_open: u64
     pub header_close: u64
@@ -99,39 +92,75 @@ priv fn path_last_segment(path: str) -> view str {
     full
 }
 
-/// Returns true if `b` is an ASCII lowercase letter `'a'..'z'`.
-priv fn is_ascii_lower(b: u8) -> bool {
-    b >= 'a' && b <= 'z'
+/// Clamps `end` to `tokens.len()`.
+priv fn clamp_tok_end(tokens: Vec<Token>, end: u64) -> u64 {
+    if end < tokens.len() { end } else { tokens.len() }
 }
 
-/// Returns true if `b` is an ASCII uppercase letter `'A'..'Z'`.
-priv fn is_ascii_upper(b: u8) -> bool {
-    b >= 'A' && b <= 'Z'
-}
-
-/// Returns true if `b` is an ASCII decimal digit `'0'..'9'`.
-priv fn is_ascii_digit(b: u8) -> bool {
-    b >= '0' && b <= '9'
-}
-
-/// Returns true if `s` starts with an ASCII uppercase letter `'A'..'Z'`.
-priv fn starts_with_ascii_upper(s: str) -> bool {
-    !s.is_empty() && is_ascii_upper(s.byte(0))
+/// Returns the inner token range of a braced body `[start, end)`, clamping `end` and stripping outer `{`/`}`.
+priv fn inner_body_range(tokens: Vec<Token>, start: u64, end: u64) -> Option<TokRange> {
+    let limit = clamp_tok_end(tokens, end)
+    if start >= limit {
+        return .None
+    }
+    let inner_start = start
+    let inner_end = limit
+    if tokens[start].kind == TokenKind.LBrace {
+        inner_start = start + 1
+        if inner_end > inner_start && tokens[inner_end - 1].kind == TokenKind.RBrace {
+            inner_end -= 1
+        }
+    }
+    if inner_start >= inner_end {
+        return .None
+    }
+    .Some(TokRange { start: inner_start, end: inner_end })
 }
 
 /// Returns true if `idx` falls inside any half-open range `[r.start, r.end)`.
 priv fn in_any_tok_range(idx: u64, ranges: Vec<TokRange>) -> bool {
-    for r in ranges {
-        if idx >= r.start && idx < r.end {
-            return true
-        }
-    }
-    false
+    ranges.any { r => idx >= r.start && idx < r.end }
 }
 
 /// Returns true if the token immediately before `idx` (within `[start, ...)`) is `.`.
 priv fn is_prev_dot(tokens: Vec<Token>, idx: u64, start: u64) -> bool {
     idx > start && idx <= tokens.len() && tokens[idx - 1].kind == TokenKind.Dot
+}
+
+/// Returns true if `tokens[idx]` starts a non-dot-preceded `Ident.Ident` chain within `[start, limit)`.
+priv fn is_dotted_chain_at(tokens: Vec<Token>, idx: u64, start: u64, limit: u64) -> bool {
+    let end = clamp_tok_end(tokens, limit)
+    if is_prev_dot(tokens, idx, start) {
+        return false
+    }
+    idx + 2 < end
+        && tokens[idx].kind == TokenKind.Ident
+        && tokens[idx + 1].kind == TokenKind.Dot
+        && tokens[idx + 2].kind == TokenKind.Ident
+}
+
+/// Updates `(`, `[`, and `{` nesting counters for a single token kind.
+priv fn step_delim_depth(kind: TokenKind, mut d: DelimDepth) {
+    match kind {
+        .LParen => d.paren += 1
+        .RParen => {
+            if d.paren > 0 { d.paren -= 1 }
+        }
+        .LBracket => d.bracket += 1
+        .RBracket => {
+            if d.bracket > 0 { d.bracket -= 1 }
+        }
+        .LBrace => d.brace += 1
+        .RBrace => {
+            if d.brace > 0 { d.brace -= 1 }
+        }
+        _ => ()
+    }
+}
+
+/// Returns true if all delimiter nesting counters are zero.
+priv fn delim_depth_is_zero(d: DelimDepth) -> bool {
+    d.paren == 0 && d.bracket == 0 && d.brace == 0
 }
 
 priv fn find_matching_delim_in(
@@ -141,7 +170,7 @@ priv fn find_matching_delim_in(
     open_kind: TokenKind
     close_kind: TokenKind
 ) -> u64 {
-    let end = if limit < tokens.len() { limit } else { tokens.len() }
+    let end = clamp_tok_end(tokens, limit)
     if open_idx >= end || tokens[open_idx].kind != open_kind {
         return end
     }
@@ -164,6 +193,27 @@ priv fn find_matching_delim_in(
     end
 }
 
+/// Advances past a matched delimiter group starting at `open_idx` within `[0, limit)`.
+priv fn advance_past_delim(
+    tokens: Vec<Token>
+    open_idx: u64
+    limit: u64
+    open_kind: TokenKind
+    close_kind: TokenKind
+) -> u64 {
+    let end = clamp_tok_end(tokens, limit)
+    if open_idx >= end || tokens[open_idx].kind != open_kind {
+        return open_idx
+    }
+    let close = find_matching_delim_in(tokens, open_idx, end, open_kind, close_kind)
+    if close < end && tokens[close].kind == close_kind { close + 1 } else { close }
+}
+
+/// Given the index of `{` within `[0, limit)`, returns the matching `}` index or `min(limit, tokens.len())` if unclosed.
+priv fn find_matching_brace_in(tokens: Vec<Token>, open_idx: u64, limit: u64) -> u64 {
+    find_matching_delim_in(tokens, open_idx, limit, .LBrace, .RBrace)
+}
+
 /// Given the index of `{`, returns the index of the matching `}`, or `tokens.len() - 1` if unclosed.
 priv fn find_matching_brace(tokens: Vec<Token>, open_idx: u64) -> u64 {
     if tokens.is_empty() {
@@ -173,7 +223,7 @@ priv fn find_matching_brace(tokens: Vec<Token>, open_idx: u64) -> u64 {
     if open_idx >= last || tokens[open_idx].kind != TokenKind.LBrace {
         return last
     }
-    let found = find_matching_delim_in(tokens, open_idx, tokens.len(), .LBrace, .RBrace)
+    let found = find_matching_brace_in(tokens, open_idx, tokens.len())
     if found >= tokens.len() { last } else { found }
 }
 
@@ -248,9 +298,12 @@ priv fn has_raw_str_close(raw: str, close_quote: u64, hashes: u64) -> bool {
 /// Strips outer delimiters from a Blood regular, raw, byte, or multiline string literal.
 priv fn unquote_str_lit(raw: str) -> str {
     let n = raw.len()
-    if n >= 6 && raw.starts_with("\"\"\"") && raw.ends_with("\"\"\"") {
-        let v: view str = raw[3..(n - 3)]
-        return v.to_owned()
+    if raw.starts_with("\"\"\"") {
+        if n >= 6 && raw.ends_with("\"\"\"") {
+            let v: view str = raw[3..(n - 3)]
+            return v.to_owned()
+        }
+        return raw.clone()
     }
     if n >= 3 && raw.starts_with("r") {
         let hashes: u64 = 0
@@ -277,14 +330,17 @@ priv fn unquote_str_lit(raw: str) -> str {
     raw.clone()
 }
 
-/// Parses `Ident (. Ident)*` starting at `pos`, advancing `pos` past the path.
-priv fn parse_dotted_path(tokens: Vec<Token>, mut pos: u64) -> str {
-    if tok_kind(tokens, pos) != TokenKind.Ident {
+/// Parses `Ident (. Ident)*` starting at `pos` within `[0, limit)`, advancing `pos` past the path.
+priv fn parse_dotted_path_in(tokens: Vec<Token>, mut pos: u64, limit: u64) -> str {
+    let end = clamp_tok_end(tokens, limit)
+    if pos >= end || tokens[pos].kind != TokenKind.Ident {
         return ""
     }
     let out = tokens[pos].text.clone()
     pos += 1
-    while tok_kind(tokens, pos) == TokenKind.Dot && tok_kind(tokens, pos + 1) == TokenKind.Ident {
+    while pos + 1 < end
+        && tokens[pos].kind == TokenKind.Dot
+        && tokens[pos + 1].kind == TokenKind.Ident {
         out.push(".")
         out.push(tokens[pos + 1].text)
         pos += 2
@@ -292,9 +348,14 @@ priv fn parse_dotted_path(tokens: Vec<Token>, mut pos: u64) -> str {
     out
 }
 
+/// Parses `Ident (. Ident)*` starting at `pos`, advancing `pos` past the path.
+priv fn parse_dotted_path(tokens: Vec<Token>, mut pos: u64) -> str {
+    parse_dotted_path_in(tokens, mut pos, tokens.len())
+}
+
 /// Advances past a balanced `<...>` generic argument list (handling `>>` as `TokenKind.Shr`), or returns `start` if absent/unbalanced.
 priv fn skip_generics_in(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
-    let end = if limit < tokens.len() { limit } else { tokens.len() }
+    let end = clamp_tok_end(tokens, limit)
     if start >= end || tokens[start].kind != TokenKind.Lt {
         return start
     }
@@ -315,44 +376,57 @@ priv fn skip_generics_in(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
 
 /// Reads `Ident (. Ident)*` starting at `start` within `[start, limit)`, returning `(path, next_idx)`.
 priv fn read_dotted_path_in(tokens: Vec<Token>, start: u64, limit: u64) -> (str, u64) {
-    let end = if limit < tokens.len() { limit } else { tokens.len() }
-    if start >= end || tokens[start].kind != TokenKind.Ident {
-        return ("", start)
+    let pos = start
+    let path = parse_dotted_path_in(tokens, mut pos, limit)
+    (path, pos)
+}
+
+priv fn dotted_path_leaf_view(path: str, followed_by_paren: bool) -> view str {
+    let n = path.len()
+    let prev_dot: Option<u64> = .None
+    let last_dot: Option<u64> = .None
+    for i in 0..n {
+        if path.byte(i) == '.' {
+            prev_dot = last_dot
+            last_dot = .Some(i)
+        }
     }
-    let out = tokens[start].text.clone()
-    let pos = start + 1
-    while pos + 1 < end
-        && tokens[pos].kind == TokenKind.Dot
-        && tokens[pos + 1].kind == TokenKind.Ident {
-        out.push(".")
-        out.push(tokens[pos + 1].text)
-        pos += 2
+    if last_dot is .Some(d) {
+        if followed_by_paren && d + 1 < n && is_ascii_lower(path.byte(d + 1)) {
+            let seg_start = if prev_dot is .Some(p) { p + 1 } else { 0 }
+            let seg: view str = path[seg_start..d]
+            return seg
+        }
+        let tail: view str = path[(d + 1)..n]
+        return tail
     }
-    (out, pos)
+    let full: view str = path[0..n]
+    full
+}
+
+/// Returns the zero-alloc provider leaf name for a parsed `provide` layer entry.
+priv fn provide_entry_leaf(entry: ProvideLayerEntry) -> view str {
+    dotted_path_leaf_view(entry.path, entry.followed_by_paren)
 }
 
 /// Returns the provider leaf name of a dotted path, stripping a lowercase ctor method name when followed by `(`.
 priv fn dotted_path_leaf(path: str, followed_by_paren: bool) -> str {
-    let parts = path.split(".")
-    if parts.is_empty() {
-        return ""
-    }
-    let last_idx = parts.len() - 1
-    let last = parts[last_idx]
-    if followed_by_paren && last_idx > 0 && !last.is_empty() && is_ascii_lower(last.byte(0)) {
-        return parts[last_idx - 1].clone()
-    }
-    last.clone()
+    dotted_path_leaf_view(path, followed_by_paren).to_owned()
 }
 
-priv fn skip_delim_group_in(tokens: Vec<Token>, idx: u64, limit: u64) -> u64 {
-    let close = match tokens[idx].kind {
-        .LParen => find_matching_paren_in(tokens, idx, limit)
-        .LBrace => find_matching_delim_in(tokens, idx, limit, .LBrace, .RBrace)
-        .LBracket => find_matching_bracket_in(tokens, idx, limit)
-        _ => idx
+priv fn skip_provide_chain_tail(tokens: Vec<Token>, mut pos: u64, limit: u64) {
+    while pos < limit {
+        match tokens[pos].kind {
+            .LParen => pos = advance_past_delim(tokens, pos, limit, .LParen, .RParen)
+            .LBracket => pos = advance_past_delim(tokens, pos, limit, .LBracket, .RBracket)
+            .Question => pos += 1
+            .Dot if pos + 1 < limit && tokens[pos + 1].kind == TokenKind.Ident => {
+                pos += 2
+                pos = skip_generics_in(tokens, pos, limit)
+            }
+            _ => break
+        }
     }
-    if close < limit { close + 1 } else { limit }
 }
 
 priv fn scan_provide_layer_ident(
@@ -361,7 +435,8 @@ priv fn scan_provide_layer_ident(
     limit: u64
     mut entries: Vec<ProvideLayerEntry>
 ) -> u64 {
-    let (path, next_j) = read_dotted_path_in(tokens, start, limit)
+    let next_j = start
+    let path = parse_dotted_path_in(tokens, mut next_j, limit)
     let after_gen = skip_generics_in(tokens, next_j, limit)
     if after_gen < limit && tokens[after_gen].kind == TokenKind.Eq {
         return after_gen + 1
@@ -373,66 +448,92 @@ priv fn scan_provide_layer_ident(
         followed_by_paren: followed_by_paren
         span: merge_span(tok_span(tokens, start), tok_span(tokens, path_end))
     })
-    if followed_by_paren {
-        return skip_delim_group_in(tokens, after_gen, limit)
+    let pos = after_gen
+    if pos < limit && tokens[pos].kind == TokenKind.LBrace && !starts_new_line(tokens, pos) {
+        pos = advance_past_delim(tokens, pos, limit, .LBrace, .RBrace)
     }
-    after_gen
+    skip_provide_chain_tail(tokens, mut pos, limit)
+    pos
 }
 
-/// Parses every layer entry inside a `provide { ... }` header, skipping `Service =` LHS bindings and `(...)` ctor args.
+priv fn skip_provide_cond_to_brace(tokens: Vec<Token>, mut j: u64, limit: u64) {
+    let d = DelimDepth {}
+    while j < limit {
+        let k = tokens[j].kind
+        if delim_depth_is_zero(d) && k == TokenKind.LBrace {
+            j += 1
+            return
+        }
+        step_delim_depth(k, mut d)
+        j += 1
+    }
+}
+
+/// Parses every layer entry inside a `provide { ... }` header, skipping `Service =` LHS bindings, keywords, and ctor args.
 priv fn parse_provide_header_layers(tokens: Vec<Token>, open_brace: u64, close_brace: u64) -> Vec<ProvideLayerEntry> {
     let entries: Vec<ProvideLayerEntry> = []
     if open_brace >= tokens.len() {
         return entries
     }
-    let limit = if close_brace < tokens.len() { close_brace } else { tokens.len() }
+    let limit = clamp_tok_end(tokens, close_brace)
     let j = open_brace + 1
     while j < limit {
+        let kw = tokens[j].kw
+        if kw == Keyword.If || kw == Keyword.Match {
+            j += 1
+            skip_provide_cond_to_brace(tokens, mut j, limit)
+            continue
+        }
+        if kw != Keyword.None {
+            j += 1
+            continue
+        }
         match tokens[j].kind {
-            .Ident => j = scan_provide_layer_ident(tokens, j, limit, mut entries)
-            .LParen | .LBrace | .LBracket => j = skip_delim_group_in(tokens, j, limit)
+            .Ident if !is_prev_dot(tokens, j, open_brace + 1) =>
+                j = scan_provide_layer_ident(tokens, j, limit, mut entries)
+            .LParen => j = advance_past_delim(tokens, j, limit, .LParen, .RParen)
+            .LBracket => j = advance_past_delim(tokens, j, limit, .LBracket, .RBracket)
             _ => j += 1
         }
     }
     entries
 }
 
-priv fn parse_provide_block_at(tokens: Vec<Token>, provide_idx: u64, limit: u64) -> (ProvideBlock, u64) {
-    let header_open = provide_idx + 1
-    let raw_header_close = find_matching_brace(tokens, header_open)
-    let header_close = if raw_header_close < limit { raw_header_close } else { limit }
+priv fn parse_provide_block_at(tokens: Vec<Token>, mut pos: u64, limit: u64) -> ProvideBlock {
+    let header_open = pos + 1
+    let header_close = find_matching_brace_in(tokens, header_open, limit)
     let layers = parse_provide_header_layers(tokens, header_open, header_close)
     let body_range: Option<TokRange> = if header_close + 1 < limit
         && tokens[header_close].kind == TokenKind.RBrace
         && tokens[header_close + 1].kind == TokenKind.LBrace {
         let body_open = header_close + 1
-        let body_close = find_matching_brace(tokens, body_open)
-        .Some(TokRange { start: body_open + 1, end: body_close })
+        let body_close = find_matching_brace_in(tokens, body_open, limit)
+        let body_start = body_open + 1
+        let body_end = if body_close >= body_start { body_close } else { body_start }
+        .Some(TokRange { start: body_start, end: body_end })
     } else {
         .None
     }
-    let next_i = if header_close < limit { header_close + 1 } else { limit }
-    (ProvideBlock {
+    pos = if header_close < limit { header_close + 1 } else { limit }
+    ProvideBlock {
         header_open: header_open
         header_close: header_close
         body_range: body_range
         layers: layers
-    }, next_i)
+    }
 }
 
 /// Finds all `provide { layers... } { body... }` blocks (including nested ones) within `[start, end)`.
 priv fn find_provide_blocks(tokens: Vec<Token>, start: u64, end: u64) -> Vec<ProvideBlock> {
     let blocks: Vec<ProvideBlock> = []
-    let limit = if end < tokens.len() { end } else { tokens.len() }
+    let limit = clamp_tok_end(tokens, end)
     let i = start
     while i < limit {
         if is_tok_kw(tokens, i, .Provide)
             && !is_prev_dot(tokens, i, start)
             && i + 1 < limit
             && tokens[i + 1].kind == TokenKind.LBrace {
-            let (block, next_i) = parse_provide_block_at(tokens, i, limit)
-            blocks.push(block)
-            i = next_i
+            blocks.push(parse_provide_block_at(tokens, mut i, limit))
         } else {
             i += 1
         }

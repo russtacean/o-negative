@@ -637,3 +637,190 @@ pub struct Beta { pub x: u64 }
 
     assert_decl_item(ast.items[3], DeclKind.Struct, "Beta", Visibility.Pub)
 }
+
+test "parse params with less-than comparison and struct literal in default values" {
+    let src = """
+namespace app
+
+pub fn f(ok: bool = a < b, cfg: Cfg = Cfg { x: 1, y: 2 }, s: str) -> bool {
+    ok
+}
+"""
+    let ast = parse_file("defaults.blood", src)
+    assert ast.items.len() == 1
+    if ast.items[0] is .Fn(f) {
+        assert f.name == "f"
+        assert f.params.len() == 3
+        assert f.params[0].name == "ok"
+        assert f.params[0].type_text == "bool"
+        assert f.params[1].name == "cfg"
+        assert f.params[1].type_text == "Cfg"
+        assert f.params[2].name == "s"
+        assert f.params[2].type_text == "str"
+        assert f.has_body
+    } else {
+        assert false
+    }
+
+    let multiline = """
+namespace app
+
+pub fn multi(
+    ok: bool = a < b
+    mut count: u64
+    move s: str
+) -> bool {
+    ok
+}
+"""
+    let ast2 = parse_file("multiline_params.blood", multiline)
+    assert ast2.items.len() == 1
+    if ast2.items[0] is .Fn(f) {
+        assert f.params.len() == 3
+        assert f.params[0].name == "ok"
+        assert f.params[0].type_text == "bool"
+        assert f.params[1].name == "count"
+        assert f.params[1].is_mut
+        assert f.params[1].type_text == "u64"
+        assert f.params[2].name == "s"
+        assert f.params[2].is_move
+        assert f.params[2].type_text == "str"
+    } else {
+        assert false
+    }
+}
+
+test "parse generic arguments in needs and single-path fails clauses" {
+    let src = """
+namespace app
+
+pub fn run() -> u64
+    needs { Wrapper<std.sys.Host>, std.sys.Clock }
+    fails MyErr<u64>
+{
+    42
+}
+"""
+    let ast = parse_file("clauses.blood", src)
+    assert ast.items.len() == 1
+    if ast.items[0] is .Fn(f) {
+        assert f.name == "run"
+        assert f.needs.len() == 2
+        assert f.needs[0] == "Wrapper"
+        assert f.needs[1] == "std.sys.Clock"
+        assert f.fails.len() == 1
+        assert f.fails[0] == "MyErr"
+        assert f.has_body
+        assert ast.tokens[f.body_tok_start].kind == TokenKind.LBrace
+        assert ast.tokens[f.body_tok_start + 1].text == "42"
+        assert ast.tokens[f.body_tok_end - 1].kind == TokenKind.RBrace
+    } else {
+        assert false
+    }
+}
+
+test "parse multiline fn pointer type alias without emitting phantom FnItem" {
+    let src = """
+namespace app
+
+pub type Cb =
+    fn(u64) -> u64
+
+pub fn make_cb() ->
+    fn(u64) -> u64
+{
+    handler
+}
+"""
+    let ast = parse_file("fn_types.blood", src)
+    assert ast.items.len() == 2
+    assert_decl_item(ast.items[0], DeclKind.TypeAlias, "Cb", Visibility.Pub)
+    if ast.items[1] is .Fn(f) {
+        assert f.name == "make_cb"
+        assert f.return_type == "fn(u64) -> u64"
+        assert f.has_body
+    } else {
+        assert false
+    }
+}
+
+test "parse intrinsic member fn inside impl preserves enclosing closing brace" {
+    let src = """
+namespace std.mem
+
+impl Buf {
+    pub fn len(self) -> u64 = @intrinsic("len")
+}
+
+pub fn after_impl() -> u64 { 1 }
+"""
+    let ast = parse_file("impl_intrinsic.blood", src)
+    assert ast.items.len() == 3
+
+    if ast.items[0] is .Decl(d) {
+        assert d.kind == DeclKind.Impl
+        assert d.name == "Buf"
+        assert ast.tokens[d.body_tok_start].kind == TokenKind.LBrace
+        assert ast.tokens[d.body_tok_end - 1].kind == TokenKind.RBrace
+    } else {
+        assert false
+    }
+
+    if ast.items[1] is .Fn(f) {
+        assert f.name == "len"
+        assert f.is_member
+        assert !f.has_body
+        assert f.return_type == "u64"
+        assert f.span.start_line == f.span.end_line
+    } else {
+        assert false
+    }
+
+    assert_top_fn_item(ast.items[2], "after_impl", Visibility.Pub)
+}
+
+test "parse extern fn member inside trait and service preserves visibility, attrs, and is_extern" {
+    let src = """
+namespace ffi
+
+pub trait LowLevel {
+    @link_name("c_raw")
+    pub extern fn raw(x: u64) -> i32
+    fn safe_wrap(self) -> u64
+}
+
+pub service NativeSvc {
+    priv extern fn close_fd(fd: u64)
+}
+"""
+    let ast = parse_file("extern_member.blood", src)
+    assert ast.items.len() == 5
+
+    assert_decl_item(ast.items[0], DeclKind.Trait, "LowLevel", Visibility.Pub)
+    if ast.items[1] is .Fn(f) {
+        assert f.name == "raw"
+        assert f.visibility == Visibility.Pub
+        assert f.is_member
+        assert f.is_extern
+        assert has_attr(f.attrs, "link_name")
+        assert f.return_type == "i32"
+    } else {
+        assert false
+    }
+    if ast.items[2] is .Fn(f) {
+        assert f.name == "safe_wrap"
+        assert f.is_member
+        assert !f.is_extern
+    } else {
+        assert false
+    }
+    assert_decl_item(ast.items[3], DeclKind.Service, "NativeSvc", Visibility.Pub)
+    if ast.items[4] is .Fn(f) {
+        assert f.name == "close_fd"
+        assert f.visibility == Visibility.Priv
+        assert f.is_member
+        assert f.is_extern
+    } else {
+        assert false
+    }
+}

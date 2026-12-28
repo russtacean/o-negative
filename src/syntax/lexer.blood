@@ -61,50 +61,34 @@ priv fn slice_owned(src: str, start: u64, end: u64) -> str {
     v.clone()
 }
 
-priv fn make_token(src: str, kind: TokenKind, start_pos: u64, start_line: u64, start_col: u64, sc: Scanner) -> Token {
+priv fn make_token(src: str, kind: TokenKind, start: Scanner, end: Scanner) -> Token {
     Token {
         kind: kind
         kw: .None
-        text: slice_owned(src, start_pos, sc.pos)
+        text: slice_owned(src, start.pos, end.pos)
         span: Span {
-            start_line: start_line
-            start_col: start_col
-            end_line: sc.line
-            end_col: sc.col
+            start_line: start.line
+            start_col: start.col
+            end_line: end.line
+            end_col: end.col
         }
-        byte_start: start_pos
-        byte_end: sc.pos
+        byte_start: start.pos
+        byte_end: end.pos
     }
 }
 
-priv fn make_ident_token(src: str, start_pos: u64, start_line: u64, start_col: u64, sc: Scanner) -> Token {
-    let text = slice_owned(src, start_pos, sc.pos)
-    let kw = classify_keyword(text)
-    Token {
-        kind: .Ident
-        kw: kw
-        text: text
-        span: Span {
-            start_line: start_line
-            start_col: start_col
-            end_line: sc.line
-            end_col: sc.col
-        }
-        byte_start: start_pos
-        byte_end: sc.pos
-    }
+priv fn make_ident_token(src: str, start: Scanner, end: Scanner) -> Token {
+    let tok = make_token(src, .Ident, start, end)
+    tok.kw = classify_keyword(tok.text)
+    tok
 }
 
 priv fn is_whitespace(b: u8) -> bool {
     b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-priv fn is_digit(b: u8) -> bool {
-    is_ascii_digit(b)
-}
-
 priv fn is_hex_digit(b: u8) -> bool {
-    is_digit(b) || (b >= 'A' && b <= 'F') || (b >= 'a' && b <= 'f')
+    is_ascii_digit(b) || (b >= 'A' && b <= 'F') || (b >= 'a' && b <= 'f')
 }
 
 priv fn is_ident_start(b: u8) -> bool {
@@ -112,7 +96,7 @@ priv fn is_ident_start(b: u8) -> bool {
 }
 
 priv fn is_ident_continue(b: u8) -> bool {
-    is_ident_start(b) || is_digit(b)
+    is_ident_start(b) || is_ascii_digit(b)
 }
 
 priv fn skip_whitespace(src: str, mut sc: Scanner) {
@@ -122,8 +106,7 @@ priv fn skip_whitespace(src: str, mut sc: Scanner) {
 }
 
 priv fn lex_comment(src: str, mut sc: Scanner) -> Comment {
-    let start_line = sc.line
-    let start_col = sc.col
+    let start = sc
     advance_ascii(src, mut sc, 2)
     let is_doc = peek(src, sc) == '/' && peek_at(src, sc, 1) != '/'
     if is_doc {
@@ -145,8 +128,8 @@ priv fn lex_comment(src: str, mut sc: Scanner) -> Comment {
         text: slice_owned(src, text_start, text_end)
         is_doc: is_doc
         span: Span {
-            start_line: start_line
-            start_col: start_col
+            start_line: start.line
+            start_col: start.col
             end_line: sc.line
             end_col: sc.col
         }
@@ -192,11 +175,9 @@ priv fn scan_raw_string_body(src: str, mut sc: Scanner, hashes: u64) {
 }
 
 priv fn lex_raw_string(src: str, mut sc: Scanner, hashes: u64) -> Token {
-    let start_pos = sc.pos
-    let start_line = sc.line
-    let start_col = sc.col
+    let start = sc
     scan_raw_string_body(src, mut sc, hashes)
-    make_token(src, .StrLit, start_pos, start_line, start_col, sc)
+    make_token(src, .StrLit, start, sc)
 }
 
 priv fn scan_char_body(src: str, mut sc: Scanner) {
@@ -356,23 +337,19 @@ priv enum StrLitKind {
 }
 
 priv fn lex_str_token(src: str, mut sc: Scanner, kind: StrLitKind) -> Token {
-    let start_pos = sc.pos
-    let start_line = sc.line
-    let start_col = sc.col
+    let start = sc
     match kind {
         .Regular => scan_string_body(src, mut sc)
         .Multiline => scan_multiline_string_body(src, mut sc)
         .Byte => scan_byte_string_body(src, mut sc)
     }
-    make_token(src, .StrLit, start_pos, start_line, start_col, sc)
+    make_token(src, .StrLit, start, sc)
 }
 
 priv fn lex_char_lit(src: str, mut sc: Scanner) -> Token {
-    let start_pos = sc.pos
-    let start_line = sc.line
-    let start_col = sc.col
+    let start = sc
     scan_char_body(src, mut sc)
-    make_token(src, .CharLit, start_pos, start_line, start_col, sc)
+    make_token(src, .CharLit, start, sc)
 }
 
 priv fn consume_ident_chars(src: str, mut sc: Scanner) {
@@ -394,29 +371,25 @@ priv fn lex_ident_or_prefix(src: str, mut sc: Scanner) -> Token {
                 return lex_raw_string(src, mut sc, hashes)
             }
             if is_ident_start(peek_at(src, sc, 2)) {
-                let start_pos = sc.pos
-                let start_line = sc.line
-                let start_col = sc.col
+                let start = sc
                 advance_ascii(src, mut sc, 2)
                 consume_ident_chars(src, mut sc)
-                return make_token(src, .Ident, start_pos, start_line, start_col, sc)
+                return make_token(src, .Ident, start, sc)
             }
         }
     }
     if b == 'b' && peek_at(src, sc, 1) == '"' {
         return lex_str_token(src, mut sc, .Byte)
     }
-    let start_pos = sc.pos
-    let start_line = sc.line
-    let start_col = sc.col
+    let start = sc
     consume_ident_chars(src, mut sc)
-    make_ident_token(src, start_pos, start_line, start_col, sc)
+    make_ident_token(src, start, sc)
 }
 
 priv fn consume_decimal_digits(src: str, mut sc: Scanner) {
     while sc.pos < src.len() {
         let b = src.byte(sc.pos)
-        if is_digit(b) || b == '_' {
+        if is_ascii_digit(b) || b == '_' {
             advance_ascii(src, mut sc, 1)
         } else {
             break
@@ -442,10 +415,10 @@ priv fn consume_radix_digits(src: str, mut sc: Scanner, radix: u8) {
 
 priv fn has_exponent_digits(src: str, sc: Scanner) -> bool {
     let b1 = peek_at(src, sc, 1)
-    if is_digit(b1) {
+    if is_ascii_digit(b1) {
         return true
     }
-    (b1 == '+' || b1 == '-') && is_digit(peek_at(src, sc, 2))
+    (b1 == '+' || b1 == '-') && is_ascii_digit(peek_at(src, sc, 2))
 }
 
 priv fn detect_radix_prefix(b: u8) -> Option<u8> {
@@ -465,7 +438,7 @@ priv fn consume_number_suffix(src: str, mut sc: Scanner) {
 
 priv fn consume_float_tail(src: str, mut sc: Scanner) -> bool {
     let is_float = false
-    if peek(src, sc) == '.' && is_digit(peek_at(src, sc, 1)) {
+    if peek(src, sc) == '.' && is_ascii_digit(peek_at(src, sc, 1)) {
         is_float = true
         advance_ascii(src, mut sc, 1)
         consume_decimal_digits(src, mut sc)
@@ -483,22 +456,20 @@ priv fn consume_float_tail(src: str, mut sc: Scanner) -> bool {
 }
 
 priv fn lex_number(src: str, mut sc: Scanner) -> Token {
-    let start_pos = sc.pos
-    let start_line = sc.line
-    let start_col = sc.col
+    let start = sc
     if peek(src, sc) == '0' {
         if detect_radix_prefix(peek_at(src, sc, 1)) is .Some(radix) {
             advance_ascii(src, mut sc, 2)
             consume_radix_digits(src, mut sc, radix)
             consume_number_suffix(src, mut sc)
-            return make_token(src, .IntLit, start_pos, start_line, start_col, sc)
+            return make_token(src, .IntLit, start, sc)
         }
     }
     consume_decimal_digits(src, mut sc)
     let is_float = consume_float_tail(src, mut sc)
     consume_number_suffix(src, mut sc)
     let kind = if is_float { TokenKind.FloatLit } else { TokenKind.IntLit }
-    make_token(src, kind, start_pos, start_line, start_col, sc)
+    make_token(src, kind, start, sc)
 }
 
 priv fn lex_single_delim(b: u8) -> Option<TokenKind> {
@@ -518,80 +489,75 @@ priv fn lex_single_delim(b: u8) -> Option<TokenKind> {
     }
 }
 
-priv fn lex_dot_op(src: str, mut sc: Scanner, start_pos: u64, start_line: u64, start_col: u64) -> Token {
+priv fn lex_dot_op(src: str, mut sc: Scanner) -> TokenKind {
     if peek_at(src, sc, 1) == '.' {
         if peek_at(src, sc, 2) == '=' {
             advance_ascii(src, mut sc, 3)
-            return make_token(src, .DotDotEq, start_pos, start_line, start_col, sc)
+            return .DotDotEq
         }
         advance_ascii(src, mut sc, 2)
-        return make_token(src, .DotDot, start_pos, start_line, start_col, sc)
+        return .DotDot
     }
     advance_ascii(src, mut sc, 1)
-    make_token(src, .Dot, start_pos, start_line, start_col, sc)
+    .Dot
 }
 
-priv fn lex_shift_or_cmp(src: str, mut sc: Scanner, b: u8, start_pos: u64, start_line: u64, start_col: u64) -> Token {
+priv fn lex_shift_or_cmp(src: str, mut sc: Scanner, b: u8) -> TokenKind {
     let next = peek_at(src, sc, 1)
     if next == b {
         if peek_at(src, sc, 2) == '=' {
             advance_ascii(src, mut sc, 3)
-            return make_token(src, .AssignOp, start_pos, start_line, start_col, sc)
+            return .AssignOp
         }
         advance_ascii(src, mut sc, 2)
-        let kind = if b == '<' { TokenKind.Shl } else { TokenKind.Shr }
-        return make_token(src, kind, start_pos, start_line, start_col, sc)
+        return if b == '<' { TokenKind.Shl } else { TokenKind.Shr }
     }
     if next == '=' {
         advance_ascii(src, mut sc, 2)
-        let kind = if b == '<' { TokenKind.LtEq } else { TokenKind.GtEq }
-        return make_token(src, kind, start_pos, start_line, start_col, sc)
+        return if b == '<' { TokenKind.LtEq } else { TokenKind.GtEq }
     }
     advance_ascii(src, mut sc, 1)
-    let kind = if b == '<' { TokenKind.Lt } else { TokenKind.Gt }
-    make_token(src, kind, start_pos, start_line, start_col, sc)
+    if b == '<' { TokenKind.Lt } else { TokenKind.Gt }
 }
 
-priv fn lex_eq_or_minus(src: str, mut sc: Scanner, b: u8, start_pos: u64, start_line: u64, start_col: u64) -> Token {
+priv fn lex_eq_or_minus(src: str, mut sc: Scanner, b: u8) -> TokenKind {
     let next = peek_at(src, sc, 1)
     if b == '=' {
         if next == '>' {
             advance_ascii(src, mut sc, 2)
-            return make_token(src, .FatArrow, start_pos, start_line, start_col, sc)
+            return .FatArrow
         }
         if next == '=' {
             advance_ascii(src, mut sc, 2)
-            return make_token(src, .EqEq, start_pos, start_line, start_col, sc)
+            return .EqEq
         }
         advance_ascii(src, mut sc, 1)
-        return make_token(src, .Eq, start_pos, start_line, start_col, sc)
+        return .Eq
     }
     if next == '>' {
         advance_ascii(src, mut sc, 2)
-        return make_token(src, .Arrow, start_pos, start_line, start_col, sc)
+        return .Arrow
     }
     if next == '=' {
         advance_ascii(src, mut sc, 2)
-        return make_token(src, .AssignOp, start_pos, start_line, start_col, sc)
+        return .AssignOp
     }
     advance_ascii(src, mut sc, 1)
-    make_token(src, .Minus, start_pos, start_line, start_col, sc)
+    .Minus
 }
 
-priv fn lex_logical_or_bit(src: str, mut sc: Scanner, b: u8, start_pos: u64, start_line: u64, start_col: u64) -> Token {
+priv fn lex_logical_or_bit(src: str, mut sc: Scanner, b: u8) -> TokenKind {
     let next = peek_at(src, sc, 1)
     if next == b {
         advance_ascii(src, mut sc, 2)
-        let kind = if b == '&' { TokenKind.AmpAmp } else { TokenKind.PipePipe }
-        return make_token(src, kind, start_pos, start_line, start_col, sc)
+        return if b == '&' { TokenKind.AmpAmp } else { TokenKind.PipePipe }
     }
     if next == '=' {
         advance_ascii(src, mut sc, 2)
-        return make_token(src, .AssignOp, start_pos, start_line, start_col, sc)
+        return .AssignOp
     }
     advance_ascii(src, mut sc, 1)
-    let kind = if b == '&' { TokenKind.Amp } else { TokenKind.Pipe }
-    make_token(src, kind, start_pos, start_line, start_col, sc)
+    if b == '&' { TokenKind.Amp } else { TokenKind.Pipe }
 }
 
 priv fn lex_pair_or_single(
@@ -600,44 +566,41 @@ priv fn lex_pair_or_single(
     second: u8
     pair_kind: TokenKind
     single_kind: TokenKind
-    start_pos: u64
-    start_line: u64
-    start_col: u64
-) -> Token {
+) -> TokenKind {
     if peek_at(src, sc, 1) == second {
         advance_ascii(src, mut sc, 2)
-        return make_token(src, pair_kind, start_pos, start_line, start_col, sc)
+        return pair_kind
     }
     advance_ascii(src, mut sc, 1)
-    make_token(src, single_kind, start_pos, start_line, start_col, sc)
+    single_kind
 }
 
 priv fn lex_operator(src: str, mut sc: Scanner) -> Token {
-    let start_pos = sc.pos
-    let start_line = sc.line
-    let start_col = sc.col
+    let start = sc
     let b = peek(src, sc)
-    if lex_single_delim(b) is .Some(kind) {
+    let kind = if lex_single_delim(b) is .Some(k) {
         advance_ascii(src, mut sc, 1)
-        return make_token(src, kind, start_pos, start_line, start_col, sc)
-    }
-    match b {
-        '.' => lex_dot_op(src, mut sc, start_pos, start_line, start_col)
-        '<' | '>' => lex_shift_or_cmp(src, mut sc, b, start_pos, start_line, start_col)
-        '=' | '-' => lex_eq_or_minus(src, mut sc, b, start_pos, start_line, start_col)
-        '&' | '|' => lex_logical_or_bit(src, mut sc, b, start_pos, start_line, start_col)
-        '?' => lex_pair_or_single(src, mut sc, '?', .QuestionQuestion, .Question, start_pos, start_line, start_col)
-        '!' => lex_pair_or_single(src, mut sc, '=', .BangEq, .Bang, start_pos, start_line, start_col)
-        '+' => lex_pair_or_single(src, mut sc, '=', .AssignOp, .Plus, start_pos, start_line, start_col)
-        '*' => lex_pair_or_single(src, mut sc, '=', .AssignOp, .Star, start_pos, start_line, start_col)
-        '/' => lex_pair_or_single(src, mut sc, '=', .AssignOp, .Slash, start_pos, start_line, start_col)
-        '%' => lex_pair_or_single(src, mut sc, '=', .AssignOp, .Percent, start_pos, start_line, start_col)
-        '^' => lex_pair_or_single(src, mut sc, '=', .AssignOp, .Caret, start_pos, start_line, start_col)
-        _ => {
-            advance_char(src, mut sc)
-            make_token(src, .Unknown, start_pos, start_line, start_col, sc)
+        k
+    } else {
+        match b {
+            '.' => lex_dot_op(src, mut sc)
+            '<' | '>' => lex_shift_or_cmp(src, mut sc, b)
+            '=' | '-' => lex_eq_or_minus(src, mut sc, b)
+            '&' | '|' => lex_logical_or_bit(src, mut sc, b)
+            '?' => lex_pair_or_single(src, mut sc, '?', .QuestionQuestion, .Question)
+            '!' => lex_pair_or_single(src, mut sc, '=', .BangEq, .Bang)
+            '+' => lex_pair_or_single(src, mut sc, '=', .AssignOp, .Plus)
+            '*' => lex_pair_or_single(src, mut sc, '=', .AssignOp, .Star)
+            '/' => lex_pair_or_single(src, mut sc, '=', .AssignOp, .Slash)
+            '%' => lex_pair_or_single(src, mut sc, '=', .AssignOp, .Percent)
+            '^' => lex_pair_or_single(src, mut sc, '=', .AssignOp, .Caret)
+            _ => {
+                advance_char(src, mut sc)
+                TokenKind.Unknown
+            }
         }
     }
+    make_token(src, kind, start, sc)
 }
 
 priv fn lex_next_token(src: str, mut sc: Scanner) -> Token {
@@ -645,7 +608,7 @@ priv fn lex_next_token(src: str, mut sc: Scanner) -> Token {
     if is_ident_start(b) {
         return lex_ident_or_prefix(src, mut sc)
     }
-    if is_digit(b) {
+    if is_ascii_digit(b) {
         return lex_number(src, mut sc)
     }
     if b == '"' {
@@ -676,18 +639,7 @@ priv fn lex(src: str) -> LexResult {
             tokens.push(lex_next_token(src, mut sc))
         }
     }
-    tokens.push(Token {
-        kind: .Eof
-        text: ""
-        span: Span {
-            start_line: sc.line
-            start_col: sc.col
-            end_line: sc.line
-            end_col: sc.col
-        }
-        byte_start: sc.pos
-        byte_end: sc.pos
-    })
+    tokens.push(make_token(src, .Eof, sc, sc))
     let line_count = if src.is_empty() {
         0
     } else if src.byte(src.len() - 1) == '\n' {

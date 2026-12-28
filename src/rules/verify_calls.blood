@@ -3,13 +3,6 @@ namespace oneg
 // ON205: unasserted_verify_call
 // ON206: wall_clock_sleep_in_test
 
-@derive(Copy)
-priv struct DelimDepth {
-    paren: u64 = 0
-    bracket: u64 = 0
-    brace: u64 = 0
-}
-
 @derive(Copy, Eq)
 priv enum BackStep {
     Inside
