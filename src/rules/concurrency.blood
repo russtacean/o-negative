@@ -325,13 +325,13 @@ priv fn scan_range_for_blocking(
 
 /// Locates the scan range `(scan_start, scan_end)` of a mutex lock closure at token index `i`, if any.
 priv fn find_lock_closure_range(tokens: Vec<Token>, i: u64, limit: u64) -> Option<(u64, u64)> {
-    if tokens[i].kind == TokenKind.Dot && is_kw(tokens, i + 1, "with_mutex") {
+    if tokens[i].kind == TokenKind.Dot && is_ident_text(tokens, i + 1, "with_mutex") {
         return find_call_closure_range(tokens, i + 2, limit, false)
     }
-    if is_kw(tokens, i, "Mutex") && tok_kind(tokens, i + 1) == TokenKind.Dot && is_kw(tokens, i + 2, "with") {
+    if is_ident_text(tokens, i, "Mutex") && tok_kind(tokens, i + 1) == TokenKind.Dot && is_ident_text(tokens, i + 2, "with") {
         return find_call_closure_range(tokens, i + 3, limit, false)
     }
-    if tokens[i].kind == TokenKind.Dot && is_kw(tokens, i + 1, "with") {
+    if tokens[i].kind == TokenKind.Dot && is_ident_text(tokens, i + 1, "with") {
         return find_call_closure_range(tokens, i + 2, limit, true)
     }
     .None
@@ -424,12 +424,4 @@ priv fn run_concurrency_rules(mut ctx: FileCtx) {
             check_on503_body(mut ctx, name, body_start, body_end)
         }
     }
-}
-
-/// Runs architectural boundary and concurrency safety rules (`ON501`–`ON503`) on `ast`.
-priv fn check_arch_safety_rules(ast: FileAst, cfg: Config) -> Vec<Finding> {
-    let ctx = new_file_ctx(ast, cfg)
-    run_boundary_rules(mut ctx)
-    run_concurrency_rules(mut ctx)
-    ctx.findings
 }

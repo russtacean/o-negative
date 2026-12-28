@@ -45,12 +45,12 @@ priv fn is_tok_kw(tokens: Vec<Token>, pos: u64, kw: Keyword) -> bool {
     kw != Keyword.None && pos < tokens.len() && tokens[pos].kw == kw
 }
 
-/// Returns true if `tokens[pos]` is an `Ident` with exact text `kw`.
-priv fn is_kw(tokens: Vec<Token>, pos: u64, kw: str) -> bool {
+/// Returns true if `tokens[pos]` is an `Ident` with exact text `name`.
+priv fn is_ident_text(tokens: Vec<Token>, pos: u64, name: str) -> bool {
     if pos >= tokens.len() {
         return false
     }
-    tokens[pos].kind == TokenKind.Ident && tokens[pos].text == kw
+    tokens[pos].kind == TokenKind.Ident && tokens[pos].text == name
 }
 
 /// Returns the `Span` of `tokens[pos]`, falling back to the last token or line 1 col 1.

@@ -94,10 +94,3 @@ priv fn run_effect_rules(mut ctx: FileCtx) {
         }
     }
 }
-
-/// Evaluates ON401-ON403 effect and capability hygiene rules on a parsed file.
-priv fn check_effect_rules(ast: FileAst) -> Vec<Finding> {
-    let ctx = new_file_ctx(ast, default_config())
-    run_effect_rules(mut ctx)
-    ctx.findings
-}

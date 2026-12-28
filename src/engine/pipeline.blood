@@ -36,6 +36,16 @@ priv fn file_in_changed_set(path: str, changed: Set<str>, cwd: str) -> bool {
     false
 }
 
+priv fn run_file_rules(mut ctx: FileCtx) {
+    run_complexity_rules(mut ctx)
+    run_tmp_path_rules(mut ctx)
+    run_verify_and_sleep_rules(mut ctx)
+    run_ownership_rules(mut ctx)
+    run_effect_rules(mut ctx)
+    run_boundary_rules(mut ctx)
+    run_concurrency_rules(mut ctx)
+}
+
 /// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
 /// `--diff` file filtering (resolving relative paths against `cwd`) on parsed `FileAst`s.
 priv fn check_sources_with_cwd(
@@ -57,19 +67,15 @@ priv fn check_sources_with_cwd(
             continue
         }
         let sup_res = parse_suppressions(ast)
-        let raw_findings: Vec<Finding> = []
-        raw_findings.append_cloned(sup_res.findings)
-        raw_findings.append_move(check_complexity_rules(ast, cfg))
-        raw_findings.append_move(check_safety_rules(ast))
-        raw_findings.append_move(check_ownership_rules(ast))
-        raw_findings.append_move(check_effect_rules(ast))
-        raw_findings.append_move(check_arch_safety_rules(ast, cfg))
+        let ctx = new_file_ctx(ast, cfg)
+        ctx.findings.append_move(move sup_res.findings)
+        run_file_rules(mut ctx)
         for df in dup_findings {
             if df.file == ast.path {
-                raw_findings.push(df.clone())
+                ctx.findings.push(df.clone())
             }
         }
-        let pre_sup = apply_config_policy(cfg, raw_findings)
+        let pre_sup = apply_config_policy(cfg, ctx.findings)
         let (after_sup, file_suppressed) = apply_suppressions(ast.path, sup_res.suppressions, pre_sup)
         let final_file_findings = apply_config_policy(cfg, after_sup)
 

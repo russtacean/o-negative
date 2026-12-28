@@ -512,10 +512,3 @@ priv fn run_complexity_rules(mut ctx: FileCtx) {
         }
     }
 }
-
-/// Temporary wrapper delegating to `run_complexity_rules` until `pipeline.blood` uses `FileCtx` directly.
-priv fn check_complexity_rules(ast: FileAst, cfg: Config) -> Vec<Finding> {
-    let ctx = new_file_ctx(ast, cfg)
-    run_complexity_rules(mut ctx)
-    ctx.findings
-}

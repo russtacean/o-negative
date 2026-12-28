@@ -203,9 +203,9 @@ priv fn parse_suppressions(ast: FileAst) -> SuppressionParseResult {
     }
 }
 
-priv fn is_suppression_meta_rule(code: str) -> bool {
-    match find_rule_id(code) {
-        .Some(.ON201 | .ON202 | .ON203) => true
+priv fn is_suppression_meta_rule(rule: RuleId) -> bool {
+    match rule {
+        .ON201 | .ON202 | .ON203 => true
         _ => false
     }
 }
@@ -239,7 +239,7 @@ priv fn apply_suppressions(
     let suppressed_count: u64 = 0
 
     for f in findings {
-        if is_suppression_meta_rule(f.code) {
+        if is_suppression_meta_rule(f.rule) {
             remaining.push(f.clone())
             continue
         }

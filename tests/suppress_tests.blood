@@ -1,16 +1,14 @@
 namespace oneg
 
-priv fn make_test_finding(code: str, slug: str, line: u64) -> Finding {
-    Finding {
-        code: code.clone()
-        slug: slug.clone()
-        severity: .Warn
-        file: "test.blood"
-        span: Span { start_line: line, start_col: 1, end_line: line, end_col: 10 }
-        symbol: "sample"
-        message: "test finding"
-        hint: "test hint"
-    }
+priv fn make_test_finding(rule: RuleId, line: u64) -> Finding {
+    make_finding(
+        rule
+        "test.blood"
+        Span { start_line: line, start_col: 1, end_line: line, end_col: 10 }
+        "sample"
+        "test finding"
+        "test hint"
+    )
 }
 
 test "line suppression above fn silences ON101 with zero ON203" {
@@ -32,7 +30,7 @@ test "line suppression above fn silences ON101 with zero ON203" {
     assert parsed.suppressions[0].rules == ["ON101"]
     assert parsed.suppressions[0].reason == "flat dispatch table"
 
-    let findings: Vec<Finding> = [make_test_finding("ON101", "cognitive_complexity", 4)]
+    let findings: Vec<Finding> = [make_test_finding(.ON101, 4)]
     let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
     assert suppressed == 1
     assert remaining.is_empty()
@@ -57,7 +55,7 @@ test "inline trailing suppression silences ON301 on same line" {
     assert parsed.suppressions[0].rules == ["ON301"]
     assert parsed.suppressions[0].reason == "intentional owned copy"
 
-    let findings: Vec<Finding> = [make_test_finding("ON301", "unannotated_str_slice", 4)]
+    let findings: Vec<Finding> = [make_test_finding(.ON301, 4)]
     let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
     assert suppressed == 1
     assert remaining.is_empty()
@@ -87,8 +85,8 @@ test "allow-file suppression silences ON103 anywhere in file" {
     assert parsed.suppressions[0].reason == "generated code"
 
     let findings: Vec<Finding> = [
-        make_test_finding("ON103", "duplicate_function_body", 4)
-        make_test_finding("ON103", "duplicate_function_body", 8)
+        make_test_finding(.ON103, 4)
+        make_test_finding(.ON103, 8)
     ]
     let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
     assert suppressed == 2
@@ -109,7 +107,7 @@ test "group selector ON1xx silences ON101" {
     assert parsed.findings.is_empty()
     assert parsed.suppressions.len() == 1
 
-    let findings: Vec<Finding> = [make_test_finding("ON101", "cognitive_complexity", 4)]
+    let findings: Vec<Finding> = [make_test_finding(.ON101, 4)]
     let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
     assert suppressed == 1
     assert remaining.is_empty()
@@ -131,8 +129,8 @@ test "comma-separated multiple rules and slug selectors work" {
     assert parsed.suppressions[0].rules == ["ON101", "deep_nesting"]
 
     let findings: Vec<Finding> = [
-        make_test_finding("ON101", "cognitive_complexity", 4)
-        make_test_finding("ON102", "deep_nesting", 4)
+        make_test_finding(.ON101, 4)
+        make_test_finding(.ON102, 4)
     ]
     let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
     assert suppressed == 2
@@ -162,8 +160,8 @@ test "ON201 fires on missing or blank reason" {
     // Valid rule lists are still recorded so matching findings do not double-fire ON203.
     assert parsed.suppressions.len() == 2
     let findings: Vec<Finding> = [
-        make_test_finding("ON101", "cognitive_complexity", 4)
-        make_test_finding("ON102", "deep_nesting", 7)
+        make_test_finding(.ON101, 4)
+        make_test_finding(.ON102, 7)
     ]
     let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
     assert suppressed == 2
@@ -201,7 +199,7 @@ test "ON202 fires on blanket suppressions and does not silence findings" {
     assert parsed.findings[3].code == "ON202"
     assert parsed.findings[3].span.start_line == 12
 
-    let findings: Vec<Finding> = [make_test_finding("ON101", "cognitive_complexity", 4)]
+    let findings: Vec<Finding> = [make_test_finding(.ON101, 4)]
     let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
     assert suppressed == 0
     assert remaining.len() == 1
@@ -242,9 +240,9 @@ test "ON201 ON202 ON203 findings cannot be self-suppressed" {
     assert parsed.suppressions.len() == 1
 
     let findings: Vec<Finding> = [
-        make_test_finding("ON201", "suppression_without_reason", 4)
-        make_test_finding("ON202", "blanket_suppression", 4)
-        make_test_finding("ON203", "unused_suppression", 4)
+        make_test_finding(.ON201, 4)
+        make_test_finding(.ON202, 4)
+        make_test_finding(.ON203, 4)
     ]
     let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
     assert suppressed == 0

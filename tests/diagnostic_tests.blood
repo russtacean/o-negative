@@ -113,6 +113,7 @@ test "severity_str returns lowercase labels" {
 test "Span and Finding construct and compare with Eq" {
     let span = Span { start_line: 10, start_col: 1, end_line: 12, end_col: 5 }
     let f = Finding {
+        rule: .ON101
         code: "ON101"
         slug: "cognitive_complexity"
         severity: .Warn
@@ -124,6 +125,7 @@ test "Span and Finding construct and compare with Eq" {
     }
     assert f.span == span
     assert f.severity == Severity.Warn
+    assert f.rule == RuleId.ON101
     assert f.code == "ON101"
 }
 
@@ -198,6 +200,7 @@ test "find_rule_id and parse_rule_group handle valid and invalid inputs" {
 test "make_finding and emit_finding populate canonical rule fields" {
     let span = Span { start_line: 3, start_col: 5, end_line: 3, end_col: 18 }
     let warn_f = make_finding(.ON302, "src/map.blood", span, "lookup", "unnecessary clone", "drop .clone()")
+    assert warn_f.rule == RuleId.ON302
     assert warn_f.code == "ON302"
     assert warn_f.slug == "clone_on_borrowed_key"
     assert warn_f.severity == Severity.Warn
@@ -210,6 +213,7 @@ test "make_finding and emit_finding populate canonical rule fields" {
     let out: Vec<Finding> = []
     emit_finding(mut out, .ON402, "src/ffi.blood", span, "raw_call", "depends on Libc", "use Stdio")
     assert out.len() == 1
+    assert out[0].rule == RuleId.ON402
     assert out[0].code == "ON402"
     assert out[0].slug == "raw_libc_effect"
     assert out[0].severity == Severity.Advice
@@ -228,12 +232,14 @@ test "new_file_ctx and emit append findings using ctx.ast.path" {
     emit(mut ctx, .ON206, span2, "t", "wall clock sleep", "use Tasks.Deterministic")
 
     assert ctx.findings.len() == 2
+    assert ctx.findings[0].rule == RuleId.ON301
     assert ctx.findings[0].code == "ON301"
     assert ctx.findings[0].slug == "unannotated_str_slice"
     assert ctx.findings[0].severity == Severity.Warn
     assert ctx.findings[0].file == "src/sample.blood"
     assert ctx.findings[0].span == span1
     assert ctx.findings[0].symbol == "f"
+    assert ctx.findings[1].rule == RuleId.ON206
     assert ctx.findings[1].code == "ON206"
     assert ctx.findings[1].slug == "wall_clock_sleep_in_test"
     assert ctx.findings[1].severity == Severity.Advice

@@ -84,6 +84,7 @@ pub struct Span {
 /// A single diagnostic finding emitted by a rule.
 @derive(Eq, Show)
 pub struct Finding {
+    pub rule: RuleId
     pub code: str
     pub slug: str
     pub severity: Severity
@@ -402,6 +403,7 @@ priv fn make_finding(
     hint: str
 ) -> Finding {
     Finding {
+        rule: rule
         code: rule_code(rule)
         slug: rule_slug(rule)
         severity: rule_default_severity(rule)

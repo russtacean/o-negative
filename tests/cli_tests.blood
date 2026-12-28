@@ -1,9 +1,7 @@
 namespace oneg
 
 priv fn make_cli_test_finding(
-    code: str
-    slug: str
-    severity: Severity
+    rule: RuleId
     file: str
     line: u64
     col: u64
@@ -11,16 +9,14 @@ priv fn make_cli_test_finding(
     message: str
     hint: str
 ) -> Finding {
-    Finding {
-        code: code.clone()
-        slug: slug.clone()
-        severity: severity
-        file: file.clone()
-        span: Span { start_line: line, start_col: col, end_line: line, end_col: col + 5 }
-        symbol: symbol.clone()
-        message: message.clone()
-        hint: hint.clone()
-    }
+    make_finding(
+        rule
+        file
+        Span { start_line: line, start_col: col, end_line: line, end_col: col + 5 }
+        symbol
+        message
+        hint
+    )
 }
 
 test "parse_cli_args parses check with all flags" {
@@ -121,11 +117,11 @@ test "parse_cli_args rejects unknown flags and missing values" {
 
 test "sort_findings orders warn before advice then file line col" {
     let findings: Vec<Finding> = [
-        make_cli_test_finding("ON403", "live_layer_in_test", .Advice, "a.blood", 1, 1, "t1", "m1", "h1")
-        make_cli_test_finding("ON101", "cognitive_complexity", .Warn, "b.blood", 10, 1, "f2", "m2", "h2")
-        make_cli_test_finding("ON102", "deep_nesting", .Warn, "a.blood", 20, 5, "f3", "m3", "h3")
-        make_cli_test_finding("ON101", "cognitive_complexity", .Warn, "a.blood", 20, 1, "f4", "m4", "h4")
-        make_cli_test_finding("ON304", "bare_item_visibility", .Warn, "a.blood", 5, 1, "f5", "m5", "h5")
+        make_cli_test_finding(.ON403, "a.blood", 1, 1, "t1", "m1", "h1")
+        make_cli_test_finding(.ON101, "b.blood", 10, 1, "f2", "m2", "h2")
+        make_cli_test_finding(.ON102, "a.blood", 20, 5, "f3", "m3", "h3")
+        make_cli_test_finding(.ON101, "a.blood", 20, 1, "f4", "m4", "h4")
+        make_cli_test_finding(.ON304, "a.blood", 5, 1, "f5", "m5", "h5")
     ]
     sort_findings(mut findings)
     assert findings[0].code == "ON304" && findings[0].file == "a.blood" && findings[0].span.start_line == 5
@@ -137,9 +133,7 @@ test "sort_findings orders warn before advice then file line col" {
 
 test "format_text_report includes compact lines and truncation footer" {
     let f = make_cli_test_finding(
-        "ON101"
-        "cognitive_complexity"
-        .Warn
+        .ON101
         "src/parser.blood"
         142
         1
@@ -163,9 +157,7 @@ test "format_text_report includes compact lines and truncation footer" {
 
 test "format_json_report emits schema_version 1 with escaping and truncation counts" {
     let f = make_cli_test_finding(
-        "ON201"
-        "suppression_without_reason"
-        .Warn
+        .ON201
         "src/a.blood"
         7
         3
@@ -247,8 +239,8 @@ test "check_sources evaluates suppressions, config allow/deny, and diff filterin
 }
 
 test "build_report_state caps findings and respects strict mode" {
-    let adv = make_cli_test_finding("ON403", "live_layer_in_test", .Advice, "t.blood", 1, 1, "t", "adv", "hint")
-    let adv2 = make_cli_test_finding("ON206", "wall_clock_sleep_in_test", .Advice, "t.blood", 5, 1, "t2", "adv2", "hint2")
+    let adv = make_cli_test_finding(.ON403, "t.blood", 1, 1, "t", "adv", "hint")
+    let adv2 = make_cli_test_finding(.ON206, "t.blood", 5, 1, "t2", "adv2", "hint2")
 
     let (shown_non_strict, sum1, ok1) = build_report_state([adv.clone(), adv2.clone()], 1, 0, 1, false)
     assert ok1
@@ -400,8 +392,8 @@ allow = ["ON403"]
     }
     let eff_cfg = apply_cli_overrides(base_cfg, opts)
 
-    let f_allow = make_cli_test_finding("ON403", "live_layer_in_test", .Advice, "src/foo_tests.blood", 1, 1, "t1", "m1", "h1")
-    let f_pfi = make_cli_test_finding("ON206", "wall_clock_sleep_in_test", .Advice, "src/foo_tests.blood", 2, 1, "t2", "m2", "h2")
+    let f_allow = make_cli_test_finding(.ON403, "src/foo_tests.blood", 1, 1, "t1", "m1", "h1")
+    let f_pfi = make_cli_test_finding(.ON206, "src/foo_tests.blood", 2, 1, "t2", "m2", "h2")
     let kept = apply_config_policy(eff_cfg, [f_allow, f_pfi])
     assert kept.len() == 2
     assert kept[0].code == "ON403" && kept[0].severity == Severity.Warn

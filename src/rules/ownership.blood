@@ -183,11 +183,11 @@ priv fn check_on302_body(mut ctx: FileCtx, body: OwnershipBody) {
 priv fn is_qualified_str_clear(tokens: Vec<Token>, i: u64, body_start: u64, limit: u64) -> bool {
     i + 5 < limit
         && !is_prev_dot(tokens, i, body_start)
-        && is_kw(tokens, i, "std")
+        && is_ident_text(tokens, i, "std")
         && tokens[i + 1].kind == TokenKind.Dot
-        && is_kw(tokens, i + 2, "text")
+        && is_ident_text(tokens, i + 2, "text")
         && tokens[i + 3].kind == TokenKind.Dot
-        && is_kw(tokens, i + 4, "clear")
+        && is_ident_text(tokens, i + 4, "clear")
         && tokens[i + 5].kind == TokenKind.LParen
 }
 
@@ -319,11 +319,4 @@ priv fn run_ownership_rules(mut ctx: FileCtx) {
             }
         }
     }
-}
-
-/// Evaluates zero-RC ownership and bare-visibility rules (ON301-ON304) for a single parsed file.
-priv fn check_ownership_rules(ast: FileAst) -> Vec<Finding> {
-    let ctx = new_file_ctx(ast, default_config())
-    run_ownership_rules(mut ctx)
-    ctx.findings
 }

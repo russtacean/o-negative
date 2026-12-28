@@ -169,6 +169,7 @@ priv fn draw_json_text(mut t: std.Tape, max_len: u64) -> str fails { std.Malform
 priv fn draw_fuzz_finding(mut t: std.Tape) -> Finding fails { std.Malformed } {
     let sev = if t.bool() { Severity.Warn } else { Severity.Advice }
     Finding {
+        rule: .ON101
         code: "ON101"
         slug: "cognitive_complexity"
         severity: sev
