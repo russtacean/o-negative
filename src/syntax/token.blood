@@ -51,10 +51,124 @@ pub enum TokenKind {
     Eof
 }
 
-/// A single lexical token with its source text, line/col span, and byte range.
+/// Blood language keyword tag classified during lexing (`None` for non-keywords and raw `r#` idents).
+@derive(Copy, Eq, Show)
+pub enum Keyword {
+    None
+    If
+    Else
+    Match
+    For
+    In
+    While
+    Loop
+    Break
+    Continue
+    Return
+    Let
+    Mut
+    Move
+    Try
+    Catch
+    Fail
+    Defer
+    Errdefer
+    Provide
+    Is
+    True
+    False
+    Assert
+    Scope
+    Fork
+    All
+    Race
+    Pub
+    Priv
+    Fn
+    Test
+    Struct
+    Enum
+    Const
+    Type
+    Trait
+    Service
+    Layer
+    Impl
+    Bundle
+    Linear
+    Extern
+    Shareable
+    Namespace
+    Needs
+    Fails
+    Requires
+    Ensures
+    From
+    Where
+}
+
+/// Classifies an identifier's exact source text into its `Keyword` tag, or `Keyword.None`.
+priv fn classify_keyword(text: str) -> Keyword {
+    match text {
+        "if" => .If
+        "else" => .Else
+        "match" => .Match
+        "for" => .For
+        "in" => .In
+        "while" => .While
+        "loop" => .Loop
+        "break" => .Break
+        "continue" => .Continue
+        "return" => .Return
+        "let" => .Let
+        "mut" => .Mut
+        "move" => .Move
+        "try" => .Try
+        "catch" => .Catch
+        "fail" => .Fail
+        "defer" => .Defer
+        "errdefer" => .Errdefer
+        "provide" => .Provide
+        "is" => .Is
+        "true" => .True
+        "false" => .False
+        "assert" => .Assert
+        "scope" => .Scope
+        "fork" => .Fork
+        "all" => .All
+        "race" => .Race
+        "pub" => .Pub
+        "priv" => .Priv
+        "fn" => .Fn
+        "test" => .Test
+        "struct" => .Struct
+        "enum" => .Enum
+        "const" => .Const
+        "type" => .Type
+        "trait" => .Trait
+        "service" => .Service
+        "layer" => .Layer
+        "impl" => .Impl
+        "bundle" => .Bundle
+        "linear" => .Linear
+        "extern" => .Extern
+        "shareable" => .Shareable
+        "namespace" => .Namespace
+        "needs" => .Needs
+        "fails" => .Fails
+        "requires" => .Requires
+        "ensures" => .Ensures
+        "from" => .From
+        "where" => .Where
+        _ => .None
+    }
+}
+
+/// A single lexical token with its source text, keyword tag, line/col span, and byte range.
 @derive(Eq, Show)
 pub struct Token {
     pub kind: TokenKind
+    pub kw: Keyword = .None
     pub text: str
     pub span: Span
     pub byte_start: u64

@@ -8,175 +8,24 @@ priv enum FnContext {
     ExternMember
 }
 
-priv fn tok_kind(tokens: Vec<Token>, pos: u64) -> TokenKind {
-    if pos >= tokens.len() {
-        return .Eof
-    }
-    tokens[pos].kind
-}
-
-priv fn tok_span(tokens: Vec<Token>, pos: u64) -> Span {
-    if tokens.is_empty() {
-        return Span { start_line: 1, start_col: 1, end_line: 1, end_col: 1 }
-    }
-    if pos >= tokens.len() {
-        return tokens[tokens.len() - 1].span
-    }
-    tokens[pos].span
-}
-
-priv fn merge_span(start: Span, end: Span) -> Span {
-    Span {
-        start_line: start.start_line
-        start_col: start.start_col
-        end_line: end.end_line
-        end_col: end.end_col
-    }
-}
-
-priv fn is_kw(tokens: Vec<Token>, pos: u64, kw: str) -> bool {
-    if pos >= tokens.len() {
-        return false
-    }
-    tokens[pos].kind == TokenKind.Ident && tokens[pos].text == kw
-}
-
 priv fn is_top_level_starter(tokens: Vec<Token>, pos: u64) -> bool {
-    let k = tok_kind(tokens, pos)
-    if k == TokenKind.At {
+    if tok_kind(tokens, pos) == TokenKind.At {
         return true
     }
-    if k != TokenKind.Ident {
-        return false
+    match tok_kw(tokens, pos) {
+        .Namespace | .Pub | .Priv | .Fn | .Test
+            | .Struct | .Enum | .Const | .Type
+            | .Trait | .Service | .Layer | .Impl
+            | .Bundle | .Linear | .Extern | .Shareable => true
+        _ => false
     }
-    let t = tokens[pos].text
-    t == "namespace" || t == "pub" || t == "priv" || t == "fn" || t == "test"
-        || t == "struct" || t == "enum" || t == "const" || t == "type"
-        || t == "trait" || t == "service" || t == "layer" || t == "impl"
-        || t == "bundle" || t == "linear" || t == "extern" || t == "shareable"
 }
 
 priv fn is_fn_clause_kw(tokens: Vec<Token>, pos: u64) -> bool {
-    if tok_kind(tokens, pos) != TokenKind.Ident {
-        return false
+    match tok_kw(tokens, pos) {
+        .Needs | .Fails | .Requires | .Ensures | .From | .Where => true
+        _ => false
     }
-    let t = tokens[pos].text
-    t == "needs" || t == "fails" || t == "requires" || t == "ensures" || t == "from" || t == "where"
-}
-
-priv fn starts_new_line(tokens: Vec<Token>, pos: u64) -> bool {
-    if pos == 0 || pos >= tokens.len() {
-        return false
-    }
-    tokens[pos].span.start_line > tokens[pos - 1].span.end_line
-}
-
-priv fn find_matching_paren(tokens: Vec<Token>, open_idx: u64) -> u64 {
-    if tokens.is_empty() {
-        return 0
-    }
-    let last = tokens.len() - 1
-    if open_idx >= last || tokens[open_idx].kind != TokenKind.LParen {
-        return last
-    }
-    let found = find_matching_paren_in(tokens, open_idx, tokens.len())
-    if found >= tokens.len() { last } else { found }
-}
-
-priv fn needs_space_between(prev: TokenKind, cur: TokenKind) -> bool {
-    if prev == TokenKind.LParen || prev == TokenKind.LBracket || prev == TokenKind.Lt
-        || prev == TokenKind.Dot || prev == TokenKind.At || prev == TokenKind.Bang
-        || prev == TokenKind.Tilde {
-        return false
-    }
-    if cur == TokenKind.Comma || cur == TokenKind.Dot || cur == TokenKind.RParen
-        || cur == TokenKind.RBracket || cur == TokenKind.Gt || cur == TokenKind.Shr
-        || cur == TokenKind.Colon || cur == TokenKind.Semi || cur == TokenKind.Question {
-        return false
-    }
-    if cur == TokenKind.LParen && prev == TokenKind.Ident {
-        return false
-    }
-    if cur == TokenKind.Lt && prev == TokenKind.Ident {
-        return false
-    }
-    true
-}
-
-priv fn join_tokens(tokens: Vec<Token>, start: u64, end: u64) -> str {
-    if start >= end || start >= tokens.len() {
-        return ""
-    }
-    let limit = if end > tokens.len() { tokens.len() } else { end }
-    let out: str = ""
-    let i = start
-    while i < limit {
-        if i > start && needs_space_between(tokens[i - 1].kind, tokens[i].kind) {
-            out.push(" ")
-        }
-        out.push(tokens[i].text)
-        i += 1
-    }
-    out
-}
-
-priv fn has_raw_str_close(raw: str, close_quote: u64, hashes: u64) -> bool {
-    if raw.byte(close_quote) != '"' {
-        return false
-    }
-    let j: u64 = 0
-    while j < hashes {
-        if raw.byte(close_quote + 1 + j) != '#' {
-            return false
-        }
-        j += 1
-    }
-    true
-}
-
-priv fn unquote_str_lit(raw: str) -> str {
-    let n = raw.len()
-    if n >= 6 && raw.starts_with("\"\"\"") && raw.ends_with("\"\"\"") {
-        let v: view str = raw[3..(n - 3)]
-        return v.to_owned()
-    }
-    if n >= 3 && raw.starts_with("r") {
-        let hashes: u64 = 0
-        while 1 + hashes < n && raw.byte(1 + hashes) == '#' {
-            hashes += 1
-        }
-        let open = 1 + hashes
-        if open < n && raw.byte(open) == '"' && n >= open + 2 + hashes {
-            let close_quote = n - 1 - hashes
-            if has_raw_str_close(raw, close_quote, hashes) {
-                let v: view str = raw[(open + 1)..close_quote]
-                return v.to_owned()
-            }
-        }
-    }
-    if n >= 3 && raw.starts_with("b\"") && raw.ends_with("\"") {
-        let v: view str = raw[2..(n - 1)]
-        return v.to_owned()
-    }
-    if n >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
-        let v: view str = raw[1..(n - 1)]
-        return v.to_owned()
-    }
-    raw.clone()
-}
-
-priv fn parse_dotted_path(tokens: Vec<Token>, mut pos: u64) -> str {
-    if tok_kind(tokens, pos) != TokenKind.Ident {
-        return ""
-    }
-    let out = tokens[pos].text.clone()
-    pos += 1
-    while tok_kind(tokens, pos) == TokenKind.Dot && tok_kind(tokens, pos + 1) == TokenKind.Ident {
-        out.push(".")
-        out.push(tokens[pos + 1].text)
-        pos += 2
-    }
-    out
 }
 
 priv fn skip_generics(tokens: Vec<Token>, mut pos: u64) {
@@ -186,20 +35,21 @@ priv fn skip_generics(tokens: Vec<Token>, mut pos: u64) {
     let depth: u64 = 1
     pos += 1
     while pos < tokens.len() && depth > 0 {
-        let k = tokens[pos].kind
-        if k == TokenKind.Lt {
-            depth += 1
-            pos += 1
-        } else if k == TokenKind.Gt {
-            depth -= 1
-            pos += 1
-        } else if k == TokenKind.Shr {
-            if depth >= 2 { depth -= 2 } else { depth = 0 }
-            pos += 1
-        } else if k == TokenKind.LBrace || k == TokenKind.RBrace || k == TokenKind.Eof {
-            break
-        } else {
-            pos += 1
+        match tokens[pos].kind {
+            .Lt => {
+                depth += 1
+                pos += 1
+            }
+            .Gt => {
+                depth -= 1
+                pos += 1
+            }
+            .Shr => {
+                depth = if depth >= 2 { depth - 2 } else { 0 }
+                pos += 1
+            }
+            .LBrace | .RBrace | .Eof => break
+            _ => pos += 1
         }
     }
 }
@@ -236,41 +86,35 @@ priv fn parse_leading_attrs(tokens: Vec<Token>, mut pos: u64) -> Vec<Attr> {
 }
 
 priv fn parse_visibility(tokens: Vec<Token>, mut pos: u64) -> Visibility {
-    if is_kw(tokens, pos, "pub") {
-        pos += 1
-        return .Pub
+    match tok_kw(tokens, pos) {
+        .Pub => {
+            pos += 1
+            .Pub
+        }
+        .Priv => {
+            pos += 1
+            .Priv
+        }
+        _ => .Bare
     }
-    if is_kw(tokens, pos, "priv") {
-        pos += 1
-        return .Priv
-    }
-    .Bare
 }
 
 priv fn step_delim_depth(k: TokenKind, depth: u64) -> u64 {
-    if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.LBrace || k == TokenKind.Lt {
-        return depth + 1
+    match k {
+        .LParen | .LBracket | .LBrace | .Lt => depth + 1
+        .RParen | .RBracket | .RBrace | .Gt => if depth > 0 { depth - 1 } else { 0 }
+        .Shr => if depth >= 2 { depth - 2 } else { 0 }
+        _ => depth
     }
-    if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.RBrace || k == TokenKind.Gt {
-        return if depth > 0 { depth - 1 } else { 0 }
-    }
-    if k == TokenKind.Shr {
-        return if depth >= 2 { depth - 2 } else { 0 }
-    }
-    depth
 }
 
 priv fn step_type_delim_depth(k: TokenKind, depth: u64) -> u64 {
-    if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.Lt {
-        return depth + 1
+    match k {
+        .LParen | .LBracket | .Lt => depth + 1
+        .RParen | .RBracket | .Gt => if depth > 0 { depth - 1 } else { 0 }
+        .Shr => if depth >= 2 { depth - 2 } else { 0 }
+        _ => depth
     }
-    if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.Gt {
-        return if depth > 0 { depth - 1 } else { 0 }
-    }
-    if k == TokenKind.Shr {
-        return if depth >= 2 { depth - 2 } else { 0 }
-    }
-    depth
 }
 
 priv fn parse_param_type(tokens: Vec<Token>, start: u64, end: u64) -> str {
@@ -296,12 +140,16 @@ priv fn parse_single_param(tokens: Vec<Token>, start: u64, end: u64) -> Option<P
     let p = start
     let is_mut = false
     let is_move = false
-    if is_kw(tokens, p, "mut") {
-        is_mut = true
-        p += 1
-    } else if is_kw(tokens, p, "move") {
-        is_move = true
-        p += 1
+    match tok_kw(tokens, p) {
+        .Mut => {
+            is_mut = true
+            p += 1
+        }
+        .Move => {
+            is_move = true
+            p += 1
+        }
+        _ => ()
     }
     if p >= end || tok_kind(tokens, p) != TokenKind.Ident {
         return .None
@@ -377,9 +225,9 @@ priv fn parse_path_set_into(tokens: Vec<Token>, mut pos: u64, mut out: Vec<str>)
 }
 
 priv fn is_fn_header_clause_stop(tokens: Vec<Token>, pos: u64, allow_newline_starter: bool) -> bool {
-    let k = tokens[pos].kind
-    if k == TokenKind.LBrace || k == TokenKind.RBrace || k == TokenKind.Semi || k == TokenKind.Eq {
-        return true
+    match tokens[pos].kind {
+        .LBrace | .RBrace | .Semi | .Eq => return true
+        _ => ()
     }
     if is_fn_clause_kw(tokens, pos) {
         return true
@@ -409,13 +257,11 @@ priv fn parse_return_type(tokens: Vec<Token>, mut pos: u64) -> str {
 }
 
 priv fn step_expr_delim_depth(k: TokenKind, depth: u64) -> u64 {
-    if k == TokenKind.LParen || k == TokenKind.LBracket {
-        return depth + 1
+    match k {
+        .LParen | .LBracket => depth + 1
+        .RParen | .RBracket => if depth > 0 { depth - 1 } else { 0 }
+        _ => depth
     }
-    if k == TokenKind.RParen || k == TokenKind.RBracket {
-        return if depth > 0 { depth - 1 } else { 0 }
-    }
-    depth
 }
 
 priv fn skip_clause_expr(tokens: Vec<Token>, mut pos: u64) {
@@ -441,18 +287,20 @@ priv fn skip_clause_expr(tokens: Vec<Token>, mut pos: u64) {
 priv fn parse_fn_clauses(tokens: Vec<Token>, mut pos: u64, mut needs: Vec<str>, mut fails: Vec<str>) {
     while pos < tokens.len() {
         let before = pos
-        if is_kw(tokens, pos, "needs") {
-            pos += 1
-            parse_path_set_into(tokens, mut pos, mut needs)
-        } else if is_kw(tokens, pos, "fails") {
-            pos += 1
-            parse_path_set_into(tokens, mut pos, mut fails)
-        } else if is_kw(tokens, pos, "from") || is_kw(tokens, pos, "requires")
-            || is_kw(tokens, pos, "ensures") || is_kw(tokens, pos, "where") {
-            pos += 1
-            skip_clause_expr(tokens, mut pos)
-        } else {
-            break
+        match tok_kw(tokens, pos) {
+            .Needs => {
+                pos += 1
+                parse_path_set_into(tokens, mut pos, mut needs)
+            }
+            .Fails => {
+                pos += 1
+                parse_path_set_into(tokens, mut pos, mut fails)
+            }
+            .From | .Requires | .Ensures | .Where => {
+                pos += 1
+                skip_clause_expr(tokens, mut pos)
+            }
+            _ => break
         }
         if pos == before {
             pos += 1
@@ -577,10 +425,12 @@ priv fn skip_non_braced_decl_tail(tokens: Vec<Token>, mut pos: u64) {
                 break
             }
         }
-        if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.LBrace {
-            depth += 1
-        } else if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.RBrace {
-            if depth > 0 { depth -= 1 }
+        match k {
+            .LParen | .LBracket | .LBrace => depth += 1
+            .RParen | .RBracket | .RBrace => {
+                if depth > 0 { depth -= 1 }
+            }
+            _ => ()
         }
         pos += 1
     }
@@ -595,24 +445,20 @@ priv fn parse_impl_header_name(tokens: Vec<Token>, mut pos: u64) -> str {
         if k == TokenKind.Eof {
             break
         }
-        if depth == 0 && (k == TokenKind.LBrace || k == TokenKind.RBrace || is_kw(tokens, pos, "where")) {
+        if depth == 0 && (k == TokenKind.LBrace || k == TokenKind.RBrace || is_tok_kw(tokens, pos, .Where)) {
             break
         }
-        if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.Lt {
-            depth += 1
-        } else if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.Gt {
-            if depth > 0 { depth -= 1 }
-        } else if k == TokenKind.Shr {
-            if depth >= 2 { depth -= 2 } else { depth = 0 }
-        }
+        depth = step_type_delim_depth(k, depth)
         pos += 1
     }
     join_tokens(tokens, start, pos)
 }
 
 priv fn decl_has_members(kind: DeclKind) -> bool {
-    kind == DeclKind.Impl || kind == DeclKind.Layer || kind == DeclKind.Trait
-        || kind == DeclKind.Service || kind == DeclKind.ExternService
+    match kind {
+        .Impl | .Layer | .Trait | .Service | .ExternService => true
+        _ => false
+    }
 }
 
 priv fn parse_member_fns(tokens: Vec<Token>, body_start: u64, body_end: u64, ctx: FnContext, mut items: Vec<Item>) {
@@ -629,7 +475,7 @@ priv fn parse_member_fns(tokens: Vec<Token>, body_start: u64, body_end: u64, ctx
             break
         }
         let vis = parse_visibility(tokens, mut pos)
-        if pos < limit && is_kw(tokens, pos, "fn") && pos + 1 < limit && tok_kind(tokens, pos + 1) == TokenKind.Ident {
+        if pos < limit && is_tok_kw(tokens, pos, .Fn) && pos + 1 < limit && tok_kind(tokens, pos + 1) == TokenKind.Ident {
             let f = parse_fn(tokens, mut pos, start_span, vis, ctx, move attrs)
             items.push(.Fn(f))
         } else if pos < limit && tok_kind(tokens, pos) == TokenKind.LBrace {
@@ -642,8 +488,9 @@ priv fn parse_member_fns(tokens: Vec<Token>, body_start: u64, body_end: u64, ctx
 }
 
 priv fn skip_decl_clause_block(tokens: Vec<Token>, mut pos: u64) -> bool {
-    if !is_kw(tokens, pos, "needs") && !is_kw(tokens, pos, "fails") {
-        return false
+    match tok_kw(tokens, pos) {
+        .Needs | .Fails => ()
+        _ => return false
     }
     pos += 1
     if tok_kind(tokens, pos) == TokenKind.LBrace {
@@ -743,20 +590,18 @@ priv fn parse_decl(
 }
 
 priv fn match_decl_kind(tokens: Vec<Token>, pos: u64) -> Option<DeclKind> {
-    if tok_kind(tokens, pos) != TokenKind.Ident {
-        return .None
+    match tok_kw(tokens, pos) {
+        .Struct => .Some(.Struct)
+        .Enum => .Some(.Enum)
+        .Const => .Some(.Const)
+        .Type => .Some(.TypeAlias)
+        .Trait => .Some(.Trait)
+        .Service => .Some(.Service)
+        .Layer => .Some(.Layer)
+        .Impl => .Some(.Impl)
+        .Bundle => .Some(.Bundle)
+        _ => .None
     }
-    let t = tokens[pos].text
-    if t == "struct" { return .Some(.Struct) }
-    if t == "enum" { return .Some(.Enum) }
-    if t == "const" { return .Some(.Const) }
-    if t == "type" { return .Some(.TypeAlias) }
-    if t == "trait" { return .Some(.Trait) }
-    if t == "service" { return .Some(.Service) }
-    if t == "layer" { return .Some(.Layer) }
-    if t == "impl" { return .Some(.Impl) }
-    if t == "bundle" { return .Some(.Bundle) }
-    .None
 }
 
 priv fn recover_to_next_item(tokens: Vec<Token>, mut pos: u64, start_pos: u64) {
@@ -776,11 +621,57 @@ priv fn recover_to_next_item(tokens: Vec<Token>, mut pos: u64, start_pos: u64) {
     }
 }
 
+priv fn try_parse_modified_item(
+    tokens: Vec<Token>
+    mut pos: u64
+    start_span: Span
+    vis: Visibility
+    move attrs: Vec<Attr>
+    mut items: Vec<Item>
+) -> bool {
+    let next_kw = tok_kw(tokens, pos + 1)
+    match tok_kw(tokens, pos) {
+        .Linear => match next_kw {
+            .Struct => {
+                pos += 1
+                parse_decl(tokens, mut pos, start_span, vis, .Struct, move attrs, mut items)
+                true
+            }
+            .Enum => {
+                pos += 1
+                parse_decl(tokens, mut pos, start_span, vis, .Enum, move attrs, mut items)
+                true
+            }
+            _ => false
+        }
+        .Extern => match next_kw {
+            .Service => {
+                pos += 1
+                parse_decl(tokens, mut pos, start_span, vis, .ExternService, move attrs, mut items)
+                true
+            }
+            .Fn => {
+                pos += 1
+                let f = parse_fn(tokens, mut pos, start_span, vis, .ExternTopLevel, move attrs)
+                items.push(.Fn(f))
+                true
+            }
+            _ => false
+        }
+        .Shareable if next_kw == Keyword.Service => {
+            pos += 1
+            parse_decl(tokens, mut pos, start_span, vis, .Service, move attrs, mut items)
+            true
+        }
+        _ => false
+    }
+}
+
 priv fn parse_top_level_item(tokens: Vec<Token>, mut pos: u64, mut ns: str, mut items: Vec<Item>) {
     let start_pos = pos
     let start_span = tok_span(tokens, pos)
 
-    if is_kw(tokens, pos, "namespace") {
+    if is_tok_kw(tokens, pos, .Namespace) {
         pos += 1
         ns = parse_dotted_path(tokens, mut pos)
         return
@@ -792,49 +683,28 @@ priv fn parse_top_level_item(tokens: Vec<Token>, mut pos: u64, mut ns: str, mut 
     }
     let vis = parse_visibility(tokens, mut pos)
 
-    if is_kw(tokens, pos, "fn") {
-        let f = parse_fn(tokens, mut pos, start_span, vis, .TopLevel, move attrs)
-        items.push(.Fn(f))
-        return
-    }
-    if is_kw(tokens, pos, "test") {
-        let t = parse_test(tokens, mut pos, start_span, move attrs)
-        items.push(.Test(t))
-        return
-    }
-    if is_kw(tokens, pos, "linear") {
-        if is_kw(tokens, pos + 1, "struct") {
-            pos += 1
-            parse_decl(tokens, mut pos, start_span, vis, .Struct, move attrs, mut items)
-            return
-        }
-        if is_kw(tokens, pos + 1, "enum") {
-            pos += 1
-            parse_decl(tokens, mut pos, start_span, vis, .Enum, move attrs, mut items)
-            return
-        }
-    }
-    if is_kw(tokens, pos, "extern") {
-        if is_kw(tokens, pos + 1, "service") {
-            pos += 1
-            parse_decl(tokens, mut pos, start_span, vis, .ExternService, move attrs, mut items)
-            return
-        }
-        if is_kw(tokens, pos + 1, "fn") {
-            pos += 1
-            let f = parse_fn(tokens, mut pos, start_span, vis, .ExternTopLevel, move attrs)
+    match tok_kw(tokens, pos) {
+        .Fn => {
+            let f = parse_fn(tokens, mut pos, start_span, vis, .TopLevel, move attrs)
             items.push(.Fn(f))
             return
         }
-    }
-    if is_kw(tokens, pos, "shareable") && is_kw(tokens, pos + 1, "service") {
-        pos += 1
-        parse_decl(tokens, mut pos, start_span, vis, .Service, move attrs, mut items)
-        return
-    }
-    if match_decl_kind(tokens, pos) is .Some(kind) {
-        parse_decl(tokens, mut pos, start_span, vis, kind, move attrs, mut items)
-        return
+        .Test => {
+            let t = parse_test(tokens, mut pos, start_span, move attrs)
+            items.push(.Test(t))
+            return
+        }
+        .Linear | .Extern | .Shareable => {
+            if try_parse_modified_item(tokens, mut pos, start_span, vis, move attrs, mut items) {
+                return
+            }
+        }
+        _ => {
+            if match_decl_kind(tokens, pos) is .Some(kind) {
+                parse_decl(tokens, mut pos, start_span, vis, kind, move attrs, mut items)
+                return
+            }
+        }
     }
 
     recover_to_next_item(tokens, mut pos, start_pos)

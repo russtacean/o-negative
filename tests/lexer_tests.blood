@@ -275,3 +275,67 @@ test "lex raw, byte, and multiline strings inside interpolation" {
     assert multi_in_interp.tokens[1].kind == TokenKind.Ident
     assert multi_in_interp.tokens[1].text == "next"
 }
+
+test "lex classifies keywords on plain idents and Keyword.None on raw idents and non-keywords" {
+    let res = lex("fn let provide defer errdefer match shareable foo r#test r#provide 42 +")
+    assert res.tokens.len() == 13
+    assert res.tokens[0].kind == TokenKind.Ident && res.tokens[0].kw == Keyword.Fn
+    assert res.tokens[1].kind == TokenKind.Ident && res.tokens[1].kw == Keyword.Let
+    assert res.tokens[2].kind == TokenKind.Ident && res.tokens[2].kw == Keyword.Provide
+    assert res.tokens[3].kind == TokenKind.Ident && res.tokens[3].kw == Keyword.Defer
+    assert res.tokens[4].kind == TokenKind.Ident && res.tokens[4].kw == Keyword.Errdefer
+    assert res.tokens[5].kind == TokenKind.Ident && res.tokens[5].kw == Keyword.Match
+    assert res.tokens[6].kind == TokenKind.Ident && res.tokens[6].kw == Keyword.Shareable
+    assert res.tokens[7].kind == TokenKind.Ident && res.tokens[7].kw == Keyword.None
+    assert res.tokens[8].kind == TokenKind.Ident && res.tokens[8].kw == Keyword.None
+    assert res.tokens[9].kind == TokenKind.Ident && res.tokens[9].kw == Keyword.None
+    assert res.tokens[10].kind == TokenKind.IntLit && res.tokens[10].kw == Keyword.None
+    assert res.tokens[11].kind == TokenKind.Plus && res.tokens[11].kw == Keyword.None
+    assert res.tokens[12].kind == TokenKind.Eof && res.tokens[12].kw == Keyword.None
+
+    assert is_tok_kw(res.tokens, 0, .Fn)
+    assert !is_tok_kw(res.tokens, 7, .Fn)
+    assert !is_tok_kw(res.tokens, 8, .Test)
+    assert !is_tok_kw(res.tokens, 8, .None)
+    assert tok_kw(res.tokens, 99) == Keyword.None
+    assert !is_tok_kw(res.tokens, 99, .Fn)
+}
+
+test "find_provide_blocks discovers outer and nested provide blocks and skips dot-access" {
+    let src = """
+provide { std.sys.Host } {
+    foo.provide { Ignored }
+    provide { std.sys.MemFs, Clock = std.sys.Clock.Fixed() } {
+        let x = 1
+    }
+    provide { TailOnly }
+}
+"""
+    let lexed = lex(src)
+    let blocks = find_provide_blocks(lexed.tokens, 0, lexed.tokens.len())
+    assert blocks.len() == 3
+
+    assert blocks[0].layers.len() == 1
+    assert blocks[0].layers[0].path == "std.sys.Host"
+    assert blocks[0].body_range.is_some()
+
+    assert blocks[1].layers.len() == 2
+    assert blocks[1].layers[0].path == "std.sys.MemFs"
+    assert !blocks[1].layers[0].followed_by_paren
+    assert blocks[1].layers[1].path == "std.sys.Clock.Fixed"
+    assert blocks[1].layers[1].followed_by_paren
+    if blocks[1].body_range is .Some(r) {
+        assert r.start < r.end
+        assert is_tok_kw(lexed.tokens, r.start, .Let)
+    } else {
+        assert false
+    }
+
+    assert blocks[2].layers.len() == 1
+    assert blocks[2].layers[0].path == "TailOnly"
+    assert blocks[2].body_range.is_none()
+
+    assert path_last_segment("std.sys.Net.connect") == "connect"
+    assert path_last_segment("plain") == "plain"
+    assert path_last_segment("") == ""
+}

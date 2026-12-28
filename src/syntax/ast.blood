@@ -103,21 +103,11 @@ pub struct FileAst {
 
 /// Returns true if any attribute in `attrs` has the given exact `attr_name`.
 priv fn has_attr(attrs: Vec<Attr>, attr_name: str) -> bool {
-    for a in attrs {
-        if a.name == attr_name {
-            return true
-        }
-    }
-    false
+    attrs.any { a => a.name == attr_name }
 }
 
 /// Returns true if any `@tag(...)` attribute in `attrs` contains `"tag_name"`.
 priv fn has_tag(attrs: Vec<Attr>, tag_name: str) -> bool {
     let needle = "\"$tag_name\""
-    for a in attrs {
-        if a.name == "tag" && a.args_text.contains(needle) {
-            return true
-        }
-    }
-    false
+    attrs.any { a => a.name == "tag" && a.args_text.contains(needle) }
 }

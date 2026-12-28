@@ -1,22 +1,5 @@
 namespace oneg
 
-/// Returns the last `.`-separated segment of a dotted path.
-priv fn last_path_segment(path: str) -> view str {
-    let n = path.len()
-    let last_dot: Option<u64> = .None
-    for i in 0..n {
-        if path.byte(i) == '.' {
-            last_dot = .Some(i)
-        }
-    }
-    if last_dot is .Some(idx) {
-        let seg: view str = path[(idx + 1)..n]
-        return seg
-    }
-    let full: view str = path[0..n]
-    full
-}
-
 /// Scans a closure parameter type annotation starting after `:` for a top-level `=>`.
 priv fn has_typed_closure_arrow(tokens: Vec<Token>, start: u64, limit: u64) -> bool {
     let p = start
@@ -238,7 +221,7 @@ priv fn is_blocking_defer_path(path: str) -> bool {
         return true
     }
     if path.starts_with("std.sys.Net.") {
-        let seg: view str = last_path_segment(path)
+        let seg: view str = path_last_segment(path)
         return !is_nonblocking_defer_suffix(seg)
     }
     false
@@ -336,7 +319,7 @@ priv fn scan_range_for_blocking(
             if is_call && is_blocking_path(path, is_defer) {
                 emit_blocking_finding(ast, item_name, is_defer, defer_kw, span, path, mut out)
             } else if is_call {
-                let seg: view str = last_path_segment(path)
+                let seg: view str = path_last_segment(path)
                 if seg == "send" || seg == "recv" {
                     emit_blocking_finding(ast, item_name, is_defer, defer_kw, span, ".$seg(...)", mut out)
                 }

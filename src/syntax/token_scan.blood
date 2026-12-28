@@ -15,6 +15,90 @@ pub struct ProvideLayerEntry {
     pub span: Span
 }
 
+/// A parsed `provide { layers... } { body... }` block inside a token range.
+@derive(Eq)
+pub struct ProvideBlock {
+    pub header_open: u64
+    pub header_close: u64
+    pub body_range: Option<TokRange>
+    pub layers: Vec<ProvideLayerEntry>
+}
+
+/// Returns the `TokenKind` at `pos`, or `TokenKind.Eof` if out of bounds.
+priv fn tok_kind(tokens: Vec<Token>, pos: u64) -> TokenKind {
+    if pos >= tokens.len() {
+        return .Eof
+    }
+    tokens[pos].kind
+}
+
+/// Returns the `Keyword` tag at `pos`, or `Keyword.None` if out of bounds.
+priv fn tok_kw(tokens: Vec<Token>, pos: u64) -> Keyword {
+    if pos >= tokens.len() {
+        return .None
+    }
+    tokens[pos].kw
+}
+
+/// Returns true if `tokens[pos]` is the given Blood keyword.
+priv fn is_tok_kw(tokens: Vec<Token>, pos: u64, kw: Keyword) -> bool {
+    kw != Keyword.None && pos < tokens.len() && tokens[pos].kw == kw
+}
+
+/// Returns true if `tokens[pos]` is an `Ident` with exact text `kw`.
+priv fn is_kw(tokens: Vec<Token>, pos: u64, kw: str) -> bool {
+    if pos >= tokens.len() {
+        return false
+    }
+    tokens[pos].kind == TokenKind.Ident && tokens[pos].text == kw
+}
+
+/// Returns the `Span` of `tokens[pos]`, falling back to the last token or line 1 col 1.
+priv fn tok_span(tokens: Vec<Token>, pos: u64) -> Span {
+    if tokens.is_empty() {
+        return Span { start_line: 1, start_col: 1, end_line: 1, end_col: 1 }
+    }
+    if pos >= tokens.len() {
+        return tokens[tokens.len() - 1].span
+    }
+    tokens[pos].span
+}
+
+/// Combines `start` and `end` spans into a single span from `start`'s beginning to `end`'s end.
+priv fn merge_span(start: Span, end: Span) -> Span {
+    Span {
+        start_line: start.start_line
+        start_col: start.start_col
+        end_line: end.end_line
+        end_col: end.end_col
+    }
+}
+
+/// Returns true if `tokens[pos]` begins on a later source line than `tokens[pos - 1]`.
+priv fn starts_new_line(tokens: Vec<Token>, pos: u64) -> bool {
+    if pos == 0 || pos >= tokens.len() {
+        return false
+    }
+    tokens[pos].span.start_line > tokens[pos - 1].span.end_line
+}
+
+/// Returns the last `.`-separated segment of a dotted path.
+priv fn path_last_segment(path: str) -> view str {
+    let n = path.len()
+    let last_dot: Option<u64> = .None
+    for i in 0..n {
+        if path.byte(i) == '.' {
+            last_dot = .Some(i)
+        }
+    }
+    if last_dot is .Some(idx) {
+        let seg: view str = path[(idx + 1)..n]
+        return seg
+    }
+    let full: view str = path[0..n]
+    full
+}
+
 /// Returns true if `b` is an ASCII lowercase letter `'a'..'z'`.
 priv fn is_ascii_lower(b: u8) -> bool {
     b >= 'a' && b <= 'z'
@@ -93,6 +177,19 @@ priv fn find_matching_brace(tokens: Vec<Token>, open_idx: u64) -> u64 {
     if found >= tokens.len() { last } else { found }
 }
 
+/// Given the index of `(`, returns the index of the matching `)`, or `tokens.len() - 1` if unclosed.
+priv fn find_matching_paren(tokens: Vec<Token>, open_idx: u64) -> u64 {
+    if tokens.is_empty() {
+        return 0
+    }
+    let last = tokens.len() - 1
+    if open_idx >= last || tokens[open_idx].kind != TokenKind.LParen {
+        return last
+    }
+    let found = find_matching_paren_in(tokens, open_idx, tokens.len())
+    if found >= tokens.len() { last } else { found }
+}
+
 /// Given the index of `(` within `[0, limit)`, returns the matching `)` index or `min(limit, tokens.len())` if unclosed.
 priv fn find_matching_paren_in(tokens: Vec<Token>, open_idx: u64, limit: u64) -> u64 {
     find_matching_delim_in(tokens, open_idx, limit, .LParen, .RParen)
@@ -101,6 +198,98 @@ priv fn find_matching_paren_in(tokens: Vec<Token>, open_idx: u64, limit: u64) ->
 /// Given the index of `[` within `[0, limit)`, returns the matching `]` index or `min(limit, tokens.len())` if unclosed.
 priv fn find_matching_bracket_in(tokens: Vec<Token>, open_idx: u64, limit: u64) -> u64 {
     find_matching_delim_in(tokens, open_idx, limit, .LBracket, .RBracket)
+}
+
+/// Returns true if reconstructing source text requires a space between `prev` and `cur`.
+priv fn needs_space_between(prev: TokenKind, cur: TokenKind) -> bool {
+    match prev {
+        .LParen | .LBracket | .Lt | .Dot | .At | .Bang | .Tilde => return false
+        _ => ()
+    }
+    match cur {
+        .Comma | .Dot | .RParen | .RBracket | .Gt | .Shr | .Colon | .Semi | .Question => false
+        .LParen | .Lt => prev != TokenKind.Ident
+        _ => true
+    }
+}
+
+/// Joins tokens in `[start, end)` into normalized source text.
+priv fn join_tokens(tokens: Vec<Token>, start: u64, end: u64) -> str {
+    if start >= end || start >= tokens.len() {
+        return ""
+    }
+    let limit = if end > tokens.len() { tokens.len() } else { end }
+    let out: str = ""
+    let i = start
+    while i < limit {
+        if i > start && needs_space_between(tokens[i - 1].kind, tokens[i].kind) {
+            out.push(" ")
+        }
+        out.push(tokens[i].text)
+        i += 1
+    }
+    out
+}
+
+priv fn has_raw_str_close(raw: str, close_quote: u64, hashes: u64) -> bool {
+    if raw.byte(close_quote) != '"' {
+        return false
+    }
+    let j: u64 = 0
+    while j < hashes {
+        if raw.byte(close_quote + 1 + j) != '#' {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+/// Strips outer delimiters from a Blood regular, raw, byte, or multiline string literal.
+priv fn unquote_str_lit(raw: str) -> str {
+    let n = raw.len()
+    if n >= 6 && raw.starts_with("\"\"\"") && raw.ends_with("\"\"\"") {
+        let v: view str = raw[3..(n - 3)]
+        return v.to_owned()
+    }
+    if n >= 3 && raw.starts_with("r") {
+        let hashes: u64 = 0
+        while 1 + hashes < n && raw.byte(1 + hashes) == '#' {
+            hashes += 1
+        }
+        let open = 1 + hashes
+        if open < n && raw.byte(open) == '"' && n >= open + 2 + hashes {
+            let close_quote = n - 1 - hashes
+            if has_raw_str_close(raw, close_quote, hashes) {
+                let v: view str = raw[(open + 1)..close_quote]
+                return v.to_owned()
+            }
+        }
+    }
+    if n >= 3 && raw.starts_with("b\"") && raw.ends_with("\"") {
+        let v: view str = raw[2..(n - 1)]
+        return v.to_owned()
+    }
+    if n >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+        let v: view str = raw[1..(n - 1)]
+        return v.to_owned()
+    }
+    raw.clone()
+}
+
+/// Parses `Ident (. Ident)*` starting at `pos`, advancing `pos` past the path.
+priv fn parse_dotted_path(tokens: Vec<Token>, mut pos: u64) -> str {
+    if tok_kind(tokens, pos) != TokenKind.Ident {
+        return ""
+    }
+    let out = tokens[pos].text.clone()
+    pos += 1
+    while tok_kind(tokens, pos) == TokenKind.Dot && tok_kind(tokens, pos + 1) == TokenKind.Ident {
+        out.push(".")
+        out.push(tokens[pos + 1].text)
+        pos += 2
+    }
+    out
 }
 
 /// Advances past a balanced `<...>` generic argument list (handling `>>` as `TokenKind.Shr`), or returns `start` if absent/unbalanced.
@@ -112,15 +301,12 @@ priv fn skip_generics_in(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
     let depth: u64 = 1
     let pos = start + 1
     while pos < end && depth > 0 {
-        let k = tokens[pos].kind
-        if k == TokenKind.Lt {
-            depth += 1
-        } else if k == TokenKind.Gt {
-            depth -= 1
-        } else if k == TokenKind.Shr {
-            depth = if depth >= 2 { depth - 2 } else { 0 }
-        } else if k == TokenKind.Semi || k == TokenKind.LBrace || k == TokenKind.RBrace || k == TokenKind.Eof {
-            return start
+        match tokens[pos].kind {
+            .Lt => depth += 1
+            .Gt => depth -= 1
+            .Shr => depth = if depth >= 2 { depth - 2 } else { 0 }
+            .Semi | .LBrace | .RBrace | .Eof => return start
+            _ => ()
         }
         pos += 1
     }
@@ -160,15 +346,11 @@ priv fn dotted_path_leaf(path: str, followed_by_paren: bool) -> str {
 }
 
 priv fn skip_delim_group_in(tokens: Vec<Token>, idx: u64, limit: u64) -> u64 {
-    let k = tokens[idx].kind
-    let close = if k == TokenKind.LParen {
-        find_matching_paren_in(tokens, idx, limit)
-    } else if k == TokenKind.LBrace {
-        find_matching_delim_in(tokens, idx, limit, .LBrace, .RBrace)
-    } else if k == TokenKind.LBracket {
-        find_matching_bracket_in(tokens, idx, limit)
-    } else {
-        idx
+    let close = match tokens[idx].kind {
+        .LParen => find_matching_paren_in(tokens, idx, limit)
+        .LBrace => find_matching_delim_in(tokens, idx, limit, .LBrace, .RBrace)
+        .LBracket => find_matching_bracket_in(tokens, idx, limit)
+        _ => idx
     }
     if close < limit { close + 1 } else { limit }
 }
@@ -206,14 +388,54 @@ priv fn parse_provide_header_layers(tokens: Vec<Token>, open_brace: u64, close_b
     let limit = if close_brace < tokens.len() { close_brace } else { tokens.len() }
     let j = open_brace + 1
     while j < limit {
-        let k = tokens[j].kind
-        if k == TokenKind.Ident {
-            j = scan_provide_layer_ident(tokens, j, limit, mut entries)
-        } else if k == TokenKind.LParen || k == TokenKind.LBrace || k == TokenKind.LBracket {
-            j = skip_delim_group_in(tokens, j, limit)
-        } else {
-            j += 1
+        match tokens[j].kind {
+            .Ident => j = scan_provide_layer_ident(tokens, j, limit, mut entries)
+            .LParen | .LBrace | .LBracket => j = skip_delim_group_in(tokens, j, limit)
+            _ => j += 1
         }
     }
     entries
+}
+
+priv fn parse_provide_block_at(tokens: Vec<Token>, provide_idx: u64, limit: u64) -> (ProvideBlock, u64) {
+    let header_open = provide_idx + 1
+    let raw_header_close = find_matching_brace(tokens, header_open)
+    let header_close = if raw_header_close < limit { raw_header_close } else { limit }
+    let layers = parse_provide_header_layers(tokens, header_open, header_close)
+    let body_range: Option<TokRange> = if header_close + 1 < limit
+        && tokens[header_close].kind == TokenKind.RBrace
+        && tokens[header_close + 1].kind == TokenKind.LBrace {
+        let body_open = header_close + 1
+        let body_close = find_matching_brace(tokens, body_open)
+        .Some(TokRange { start: body_open + 1, end: body_close })
+    } else {
+        .None
+    }
+    let next_i = if header_close < limit { header_close + 1 } else { limit }
+    (ProvideBlock {
+        header_open: header_open
+        header_close: header_close
+        body_range: body_range
+        layers: layers
+    }, next_i)
+}
+
+/// Finds all `provide { layers... } { body... }` blocks (including nested ones) within `[start, end)`.
+priv fn find_provide_blocks(tokens: Vec<Token>, start: u64, end: u64) -> Vec<ProvideBlock> {
+    let blocks: Vec<ProvideBlock> = []
+    let limit = if end < tokens.len() { end } else { tokens.len() }
+    let i = start
+    while i < limit {
+        if is_tok_kw(tokens, i, .Provide)
+            && !is_prev_dot(tokens, i, start)
+            && i + 1 < limit
+            && tokens[i + 1].kind == TokenKind.LBrace {
+            let (block, next_i) = parse_provide_block_at(tokens, i, limit)
+            blocks.push(block)
+            i = next_i
+        } else {
+            i += 1
+        }
+    }
+    blocks
 }
