@@ -228,6 +228,12 @@ priv fn file_in_changed_set(path: str, changed: Set<str>) -> bool {
     changed.contains(norm)
 }
 
+priv fn append_findings(mut dst: Vec<Finding>, src: Vec<Finding>) {
+    for f in src {
+        dst.push(clone_finding(f))
+    }
+}
+
 /// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
 /// `--diff` file filtering on parsed `FileAst`s. Pure and directly unit-testable.
 priv fn check_sources(
@@ -237,10 +243,22 @@ priv fn check_sources(
 ) -> (Vec<Finding>, u64) {
     let all_findings: Vec<Finding> = []
     let total_suppressed: u64 = 0
+    let dup_findings = check_duplicate_functions(asts, cfg)
 
     for ast in asts {
         let sup_res = parse_suppressions(ast)
-        let raw_findings = sup_res.findings
+        let raw_findings: Vec<Finding> = []
+        append_findings(mut raw_findings, sup_res.findings)
+        append_findings(mut raw_findings, check_complexity_rules(ast, cfg))
+        append_findings(mut raw_findings, check_safety_rules(ast))
+        append_findings(mut raw_findings, check_ownership_rules(ast))
+        append_findings(mut raw_findings, check_effect_rules(ast))
+        append_findings(mut raw_findings, check_arch_safety_rules(ast, cfg))
+        for df in dup_findings {
+            if df.file == ast.path {
+                raw_findings.push(clone_finding(df))
+            }
+        }
         let pre_sup = apply_config_policy(cfg, raw_findings)
         let (after_sup, file_suppressed) = apply_suppressions(ast.path, sup_res.suppressions, pre_sup)
         let final_file_findings = apply_config_policy(cfg, after_sup)
