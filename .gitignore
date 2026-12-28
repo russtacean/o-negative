@@ -1,0 +1,7 @@
+# Blood store and build artifacts
+.blood/
+*.k2
+/oneg
+
+# OS / editor
+.DS_Store
