@@ -421,3 +421,143 @@ priv fn Stack.push(mut self: Stack, x: u64) {
     let on101 = find_findings_by_code(findings, "ON101")
     assert on101.is_empty()
 }
+
+test "ON101/ON102 regression: list comprehension before provide keeps provide neutral and nesting 0" {
+    let src = """
+namespace sample
+
+priv fn comp_then_provide(xs: Vec<u64>) -> u64 {
+    let ys = [x + 1 for x in xs]
+    provide { std.sys.MemFs } {
+        let n = ys.len()
+        n
+    }
+}
+"""
+    let cfg = default_config()
+    cfg.thresholds.nesting_depth = 0
+    let ast = parse_file("comp_provide.blood", src)
+    let findings = check_complexity_rules(ast, cfg)
+    let on102 = find_findings_by_code(findings, "ON102")
+    assert on102.is_empty()
+
+    let nested_src = """
+namespace sample
+
+priv fn comp_then_five_ifs(xs: Vec<u64>, a: bool, b: bool, c: bool, d: bool, e: bool) -> u64 {
+    let ys = [x + 1 for x in xs if x > 0]
+    provide { std.sys.MemFs } {
+        if a {
+            if b {
+                if c {
+                    if d {
+                        if e {
+                            return ys.len()
+                        }
+                    }
+                }
+            }
+        }
+        0
+    }
+}
+"""
+    let nested_ast = parse_file("comp_five.blood", nested_src)
+    let nested_findings = check_complexity_rules(nested_ast, default_config())
+    assert nested_findings.is_empty()
+}
+
+test "ON101 regression: 25 straight-line assert lines with boolean ops have CC 0" {
+    let src = """
+namespace sample
+
+test "many straight-line asserts" {
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+    assert a && b
+}
+"""
+    let cfg = default_config()
+    cfg.thresholds.cognitive_complexity = 0
+    let ast = parse_file("asserts.blood", src)
+    let findings = check_complexity_rules(ast, cfg)
+    assert findings.is_empty()
+
+    let after_src = """
+namespace sample
+
+priv fn assert_then_if(a: bool, b: bool) -> u64 {
+    assert a && b
+    if a && b {
+        return 1
+    }
+    0
+}
+"""
+    let after_cfg = default_config()
+    after_cfg.thresholds.cognitive_complexity = 1
+    let after_ast = parse_file("assert_then_if.blood", after_src)
+    let after_findings = check_complexity_rules(after_ast, after_cfg)
+    let on101 = find_findings_by_code(after_findings, "ON101")
+    assert on101.len() == 1
+    assert on101[0].message.contains("2 (max 1)")
+}
+
+test "ON101 regression: let ... else guard clauses do not blame else as hotspot" {
+    let src = """
+namespace sample
+
+priv fn guarded(x: Option<u64>, flag: bool) -> u64 {
+    let .Some(v) = x else { return 0 }
+    if flag {
+        return v
+    }
+    0
+}
+"""
+    let cfg = default_config()
+    cfg.thresholds.cognitive_complexity = 1
+    let ast = parse_file("let_else.blood", src)
+    let findings = check_complexity_rules(ast, cfg)
+    let on101 = find_findings_by_code(findings, "ON101")
+    assert on101.len() == 1
+    assert on101[0].hint.contains("`if` branch")
+    assert !on101[0].hint.contains("`else` branch")
+
+    let only_guards_src = """
+namespace sample
+
+priv fn only_guards(a: Option<u64>, b: Option<u64>) -> u64 {
+    let .Some(x) = a else { return 0 }
+    let .Some(y) = b else { return 0 }
+    x + y
+}
+"""
+    let only_ast = parse_file("only_guards.blood", only_guards_src)
+    let only_findings = check_complexity_rules(only_ast, cfg)
+    let only_on101 = find_findings_by_code(only_findings, "ON101")
+    assert only_on101.len() == 1
+    assert !only_on101[0].hint.contains("`else` branch")
+}

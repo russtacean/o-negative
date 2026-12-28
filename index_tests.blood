@@ -356,3 +356,216 @@ pub fn calc_old(values: Vec<u64>, cap: u64) -> u64 {
     assert findings[1].symbol == "calc_old"
     assert findings[1].message.contains("a_new.blood:3")
 }
+
+test "ON103 negative: distinct string match lookup tables do not collide" {
+    let src = """
+namespace demo
+
+priv fn is_cpp_kw(s: str) -> bool {
+    match s {
+        "alignas" | "alignof" | "and" | "and_eq" | "asm" => true
+        "auto" | "bitand" | "bitor" | "bool" | "break" => true
+        "case" | "catch" | "char" | "char16_t" | "char32_t" => true
+        "class" | "compl" | "const" | "constexpr" | "const_cast" => true
+        "continue" | "decltype" | "default" | "delete" | "double" => true
+        _ => false
+    }
+}
+
+priv fn is_arm_cpu(s: str) -> bool {
+    match s {
+        "cortex-a53" | "cortex-a55" | "cortex-a72" | "cortex-a76" | "neoverse-n1" => true
+        "neoverse-n2" | "neoverse-v1" | "neoverse-v2" | "apple-m1" | "apple-m2" => true
+        "apple-m3" | "apple-m4" | "oryon-1" | "ampere1" | "ampere1a" => true
+        "graviton2" | "graviton3" | "graviton4" | "cobalt-100" | "grace" => true
+        "thunderx2" | "thunderx3" | "a64fx" | "tsv110" | "kryo" => true
+        _ => false
+    }
+}
+"""
+    let asts: Vec<FileAst> = [parse_file("src/tables.blood", src)]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.is_empty()
+}
+
+test "ON103 negative: constant color palette structs do not collide" {
+    let src = """
+namespace demo
+
+pub fn Theme.light() -> Theme {
+    Theme {
+        bg: Color.rgb(255, 255, 255)
+        surface: Color.rgb(243, 244, 246)
+        border: Color.rgb(209, 213, 219)
+        fg: Color.rgb(17, 24, 39)
+        muted: Color.rgb(107, 114, 128)
+        accent: Color.rgb(37, 99, 235)
+        error: Color.rgb(220, 38, 38)
+        warn: Color.rgb(217, 119, 6)
+        ok: Color.rgb(22, 163, 74)
+        link: Color.rgb(29, 78, 216)
+    }
+}
+
+pub fn Theme.dark() -> Theme {
+    Theme {
+        bg: Color.rgb(17, 24, 39)
+        surface: Color.rgb(31, 41, 55)
+        border: Color.rgb(55, 65, 81)
+        fg: Color.rgb(249, 250, 251)
+        muted: Color.rgb(156, 163, 175)
+        accent: Color.rgb(96, 165, 250)
+        error: Color.rgb(248, 113, 113)
+        warn: Color.rgb(251, 191, 36)
+        ok: Color.rgb(74, 222, 128)
+        link: Color.rgb(147, 197, 253)
+    }
+}
+"""
+    let asts: Vec<FileAst> = [parse_file("src/theme.blood", src)]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.is_empty()
+}
+
+test "ON103 negative: fixed stack arrays with distinct repeat lengths do not collide" {
+    let src = """
+namespace demo
+
+priv fn hash_small(xs: Vec<u8>, limit: u64) -> u64 {
+    let buf = [0u8; 1_280]
+    let total: u64 = 0
+    let count: u64 = 0
+    for item in xs {
+        if count < limit && count < 1_280 {
+            buf[count] = item
+            total += item.to_u64() * 2 + 1
+            count += 1
+        }
+    }
+    if count == 0 {
+        return 0
+    }
+    total / count
+}
+
+priv fn hash_large(xs: Vec<u8>, limit: u64) -> u64 {
+    let buf = [0u8; 2_560]
+    let total: u64 = 0
+    let count: u64 = 0
+    for item in xs {
+        if count < limit && count < 2_560 {
+            buf[count] = item
+            total += item.to_u64() * 2 + 1
+            count += 1
+        }
+    }
+    if count == 0 {
+        return 0
+    }
+    total / count
+}
+"""
+    let asts: Vec<FileAst> = [parse_file("src/arrays.blood", src)]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.is_empty()
+}
+
+test "ON103 negative: distinct simd<u8, 16> vs simd<u8, 32> functions do not collide" {
+    let src = """
+namespace demo
+
+priv fn mix_16(a: simd<u8, 16>, b: simd<u8, 16>, rounds: u64) -> u64 {
+    let total: u64 = 0
+    let idx: u64 = 0
+    while idx < rounds {
+        let mixed = a ^ b
+        total += mixed.reduce_add().to_u64()
+        if total > 1000 && idx < 50 {
+            total = total / 2 + idx
+        }
+        idx += 1
+    }
+    total
+}
+
+priv fn mix_32(a: simd<u8, 32>, b: simd<u8, 32>, rounds: u64) -> u64 {
+    let total: u64 = 0
+    let idx: u64 = 0
+    while idx < rounds {
+        let mixed = a ^ b
+        total += mixed.reduce_add().to_u64()
+        if total > 1000 && idx < 50 {
+            total = total / 2 + idx
+        }
+        idx += 1
+    }
+    total
+}
+"""
+    let asts: Vec<FileAst> = [parse_file("src/simd.blood", src)]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.is_empty()
+}
+
+test "ON103 negative: test helpers in different directories do not collide" {
+    let helper_src = """
+namespace demo
+
+priv fn score_fixture(xs: Vec<u64>, limit: u64) -> u64 {
+    let total: u64 = 0
+    let count: u64 = 0
+    for item in xs {
+        if item > limit && count < 100 {
+            total += item * 2 + 1
+            count += 1
+        } else {
+            total += 3
+        }
+    }
+    if count == 0 {
+        return 0
+    }
+    total / count
+}
+"""
+    let diff_dirs: Vec<FileAst> = [
+        parse_file("pkg/a/a_tests.blood", helper_src)
+        parse_file("pkg/b/b_tests.blood", helper_src)
+    ]
+    let diff_findings = check_duplicate_functions(diff_dirs, default_config())
+    assert diff_findings.is_empty()
+
+    let same_dir: Vec<FileAst> = [
+        parse_file("pkg/a/a_tests.blood", helper_src)
+        parse_file("pkg/a/b_tests.blood", helper_src)
+    ]
+    let same_findings = check_duplicate_functions(same_dir, default_config())
+    assert same_findings.len() == 2
+}
+
+test "ON103 negative: thin @export and @c_fn wrappers spanning at most 5 lines are skipped" {
+    let src = """
+namespace demo
+
+@export
+pub fn ffi_wrap_a(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    let x1 = a + b + c + d
+    let x2 = x1 * 2 + a - b
+    let x3 = x2 * 3 + c - d
+    let x4 = x3 + x2 + x1 + a + b
+    x4 + x3 + x2 + x1 + c + d
+}
+
+@c_fn
+pub fn ffi_wrap_b(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    let y1 = a + b + c + d
+    let y2 = y1 * 2 + a - b
+    let y3 = y2 * 3 + c - d
+    let y4 = y3 + y2 + y1 + a + b
+    y4 + y3 + y2 + y1 + c + d
+}
+"""
+    let asts: Vec<FileAst> = [parse_file("src/ffi.blood", src)]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.is_empty()
+}

@@ -151,38 +151,463 @@ priv fn push_normalized_ident(
     out.push_u64(id)
 }
 
+@derive(Copy, Eq)
+priv enum FpBraceKind {
+    Normal
+    MatchPattern
+    MatchArmExpr
+}
+
+@derive(Copy)
+priv struct FpBraceFrame {
+    kind: FpBraceKind
+    paren_depth: u64
+    bracket_depth: u64
+}
+
+@derive(Copy)
+priv struct FpBracketFrame {
+    brace_depth: u64
+    after_semi: bool
+}
+
+priv struct FpState {
+    id_map: Map<str, u64>
+    next_id: u64
+    paren_depth: u64
+    brace_stack: Vec<FpBraceFrame>
+    bracket_stack: Vec<FpBracketFrame>
+    pending_match: bool
+    pending_match_paren: u64
+    pending_match_bracket: u64
+    pending_match_brace: u64
+}
+
+priv fn init_fp_state() -> FpState {
+    FpState {
+        id_map: Map.new()
+        next_id: 0
+        paren_depth: 0
+        brace_stack: []
+        bracket_stack: []
+        pending_match: false
+        pending_match_paren: 0
+        pending_match_bracket: 0
+        pending_match_brace: 0
+    }
+}
+
+priv fn is_punct_token(kind: TokenKind) -> bool {
+    kind == TokenKind.Comma || kind == TokenKind.Dot
+        || kind == TokenKind.Colon || kind == TokenKind.Semi
+        || kind == TokenKind.LParen || kind == TokenKind.RParen
+        || kind == TokenKind.LBrace || kind == TokenKind.RBrace
+        || kind == TokenKind.LBracket || kind == TokenKind.RBracket
+}
+
+priv fn is_literal_token(kind: TokenKind) -> bool {
+    kind == TokenKind.IntLit || kind == TokenKind.FloatLit
+        || kind == TokenKind.StrLit || kind == TokenKind.CharLit
+}
+
+priv fn is_export_or_c_fn(attrs: Vec<Attr>) -> bool {
+    has_attr(attrs, "export") || has_attr(attrs, "c_fn")
+}
+
+priv fn body_line_span(tokens: Vec<Token>, start: u64, end: u64) -> u64 {
+    if end <= start {
+        return 0
+    }
+    let start_line = tokens[start].span.start_line
+    let end_line = tokens[end - 1].span.end_line
+    if end_line < start_line {
+        return 1
+    }
+    end_line - start_line + 1
+}
+
+priv fn is_logic_op_or_kw(tok: Token) -> bool {
+    let k = tok.kind
+    if k == TokenKind.Eq || k == TokenKind.AssignOp
+        || k == TokenKind.EqEq || k == TokenKind.BangEq
+        || k == TokenKind.Lt || k == TokenKind.LtEq
+        || k == TokenKind.Gt || k == TokenKind.GtEq
+        || k == TokenKind.AmpAmp || k == TokenKind.PipePipe
+        || k == TokenKind.Plus || k == TokenKind.Minus
+        || k == TokenKind.Star || k == TokenKind.Slash
+        || k == TokenKind.Percent || k == TokenKind.QuestionQuestion {
+        return true
+    }
+    if k != TokenKind.Ident {
+        return false
+    }
+    let t = tok.text
+    t == "let" || t == "if" || t == "else" || t == "match"
+        || t == "for" || t == "while" || t == "loop" || t == "return"
+        || t == "try" || t == "catch" || t == "fail" || t == "defer"
+        || t == "errdefer" || t == "provide" || t == "assert"
+}
+
+/// Returns true if `tokens[start..end]` is a single constant/palette struct literal with no logic.
+priv fn is_pure_struct_literal_body(tokens: Vec<Token>, start: u64, end: u64) -> bool {
+    let p = start
+    if p >= end || tokens[p].kind != TokenKind.Ident {
+        return false
+    }
+    while p + 2 < end && tokens[p + 1].kind == TokenKind.Dot && tokens[p + 2].kind == TokenKind.Ident {
+        p += 2
+    }
+    if !is_upper_ident(tokens[p].text) || p + 1 >= end || tokens[p + 1].kind != TokenKind.LBrace {
+        return false
+    }
+    let close = find_matching_brace(tokens, p + 1)
+    if close != end - 1 {
+        return false
+    }
+    for i in (p + 2)..close {
+        if is_logic_op_or_kw(tokens[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns true if `tokens[start..end]` has at least 20 semantic tokens comprising >= 50% of non-punctuation tokens.
+priv fn has_enough_semantic_tokens(tokens: Vec<Token>, start: u64, end: u64) -> bool {
+    let non_punct: u64 = 0
+    let semantic: u64 = 0
+    let brace_depth: u64 = 0
+    for i in start..end {
+        let k = tokens[i].kind
+        if k == TokenKind.LBrace {
+            brace_depth += 1
+            continue
+        }
+        if k == TokenKind.RBrace {
+            if brace_depth > 0 {
+                brace_depth -= 1
+            }
+            continue
+        }
+        if is_punct_token(k) {
+            continue
+        }
+        non_punct += 1
+        let is_field = k == TokenKind.Ident && is_struct_field_name(tokens, i, start, end, brace_depth)
+        if !is_literal_token(k) && !is_field {
+            semantic += 1
+        }
+    }
+    semantic >= 20 && semantic * 2 >= non_punct
+}
+
+priv fn is_eligible_body(tokens: Vec<Token>, f: FnItem, start: u64, end: u64, min_tokens: u64) -> bool {
+    let raw_count = end - start
+    if raw_count == 0 || raw_count < min_tokens {
+        return false
+    }
+    let lines = body_line_span(tokens, start, end)
+    if lines < 5 {
+        return false
+    }
+    if is_export_or_c_fn(f.attrs) && lines <= 5 {
+        return false
+    }
+    if is_pure_struct_literal_body(tokens, start, end) {
+        return false
+    }
+    has_enough_semantic_tokens(tokens, start, end)
+}
+
+priv fn fp_in_match_pattern(st: FpState) -> bool {
+    !st.brace_stack.is_empty()
+        && st.brace_stack[st.brace_stack.len() - 1].kind == FpBraceKind.MatchPattern
+}
+
+priv fn fp_in_array_repeat_len(st: FpState) -> bool {
+    if st.bracket_stack.is_empty() {
+        return false
+    }
+    let top = st.bracket_stack[st.bracket_stack.len() - 1]
+    top.after_semi && st.brace_stack.len() == top.brace_depth
+}
+
+priv fn fp_is_binary_op(kind: TokenKind) -> bool {
+    kind == TokenKind.AmpAmp || kind == TokenKind.PipePipe
+        || kind == TokenKind.EqEq || kind == TokenKind.BangEq
+        || kind == TokenKind.Lt || kind == TokenKind.LtEq
+        || kind == TokenKind.Gt || kind == TokenKind.GtEq
+        || kind == TokenKind.Plus || kind == TokenKind.Minus
+        || kind == TokenKind.Star || kind == TokenKind.Slash
+        || kind == TokenKind.Percent || kind == TokenKind.Amp
+        || kind == TokenKind.Pipe || kind == TokenKind.Caret
+        || kind == TokenKind.Shl || kind == TokenKind.Shr
+        || kind == TokenKind.QuestionQuestion || kind == TokenKind.Dot
+}
+
+priv fn fp_is_arm_continuation(prev: Token, cur: Token) -> bool {
+    if prev.kind == TokenKind.FatArrow || cur.kind == TokenKind.RBrace {
+        return true
+    }
+    if cur.kind == TokenKind.Ident && (cur.text == "else" || cur.text == "catch") {
+        return true
+    }
+    fp_is_binary_op(prev.kind) || fp_is_binary_op(cur.kind)
+}
+
+priv fn fp_is_scrutinee_brace(tokens: Vec<Token>, i: u64, start: u64, end: u64) -> bool {
+    if i <= start || tokens[i - 1].kind != TokenKind.Ident {
+        return false
+    }
+    let prev_text = tokens[i - 1].text
+    if prev_text == "try" || prev_text == "provide" {
+        return true
+    }
+    if is_upper_ident(prev_text) {
+        let close = find_matching_brace(tokens, i)
+        if close + 1 < end && tokens[close + 1].kind == TokenKind.LBrace {
+            return true
+        }
+    }
+    false
+}
+
+priv fn fp_replace_top_brace(mut st: FpState, new_kind: FpBraceKind) {
+    let top = st.brace_stack.pop() catch {
+        NotFound => FpBraceFrame { kind: .Normal, paren_depth: 0, bracket_depth: 0 }
+    }
+    st.brace_stack.push(FpBraceFrame {
+        kind: new_kind
+        paren_depth: top.paren_depth
+        bracket_depth: top.bracket_depth
+    })
+}
+
+priv fn fp_maybe_reset_match_arm(tokens: Vec<Token>, i: u64, start: u64, mut st: FpState) {
+    if i <= start || st.brace_stack.is_empty() {
+        return
+    }
+    let top = st.brace_stack[st.brace_stack.len() - 1]
+    if top.kind != FpBraceKind.MatchArmExpr {
+        return
+    }
+    if st.paren_depth != top.paren_depth || st.bracket_stack.len() != top.bracket_depth {
+        return
+    }
+    if tokens[i].span.start_line <= tokens[i - 1].span.end_line {
+        return
+    }
+    if !fp_is_arm_continuation(tokens[i - 1], tokens[i]) {
+        fp_replace_top_brace(mut st, .MatchPattern)
+    }
+}
+
+priv fn fp_handle_lbrace(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: FpState) {
+    let is_match_open = st.pending_match
+        && st.paren_depth == st.pending_match_paren
+        && st.bracket_stack.len() == st.pending_match_bracket
+        && st.brace_stack.len() == st.pending_match_brace
+        && !fp_is_scrutinee_brace(tokens, i, start, end)
+    if is_match_open {
+        st.pending_match = false
+        st.brace_stack.push(FpBraceFrame {
+            kind: .MatchPattern
+            paren_depth: st.paren_depth
+            bracket_depth: st.bracket_stack.len()
+        })
+        return
+    }
+    let kind = if fp_in_match_pattern(st) { FpBraceKind.MatchPattern } else { FpBraceKind.Normal }
+    st.brace_stack.push(FpBraceFrame {
+        kind: kind
+        paren_depth: st.paren_depth
+        bracket_depth: st.bracket_stack.len()
+    })
+}
+
+priv fn fp_handle_rbrace(mut st: FpState) {
+    if !st.brace_stack.is_empty() {
+        let _ = st.brace_stack.pop() catch {
+            NotFound => FpBraceFrame { kind: .Normal, paren_depth: 0, bracket_depth: 0 }
+        }
+    }
+    if st.pending_match && st.brace_stack.len() < st.pending_match_brace {
+        st.pending_match = false
+    }
+}
+
+priv fn fp_handle_rbracket(mut st: FpState) {
+    if !st.bracket_stack.is_empty() {
+        let _ = st.bracket_stack.pop() catch {
+            NotFound => FpBracketFrame { brace_depth: 0, after_semi: false }
+        }
+    }
+    if st.pending_match && st.bracket_stack.len() < st.pending_match_bracket {
+        st.pending_match = false
+    }
+}
+
+priv fn fp_handle_semi(mut st: FpState) {
+    if st.bracket_stack.is_empty() {
+        return
+    }
+    let top = st.bracket_stack[st.bracket_stack.len() - 1]
+    if st.brace_stack.len() == top.brace_depth {
+        let _ = st.bracket_stack.pop() catch {
+            NotFound => top
+        }
+        st.bracket_stack.push(FpBracketFrame {
+            brace_depth: top.brace_depth
+            after_semi: true
+        })
+    }
+}
+
+priv fn fp_handle_fat_arrow(mut st: FpState) {
+    if st.brace_stack.is_empty() {
+        return
+    }
+    let top = st.brace_stack[st.brace_stack.len() - 1]
+    if top.kind == FpBraceKind.MatchPattern
+        && st.paren_depth == top.paren_depth
+        && st.bracket_stack.len() == top.bracket_depth {
+        fp_replace_top_brace(mut st, .MatchArmExpr)
+    }
+}
+
+priv fn fp_handle_comma(mut st: FpState) {
+    if st.brace_stack.is_empty() {
+        return
+    }
+    let top = st.brace_stack[st.brace_stack.len() - 1]
+    if top.kind == FpBraceKind.MatchArmExpr
+        && st.paren_depth == top.paren_depth
+        && st.bracket_stack.len() == top.bracket_depth {
+        fp_replace_top_brace(mut st, .MatchPattern)
+    }
+}
+
+priv fn fp_handle_ident(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: FpState, mut out: std.bytes.Bytes) {
+    let text = tokens[i].text
+    if (i == start || tokens[i - 1].kind != TokenKind.Dot) && text == "match" {
+        st.pending_match = true
+        st.pending_match_paren = st.paren_depth
+        st.pending_match_bracket = st.bracket_stack.len()
+        st.pending_match_brace = st.brace_stack.len()
+    }
+    let preserve = should_preserve_ident(tokens, i, start, end, st.brace_stack.len())
+    push_normalized_ident(mut out, text, preserve, mut st.id_map, mut st.next_id)
+}
+
+priv fn fp_handle_rparen(mut st: FpState) {
+    if st.paren_depth > 0 {
+        st.paren_depth -= 1
+    }
+    if st.pending_match && st.paren_depth < st.pending_match_paren {
+        st.pending_match = false
+    }
+}
+
+priv fn fp_emit_literal(tok: Token, keep: bool, placeholder: str, mut out: std.bytes.Bytes) {
+    if keep {
+        out.push_str(tok.text)
+    } else {
+        out.push_str(placeholder)
+    }
+}
+
+priv fn fp_emit_token(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: FpState, mut out: std.bytes.Bytes) {
+    match tokens[i].kind {
+        .Ident => fp_handle_ident(tokens, i, start, end, mut st, mut out)
+        .LBrace => {
+            fp_handle_lbrace(tokens, i, start, end, mut st)
+            out.push_str(tokens[i].text)
+        }
+        .RBrace => {
+            fp_handle_rbrace(mut st)
+            out.push_str(tokens[i].text)
+        }
+        .LParen => {
+            st.paren_depth += 1
+            out.push_str(tokens[i].text)
+        }
+        .RParen => {
+            fp_handle_rparen(mut st)
+            out.push_str(tokens[i].text)
+        }
+        .LBracket => {
+            st.bracket_stack.push(FpBracketFrame {
+                brace_depth: st.brace_stack.len()
+                after_semi: false
+            })
+            out.push_str(tokens[i].text)
+        }
+        .RBracket => {
+            fp_handle_rbracket(mut st)
+            out.push_str(tokens[i].text)
+        }
+        .Semi => {
+            fp_handle_semi(mut st)
+            out.push_str(tokens[i].text)
+        }
+        .FatArrow => {
+            fp_handle_fat_arrow(mut st)
+            out.push_str(tokens[i].text)
+        }
+        .Comma => {
+            fp_handle_comma(mut st)
+            out.push_str(tokens[i].text)
+        }
+        .IntLit => fp_emit_literal(tokens[i], fp_in_match_pattern(st) || fp_in_array_repeat_len(st), "$$INT", mut out)
+        .FloatLit => fp_emit_literal(tokens[i], fp_in_match_pattern(st), "$$FLT", mut out)
+        .StrLit => fp_emit_literal(tokens[i], fp_in_match_pattern(st), "$$STR", mut out)
+        .CharLit => fp_emit_literal(tokens[i], fp_in_match_pattern(st), "$$CHR", mut out)
+        _ => out.push_str(tokens[i].text)
+    }
+}
+
 /// Builds a canonical normalized token fingerprint for `tokens[start..end]`.
 priv fn fingerprint_body(tokens: Vec<Token>, start: u64, end: u64) -> str {
     let out = std.bytes.Bytes.with_capacity((end - start) * 4)
-    let id_map: Map<str, u64> = Map.new()
-    let next_id: u64 = 0
-    let brace_depth: u64 = 0
+    let st = init_fp_state()
     for i in start..end {
+        fp_maybe_reset_match_arm(tokens, i, start, mut st)
         if i > start {
             out.push_byte(32)
         }
-        match tokens[i].kind {
-            .Ident => {
-                let preserve = should_preserve_ident(tokens, i, start, end, brace_depth)
-                push_normalized_ident(mut out, tokens[i].text, preserve, mut id_map, mut next_id)
-            }
-            .LBrace => {
-                brace_depth += 1
-                out.push_str(tokens[i].text)
-            }
-            .RBrace => {
-                if brace_depth > 0 {
-                    brace_depth -= 1
-                }
-                out.push_str(tokens[i].text)
-            }
-            .IntLit => out.push_str("$$INT")
-            .FloatLit => out.push_str("$$FLT")
-            .StrLit => out.push_str("$$STR")
-            .CharLit => out.push_str("$$CHR")
-            _ => out.push_str(tokens[i].text)
+        fp_emit_token(tokens, i, start, end, mut st, mut out)
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Builds the full duplicate-detection key combining test-dir scope, param/simd signature, and body fingerprint.
+priv fn build_fingerprint_key(ast_path: str, f: FnItem, body_fp: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(body_fp.len() + 64)
+    if ast_path.ends_with("_tests.blood") {
+        let dir = std.path.parent(ast_path) catch {
+            NotFound => "."
+        }
+        out.push_str("testdir=")
+        out.push_str(dir)
+        out.push_byte(124)
+    }
+    out.push_str("params=")
+    out.push_u64(f.params.len())
+    for idx in 0..f.params.len() {
+        let ty = f.params[idx].type_text
+        if ty.contains("simd<") {
+            out.push_str("|p")
+            out.push_u64(idx)
+            out.push_byte(61)
+            out.push_str(ty)
         }
     }
+    if f.return_type.contains("simd<") {
+        out.push_str("|ret=")
+        out.push_str(f.return_type)
+    }
+    out.push_byte(124)
+    out.push_str(body_fp)
     std.bytes.Bytes.into_str_lossy(move out)
 }
 
@@ -218,11 +643,11 @@ priv fn check_duplicate_functions(asts: Vec<FileAst>, cfg: Config) -> Vec<Findin
         for item in ast.items {
             let .Fn(f) = item else { continue }
             let (start, end) = body_inner_range(ast.tokens, f)
-            let tok_count = end - start
-            if tok_count == 0 || tok_count < cfg.thresholds.duplicate_tokens {
+            if !is_eligible_body(ast.tokens, f, start, end, cfg.thresholds.duplicate_tokens) {
                 continue
             }
-            let fp = fingerprint_body(ast.tokens, start, end)
+            let body_fp = fingerprint_body(ast.tokens, start, end)
+            let fp = build_fingerprint_key(ast.path, f, body_fp)
             let loc = FnLocation {
                 file: ast.path.clone()
                 symbol: f.name.clone()
