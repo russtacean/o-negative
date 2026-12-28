@@ -146,6 +146,58 @@ test "bound and asserted later" {
     assert hits.is_empty()
 }
 
+test "ON205 negative: allows trailing closure before assert_ok" {
+    let src = """
+namespace sample
+
+test "simulate with trailing closure" {
+    verify.simulate(cfg) {
+        step_one()
+    }.assert_ok()
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON205")
+    assert hits.is_empty()
+}
+
+test "ON205 negative: allows multi-line builder chain bound to let and asserted" {
+    let src = """
+namespace sample
+
+test "multi-line builder chain" {
+    let res = model
+        .with_seed(42)
+        .try_explore(opts)
+    res.assert_proved()
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON205")
+    assert hits.is_empty()
+}
+
+test "ON205 negative: allows assert, match, and if-is consumption of verify result" {
+    let src = """
+namespace sample
+
+test "consumed via assert match if-is" {
+    let res = model.try_explore(opts)
+    assert res.is_ok()
+    assert verify.simulate(cfg).is_ok()
+    let live = model.try_liveness(opts)
+    match live.verdict {
+        .Proved => ()
+        _ => fail .Bad
+    }
+    let lin = model.try_linearizable(opts)
+    if lin.verdict is .Proved {
+        assert true == true
+    }
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON205")
+    assert hits.is_empty()
+}
+
 // --- ON206: tautological_assert ---
 
 test "ON206 positive: flags assert true and assert x == x in test and fn" {
@@ -297,4 +349,22 @@ test "real integration sleep" {
 """
     let hits = safety_filter_code(safety_findings_for(src), "ON207")
     assert hits.is_empty()
+}
+
+test "ON207 positive: flags std.tasks.sleep outside provide Tasks.Deterministic block" {
+    let src = """
+namespace sample
+
+test "mixed deterministic and wall clock sleep" {
+    provide { std.tasks.Tasks.Deterministic } {
+        std.tasks.sleep(100)
+    }
+    std.tasks.sleep(50)
+    assert 1 == 1
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON207")
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Advice
+    assert hits[0].span.start_line == 7
 }

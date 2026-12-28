@@ -46,16 +46,22 @@ pub fn score_beta(values: Vec<u64>, cap: u64) -> u64 {
         parse_file("src/b.blood", src_b)
     ]
     let findings = check_duplicate_functions(asts, default_config())
-    assert findings.len() == 1
+    assert findings.len() == 2
     assert findings[0].code == "ON103"
     assert findings[0].slug == "duplicate_function_body"
     assert findings[0].severity == Severity.Warn
-    assert findings[0].file == "src/b.blood"
-    assert findings[0].symbol == "score_beta"
+    assert findings[0].file == "src/a.blood"
+    assert findings[0].symbol == "score_alpha"
     assert findings[0].span.start_line == 3
-    assert findings[0].message.contains("src/a.blood:3")
-    assert findings[0].message.contains("score_alpha")
-    assert findings[0].hint.contains("helper")
+    assert findings[0].message.contains("src/b.blood:3")
+    assert findings[0].message.contains("score_beta")
+    assert findings[1].code == "ON103"
+    assert findings[1].file == "src/b.blood"
+    assert findings[1].symbol == "score_beta"
+    assert findings[1].span.start_line == 3
+    assert findings[1].message.contains("src/a.blood:3")
+    assert findings[1].message.contains("score_alpha")
+    assert findings[1].hint.contains("helper")
 }
 
 test "ON103 positive: same-file duplicates with different string and int literals" {
@@ -98,15 +104,21 @@ priv fn format_beta(xs: Vec<u64>, limit: u64) -> str {
 """
     let asts: Vec<FileAst> = [parse_file("src/fmt.blood", src)]
     let findings = check_duplicate_functions(asts, default_config())
-    assert findings.len() == 1
+    assert findings.len() == 2
     assert findings[0].code == "ON103"
-    assert findings[0].severity == Severity.Warn
     assert findings[0].file == "src/fmt.blood"
-    assert findings[0].symbol == "format_beta"
-    assert findings[0].span.start_line == 20
-    assert findings[0].message.contains("src/fmt.blood:3")
-    assert findings[0].message.contains("format_alpha")
-    assert !findings[0].hint.is_empty()
+    assert findings[0].symbol == "format_alpha"
+    assert findings[0].span.start_line == 3
+    assert findings[0].message.contains("src/fmt.blood:20")
+    assert findings[0].message.contains("format_beta")
+    assert findings[1].code == "ON103"
+    assert findings[1].severity == Severity.Warn
+    assert findings[1].file == "src/fmt.blood"
+    assert findings[1].symbol == "format_beta"
+    assert findings[1].span.start_line == 20
+    assert findings[1].message.contains("src/fmt.blood:3")
+    assert findings[1].message.contains("format_alpha")
+    assert !findings[1].hint.is_empty()
 }
 
 test "ON103 negative: short identical functions under token threshold" {
@@ -208,4 +220,139 @@ test "second identical test" {
     let asts: Vec<FileAst> = [parse_file("src/tests.blood", src)]
     let findings = check_duplicate_functions(asts, default_config())
     assert findings.is_empty()
+}
+
+test "ON103 negative: distinct free-function calls do not collide" {
+    let src = """
+namespace demo
+
+priv fn run_alpha(xs: Vec<u64>, limit: u64) -> u64 {
+    let total: u64 = 0
+    let count: u64 = 0
+    for item in xs {
+        if item > limit && count < 100 {
+            total += transform_alpha(item * 2 + 1)
+            count += 1
+        } else {
+            total += 3
+        }
+    }
+    if count == 0 {
+        return 0
+    }
+    total / count
+}
+
+priv fn run_beta(xs: Vec<u64>, limit: u64) -> u64 {
+    let total: u64 = 0
+    let count: u64 = 0
+    for item in xs {
+        if item > limit && count < 100 {
+            total += transform_beta(item * 2 + 1)
+            count += 1
+        } else {
+            total += 3
+        }
+    }
+    if count == 0 {
+        return 0
+    }
+    total / count
+}
+"""
+    let asts: Vec<FileAst> = [parse_file("src/calls.blood", src)]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.is_empty()
+}
+
+test "ON103 negative: distinct struct constructors and field names do not collide" {
+    let src = """
+namespace demo
+
+priv fn build_alpha(xs: Vec<u64>, limit: u64) -> Alpha {
+    let total: u64 = 0
+    let count: u64 = 0
+    for item in xs {
+        if item > limit && count < 100 {
+            total += item * 2 + 1
+            count += 1
+        } else {
+            total += 3
+        }
+    }
+    Alpha { sum_alpha: total, seen_alpha: count }
+}
+
+priv fn build_beta(xs: Vec<u64>, limit: u64) -> Beta {
+    let total: u64 = 0
+    let count: u64 = 0
+    for item in xs {
+        if item > limit && count < 100 {
+            total += item * 2 + 1
+            count += 1
+        } else {
+            total += 3
+        }
+    }
+    Beta { sum_beta: total, seen_beta: count }
+}
+"""
+    let asts: Vec<FileAst> = [parse_file("src/structs.blood", src)]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.is_empty()
+}
+
+test "ON103 positive: duplicate in a_new.blood vs z_old.blood emits on a_new.blood too" {
+    let src_new = """
+namespace demo
+
+pub fn calc_new(xs: Vec<u64>, limit: u64) -> u64 {
+    let total: u64 = 0
+    let count: u64 = 0
+    for item in xs {
+        if item > limit && count < 100 {
+            total += item * 2 + 1
+            count += 1
+        } else {
+            total += 3
+        }
+    }
+    if count == 0 {
+        return 0
+    }
+    total / count
+}
+"""
+    let src_old = """
+namespace demo
+
+pub fn calc_old(values: Vec<u64>, cap: u64) -> u64 {
+    let acc: u64 = 0
+    let seen: u64 = 0
+    for elem in values {
+        if elem > cap && seen < 100 {
+            acc += elem * 2 + 1
+            seen += 1
+        } else {
+            acc += 3
+        }
+    }
+    if seen == 0 {
+        return 0
+    }
+    acc / seen
+}
+"""
+    let asts: Vec<FileAst> = [
+        parse_file("a_new.blood", src_new)
+        parse_file("z_old.blood", src_old)
+    ]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.len() == 2
+    assert findings[0].file == "a_new.blood"
+    assert findings[0].symbol == "calc_new"
+    assert findings[0].message.contains("z_old.blood:3")
+    assert findings[1].file == "z_old.blood"
+    assert findings[1].symbol == "calc_old"
+    assert findings[1].message.contains("a_new.blood:3")
 }

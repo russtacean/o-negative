@@ -283,3 +283,141 @@ test "provide and try excluded from nesting depth" {
     let on102 = find_findings_by_code(findings, "ON102")
     assert on102.is_empty()
 }
+
+test "ON101/ON102 regression: if try { ... } { ... } preserves pending_cf nesting" {
+    let src = """
+namespace sample
+
+priv fn cond_try(flag: bool) -> u64 fails { std.sys.IoError } {
+    if try { check()? } {
+        if flag {
+            return 1
+        }
+    }
+    0
+}
+"""
+    let cfg = default_config()
+    cfg.thresholds.cognitive_complexity = 2
+    cfg.thresholds.nesting_depth = 1
+    let ast = parse_file("cond_try.blood", src)
+    let findings = check_complexity_rules(ast, cfg)
+    let on101 = find_findings_by_code(findings, "ON101")
+    let on102 = find_findings_by_code(findings, "ON102")
+    assert on101.len() == 1
+    assert on101[0].message.contains("3 (max 2)")
+    assert on102.len() == 1
+    assert on102[0].message.contains("2 (max 1)")
+}
+
+test "ON101/ON102 regression: closure with fat arrow in if condition preserves pending_cf" {
+    let src = """
+namespace sample
+
+priv fn cond_closure(xs: Vec<u64>, flag: bool) -> u64 {
+    if (xs.any { x => x > 0 }) {
+        if flag {
+            return 1
+        }
+    }
+    0
+}
+"""
+    let cfg = default_config()
+    cfg.thresholds.cognitive_complexity = 2
+    cfg.thresholds.nesting_depth = 1
+    let ast = parse_file("cond_closure.blood", src)
+    let findings = check_complexity_rules(ast, cfg)
+    let on101 = find_findings_by_code(findings, "ON101")
+    let on102 = find_findings_by_code(findings, "ON102")
+    assert on101.len() == 1
+    assert on101[0].message.contains("3 (max 2)")
+    assert on102.len() == 1
+    assert on102[0].message.contains("2 (max 1)")
+}
+
+test "ON101/ON102 regression: struct literal in if condition preserves pending_cf" {
+    let src = """
+namespace sample
+
+priv fn cond_struct(x: Foo, flag: bool) -> u64 {
+    if Foo { a: 1 } == x {
+        if flag {
+            return 1
+        }
+    }
+    0
+}
+"""
+    let cfg = default_config()
+    cfg.thresholds.cognitive_complexity = 2
+    cfg.thresholds.nesting_depth = 1
+    let ast = parse_file("cond_struct.blood", src)
+    let findings = check_complexity_rules(ast, cfg)
+    let on101 = find_findings_by_code(findings, "ON101")
+    let on102 = find_findings_by_code(findings, "ON102")
+    assert on101.len() == 1
+    assert on101[0].message.contains("3 (max 2)")
+    assert on102.len() == 1
+    assert on102[0].message.contains("2 (max 1)")
+}
+
+test "ON101 regression: parenthesized same-op boolean chain scores +1 not +3" {
+    let src = """
+namespace sample
+
+priv fn grouped_and(a: bool, b: bool, c: bool, d: bool) -> u64 {
+    if (a && b) && (c && d) {
+        return 1
+    }
+    0
+}
+"""
+    // Complexity: +1 (if) + 1 (single && chain) = 2
+    let cfg = default_config()
+    cfg.thresholds.cognitive_complexity = 1
+    let ast = parse_file("grouped_and.blood", src)
+    let findings = check_complexity_rules(ast, cfg)
+    let on101 = find_findings_by_code(findings, "ON101")
+    assert on101.len() == 1
+    assert on101[0].message.contains("2 (max 1)")
+}
+
+test "ON101 regression: impl member self.walk() counts as recursion" {
+    let src = """
+namespace sample
+
+impl Node {
+    priv fn walk(self, n: u64) -> u64 {
+        if n == 0 { return 0 }
+        self.walk(n - 1)
+    }
+}
+"""
+    let cfg = default_config()
+    cfg.thresholds.cognitive_complexity = 1
+    let ast = parse_file("impl_walk.blood", src)
+    let findings = check_complexity_rules(ast, cfg)
+    let on101 = find_findings_by_code(findings, "ON101")
+    assert on101.len() == 1
+    assert on101[0].symbol == "walk"
+    assert on101[0].message.contains("2 (max 1)")
+}
+
+test "ON101 regression: self.items.push() does not count as recursion in Stack.push" {
+    let src = """
+namespace sample
+
+priv fn Stack.push(mut self: Stack, x: u64) {
+    if x > 0 {
+        self.items.push(x)
+    }
+}
+"""
+    let cfg = default_config()
+    cfg.thresholds.cognitive_complexity = 1
+    let ast = parse_file("stack_push.blood", src)
+    let findings = check_complexity_rules(ast, cfg)
+    let on101 = find_findings_by_code(findings, "ON101")
+    assert on101.is_empty()
+}

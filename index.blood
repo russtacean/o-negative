@@ -36,14 +36,105 @@ priv fn body_inner_range(tokens: Vec<Token>, f: FnItem) -> (u64, u64) {
     (start, end)
 }
 
+/// Returns true if `text` is a primitive type name preserved verbatim in fingerprints.
+priv fn is_primitive_type(text: str) -> bool {
+    text == "u8" || text == "u16" || text == "u32" || text == "u64"
+        || text == "i8" || text == "i16" || text == "i32" || text == "i64"
+        || text == "f32" || text == "f64" || text == "bool" || text == "str"
+        || text == "view"
+}
+
+/// Returns true if `text` starts with an ASCII uppercase letter (`A`..`Z`).
+priv fn is_upper_ident(text: str) -> bool {
+    if text.is_empty() {
+        return false
+    }
+    let b = text.byte(0)
+    b >= 65 && b <= 90
+}
+
+priv fn is_type_arg_stop(kind: TokenKind) -> bool {
+    kind == TokenKind.Semi || kind == TokenKind.LBrace || kind == TokenKind.RBrace
+        || kind == TokenKind.Eq || kind == TokenKind.EqEq
+        || kind == TokenKind.AmpAmp || kind == TokenKind.PipePipe
+}
+
+/// Returns true if `tokens[i]` is a free-function call target (`f(...)` or `f<...>(...)`).
+priv fn is_fn_call_target(tokens: Vec<Token>, i: u64, end: u64) -> bool {
+    if i + 1 >= end {
+        return false
+    }
+    let next_k = tokens[i + 1].kind
+    if next_k == TokenKind.LParen {
+        return true
+    }
+    if next_k != TokenKind.Lt {
+        return false
+    }
+    let depth: u64 = 0
+    let j = i + 1
+    while j < end {
+        let k = tokens[j].kind
+        if k == TokenKind.Lt {
+            depth += 1
+        } else if k == TokenKind.Gt {
+            depth -= 1
+            if depth == 0 {
+                return j + 1 < end && tokens[j + 1].kind == TokenKind.LParen
+            }
+        } else if k == TokenKind.Shr {
+            if depth <= 2 {
+                return depth == 2 && j + 1 < end && tokens[j + 1].kind == TokenKind.LParen
+            }
+            depth -= 2
+        } else if is_type_arg_stop(k) {
+            return false
+        }
+        j += 1
+    }
+    false
+}
+
+/// Returns true if `tokens[i]` is a struct literal field name (`field: ...` inside `{ ... }`, not a `let` binding).
+priv fn is_struct_field_name(tokens: Vec<Token>, i: u64, start: u64, end: u64, brace_depth: u64) -> bool {
+    if brace_depth == 0 || i + 1 >= end || tokens[i + 1].kind != TokenKind.Colon {
+        return false
+    }
+    if i > start {
+        let prev = tokens[i - 1]
+        if prev.kind == TokenKind.LParen {
+            return false
+        }
+        if prev.kind == TokenKind.Ident
+            && (prev.text == "let" || prev.text == "mut" || prev.text == "for") {
+            return false
+        }
+    }
+    true
+}
+
+priv fn should_preserve_ident(tokens: Vec<Token>, i: u64, start: u64, end: u64, brace_depth: u64) -> bool {
+    let text = tokens[i].text
+    if i > start && tokens[i - 1].kind == TokenKind.Dot {
+        return true
+    }
+    if is_blood_keyword(text) || is_upper_ident(text) || is_primitive_type(text) {
+        return true
+    }
+    if is_fn_call_target(tokens, i, end) {
+        return true
+    }
+    is_struct_field_name(tokens, i, start, end, brace_depth)
+}
+
 priv fn push_normalized_ident(
     mut out: std.bytes.Bytes
     text: str
-    after_dot: bool
+    preserve: bool
     mut id_map: Map<str, u64>
     mut next_id: u64
 ) {
-    if after_dot || is_blood_keyword(text) {
+    if preserve {
         out.push_str(text)
         return
     }
@@ -65,14 +156,25 @@ priv fn fingerprint_body(tokens: Vec<Token>, start: u64, end: u64) -> str {
     let out = std.bytes.Bytes.with_capacity((end - start) * 4)
     let id_map: Map<str, u64> = Map.new()
     let next_id: u64 = 0
+    let brace_depth: u64 = 0
     for i in start..end {
         if i > start {
             out.push_byte(32)
         }
         match tokens[i].kind {
             .Ident => {
-                let after_dot = i > start && tokens[i - 1].kind == TokenKind.Dot
-                push_normalized_ident(mut out, tokens[i].text, after_dot, mut id_map, mut next_id)
+                let preserve = should_preserve_ident(tokens, i, start, end, brace_depth)
+                push_normalized_ident(mut out, tokens[i].text, preserve, mut id_map, mut next_id)
+            }
+            .LBrace => {
+                brace_depth += 1
+                out.push_str(tokens[i].text)
+            }
+            .RBrace => {
+                if brace_depth > 0 {
+                    brace_depth -= 1
+                }
+                out.push_str(tokens[i].text)
             }
             .IntLit => out.push_str("$$INT")
             .FloatLit => out.push_str("$$FLT")
@@ -88,11 +190,12 @@ priv fn emit_duplicate_group(locs: Vec<FnLocation>, mut findings: Vec<Finding>) 
     if locs.len() < 2 {
         return
     }
-    let first_file = locs[0].file
-    let first_sym = locs[0].symbol
-    let first_line = locs[0].span.start_line
-    for idx in 1..locs.len() {
+    for idx in 0..locs.len() {
+        let other_idx: u64 = if idx == 0 { 1 } else { 0 }
         let dup_sym = locs[idx].symbol
+        let other_file = locs[other_idx].file
+        let other_sym = locs[other_idx].symbol
+        let other_line = locs[other_idx].span.start_line
         findings.push(Finding {
             code: "ON103"
             slug: "duplicate_function_body"
@@ -100,8 +203,8 @@ priv fn emit_duplicate_group(locs: Vec<FnLocation>, mut findings: Vec<Finding>) 
             file: locs[idx].file.clone()
             span: locs[idx].span
             symbol: dup_sym.clone()
-            message: "`$dup_sym` duplicates the body of `$first_sym` at $first_file:$first_line"
-            hint: "extract the shared logic from `$dup_sym` and `$first_sym` into a parameterized helper function"
+            message: "`$dup_sym` duplicates the body of `$other_sym` at $other_file:$other_line"
+            hint: "extract the shared logic from `$dup_sym` and `$other_sym` into a parameterized helper function"
         })
     }
 }

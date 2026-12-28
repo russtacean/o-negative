@@ -14,10 +14,17 @@ priv enum BoolOp {
 }
 
 @derive(Copy, Eq)
+priv enum ParenBool {
+    Group
+    Call(BoolOp)
+}
+
+@derive(Copy, Eq)
 priv enum RecKind {
     None
     Free
-    Method
+    Member
+    Companion
 }
 
 priv struct BodyMetrics {
@@ -31,12 +38,13 @@ priv struct BodyMetrics {
     hotspot_kind: str
     pending_cf: bool
     pending_paren_depth: u64
+    pending_block_depth: u64
     pending_line: u64
     paren_depth: u64
     last_bool_op: BoolOp
     seen_recursion: bool
     block_stack: Vec<BlockKind>
-    bool_stack: Vec<BoolOp>
+    bool_stack: Vec<ParenBool>
 }
 
 priv fn init_metrics() -> BodyMetrics {
@@ -51,6 +59,7 @@ priv fn init_metrics() -> BodyMetrics {
         hotspot_kind: ""
         pending_cf: false
         pending_paren_depth: 0
+        pending_block_depth: 0
         pending_line: 0
         paren_depth: 0
         last_bool_op: .None
@@ -60,9 +69,9 @@ priv fn init_metrics() -> BodyMetrics {
     }
 }
 
-priv fn parse_rec_target(fn_name: str) -> (RecKind, str) {
+priv fn parse_rec_target(fn_name: str, is_member: bool) -> (RecKind, str, str) {
     if fn_name.is_empty() {
-        return (.None, "")
+        return (.None, "", "")
     }
     let last_dot: Option<u64> = .None
     for idx in 0..fn_name.len() {
@@ -71,10 +80,14 @@ priv fn parse_rec_target(fn_name: str) -> (RecKind, str) {
         }
     }
     if last_dot is .Some(pos) {
+        let owner_view: view str = fn_name[0..pos]
         let method_view: view str = fn_name[(pos + 1)..fn_name.len()]
-        return (.Method, method_view.to_owned())
+        return (.Companion, owner_view.to_owned(), method_view.to_owned())
     }
-    (.Free, fn_name.clone())
+    if is_member {
+        return (.Member, "", fn_name.clone())
+    }
+    (.Free, "", fn_name.clone())
 }
 
 priv fn starts_with_upper(s: str) -> bool {
@@ -110,6 +123,17 @@ priv fn record_hotspot(mut m: BodyMetrics, delta: u64, line: u64, kind: str) {
     }
 }
 
+priv fn is_condition_continuation(kind: TokenKind) -> bool {
+    kind == TokenKind.EqEq
+        || kind == TokenKind.BangEq
+        || kind == TokenKind.Dot
+        || kind == TokenKind.AmpAmp
+        || kind == TokenKind.PipePipe
+        || kind == TokenKind.LBrace
+        || kind == TokenKind.RParen
+        || kind == TokenKind.Comma
+}
+
 priv fn is_condition_embedded_brace(tokens: Vec<Token>, i: u64, start: u64, end: u64) -> bool {
     if i <= start || tokens[i - 1].kind != TokenKind.Ident {
         return false
@@ -120,16 +144,35 @@ priv fn is_condition_embedded_brace(tokens: Vec<Token>, i: u64, start: u64, end:
     }
     if starts_with_upper(prev_text) {
         let close = find_matching_brace(tokens, i)
-        if close + 1 < end && tokens[close + 1].kind == TokenKind.LBrace {
+        if close + 1 < end && is_condition_continuation(tokens[close + 1].kind) {
             return true
         }
     }
     false
 }
 
+priv fn is_call_lparen(tokens: Vec<Token>, i: u64, start: u64) -> bool {
+    if i <= start {
+        return false
+    }
+    let prev = tokens[i - 1]
+    if prev.kind == TokenKind.RBracket || prev.kind == TokenKind.Gt {
+        return true
+    }
+    if prev.kind != TokenKind.Ident {
+        return false
+    }
+    let text = prev.text
+    !is_cf_keyword(text) && !is_bool_reset_kw(text)
+        && text != "else" && text != "is" && text != "in"
+        && text != "mut" && text != "move"
+}
+
 priv fn handle_lbrace(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut m: BodyMetrics) {
     m.last_bool_op = .None
-    if m.pending_cf && m.paren_depth == m.pending_paren_depth {
+    if m.pending_cf
+        && m.paren_depth == m.pending_paren_depth
+        && m.block_stack.len() == m.pending_block_depth {
         if is_condition_embedded_brace(tokens, i, start, end) {
             m.block_stack.push(.Neutral)
             return
@@ -148,7 +191,6 @@ priv fn handle_lbrace(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut m: B
 
 priv fn handle_rbrace(mut m: BodyMetrics) {
     m.last_bool_op = .None
-    m.pending_cf = false
     if !m.block_stack.is_empty() {
         let top = m.block_stack.pop() catch {
             NotFound => BlockKind.Neutral
@@ -157,6 +199,26 @@ priv fn handle_rbrace(mut m: BodyMetrics) {
             m.nesting -= 1
         }
     }
+    if m.pending_cf && m.block_stack.len() < m.pending_block_depth {
+        m.pending_cf = false
+    }
+}
+
+priv fn is_self_receiver(tokens: Vec<Token>, i: u64, start: u64) -> bool {
+    if i < start + 2 || tokens[i - 1].kind != TokenKind.Dot {
+        return false
+    }
+    if tokens[i - 2].kind != TokenKind.Ident || tokens[i - 2].text != "self" {
+        return false
+    }
+    i == start + 2 || tokens[i - 3].kind != TokenKind.Dot
+}
+
+priv fn is_owner_receiver(tokens: Vec<Token>, i: u64, start: u64, rec_owner: str) -> bool {
+    if i < start + 2 || tokens[i - 1].kind != TokenKind.Dot {
+        return false
+    }
+    tokens[i - 2].kind == TokenKind.Ident && tokens[i - 2].text == rec_owner
 }
 
 priv fn check_recursion_call(
@@ -165,6 +227,7 @@ priv fn check_recursion_call(
     start: u64
     end: u64
     rec_kind: RecKind
+    rec_owner: str
     rec_name: str
     mut m: BodyMetrics
 ) {
@@ -177,8 +240,13 @@ priv fn check_recursion_call(
     if tokens[i].text != rec_name {
         return
     }
-    let has_dot = i > start && tokens[i - 1].kind == TokenKind.Dot
-    if (rec_kind == RecKind.Free && !has_dot) || (rec_kind == RecKind.Method && has_dot) {
+    let matched = match rec_kind {
+        .Free => i == start || tokens[i - 1].kind != TokenKind.Dot
+        .Member => is_self_receiver(tokens, i, start)
+        .Companion => is_self_receiver(tokens, i, start) || is_owner_receiver(tokens, i, start, rec_owner)
+        .None => false
+    }
+    if matched {
         m.complexity += 1
         m.seen_recursion = true
     }
@@ -190,6 +258,7 @@ priv fn handle_ident(
     start: u64
     end: u64
     rec_kind: RecKind
+    rec_owner: str
     rec_name: str
     mut m: BodyMetrics
 ) {
@@ -202,6 +271,7 @@ priv fn handle_ident(
         m.complexity += 1
         m.pending_cf = true
         m.pending_paren_depth = m.paren_depth
+        m.pending_block_depth = m.block_stack.len()
         m.pending_line = line
         if i + 1 < end && tokens[i + 1].kind == TokenKind.Ident && tokens[i + 1].text == "if" {
             record_hotspot(mut m, 1, line, "else if")
@@ -220,6 +290,7 @@ priv fn handle_ident(
         record_hotspot(mut m, delta, line, text)
         m.pending_cf = true
         m.pending_paren_depth = m.paren_depth
+        m.pending_block_depth = m.block_stack.len()
         m.pending_line = line
         i += 1
         return
@@ -231,8 +302,37 @@ priv fn handle_ident(
         return
     }
 
-    check_recursion_call(tokens, i, start, end, rec_kind, rec_name, mut m)
+    check_recursion_call(tokens, i, start, end, rec_kind, rec_owner, rec_name, mut m)
     i += 1
+}
+
+priv fn handle_lparen(tokens: Vec<Token>, i: u64, start: u64, mut m: BodyMetrics) {
+    m.paren_depth += 1
+    if is_call_lparen(tokens, i, start) {
+        m.bool_stack.push(.Call(m.last_bool_op))
+        m.last_bool_op = .None
+    } else {
+        m.bool_stack.push(.Group)
+    }
+}
+
+priv fn handle_rparen(mut m: BodyMetrics) {
+    if m.paren_depth > 0 {
+        m.paren_depth -= 1
+    }
+    let popped = m.bool_stack.pop() catch {
+        NotFound => ParenBool.Group
+    }
+    if popped is .Call(prev_op) {
+        m.last_bool_op = prev_op
+    }
+}
+
+priv fn handle_bool_op(op: BoolOp, mut m: BodyMetrics) {
+    if m.last_bool_op != op {
+        m.complexity += 1
+        m.last_bool_op = op
+    }
 }
 
 priv fn handle_non_ident_token(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut m: BodyMetrics) {
@@ -242,35 +342,24 @@ priv fn handle_non_ident_token(tokens: Vec<Token>, i: u64, start: u64, end: u64,
     } else if kind == TokenKind.RBrace {
         handle_rbrace(mut m)
     } else if kind == TokenKind.LParen {
-        m.paren_depth += 1
-        m.bool_stack.push(m.last_bool_op)
-        m.last_bool_op = .None
+        handle_lparen(tokens, i, start, mut m)
     } else if kind == TokenKind.RParen {
-        if m.paren_depth > 0 {
-            m.paren_depth -= 1
-        }
-        m.last_bool_op = m.bool_stack.pop() catch {
-            NotFound => BoolOp.None
-        }
+        handle_rparen(mut m)
     } else if kind == TokenKind.AmpAmp {
-        if m.last_bool_op != BoolOp.And {
-            m.complexity += 1
-            m.last_bool_op = .And
-        }
+        handle_bool_op(.And, mut m)
     } else if kind == TokenKind.PipePipe {
-        if m.last_bool_op != BoolOp.Or {
-            m.complexity += 1
-            m.last_bool_op = .Or
-        }
+        handle_bool_op(.Or, mut m)
     } else if kind == TokenKind.FatArrow {
-        m.pending_cf = false
+        if m.paren_depth == m.pending_paren_depth && m.block_stack.len() == m.pending_block_depth {
+            m.pending_cf = false
+        }
         m.last_bool_op = .None
     } else if is_bool_reset_tok(kind) {
         m.last_bool_op = .None
     }
 }
 
-priv fn analyze_body(tokens: Vec<Token>, body_start: u64, body_end: u64, fn_name: str) -> BodyMetrics {
+priv fn analyze_body(tokens: Vec<Token>, body_start: u64, body_end: u64, fn_name: str, is_member: bool) -> BodyMetrics {
     let m = init_metrics()
     if body_end <= body_start + 1 || body_start >= tokens.len() {
         return m
@@ -283,11 +372,11 @@ priv fn analyze_body(tokens: Vec<Token>, body_start: u64, body_end: u64, fn_name
     } else {
         body_end
     }
-    let (rec_kind, rec_name) = parse_rec_target(fn_name)
+    let (rec_kind, rec_owner, rec_name) = parse_rec_target(fn_name, is_member)
     let i = start
     while i < end {
         if tokens[i].kind == TokenKind.Ident {
-            handle_ident(tokens, mut i, start, end, rec_kind, rec_name, mut m)
+            handle_ident(tokens, mut i, start, end, rec_kind, rec_owner, rec_name, mut m)
         } else {
             handle_non_ident_token(tokens, i, start, end, mut m)
             i += 1
@@ -350,13 +439,13 @@ priv fn check_complexity_rules(ast: FileAst, cfg: Config) -> Vec<Finding> {
         match item {
             .Fn(f) => {
                 if f.has_body {
-                    let m = analyze_body(ast.tokens, f.body_tok_start, f.body_tok_end, f.name)
+                    let m = analyze_body(ast.tokens, f.body_tok_start, f.body_tok_end, f.name, f.is_member)
                     emit_complexity_findings(ast.path, f.name, f.span, m, cfg, mut findings)
                 }
             }
             .Test(t) => {
                 if t.body_tok_end > t.body_tok_start {
-                    let m = analyze_body(ast.tokens, t.body_tok_start, t.body_tok_end, "")
+                    let m = analyze_body(ast.tokens, t.body_tok_start, t.body_tok_end, "", false)
                     emit_complexity_findings(ast.path, t.name, t.span, m, cfg, mut findings)
                 }
             }
