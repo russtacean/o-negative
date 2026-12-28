@@ -73,51 +73,24 @@ priv fn check_fn_effect_rules(path: str, ns: str, f: FnItem, mut out: Vec<Findin
     }
 }
 
-priv fn check_provide_layer_ident(
+priv fn emit_live_layer_findings(
     path: str
     test_name: str
-    tokens: Vec<Token>
-    mut j: u64
+    entries: Vec<ProvideLayerEntry>
     mut out: Vec<Finding>
 ) {
-    let path_start = j
-    let layer_path = parse_dotted_path(tokens, mut j)
-    let path_end = if j > path_start { j - 1 } else { path_start }
-    if is_live_layer_path(layer_path) {
-        out.push(Finding {
-            code: "ON403"
-            slug: "live_layer_in_test"
-            severity: .Advice
-            file: path.clone()
-            span: merge_span(tok_span(tokens, path_start), tok_span(tokens, path_end))
-            symbol: test_name.clone()
-            message: "test `${test_name}` provides live layer `${layer_path}`"
-            hint: "use MemFs, Clock.Fixed/Clock.Test, Env.Test, Stdio.Capture, or Tasks.Deterministic (or @tag(\"integration\"))"
-        })
-    }
-}
-
-priv fn scan_provide_header_layers(
-    path: str
-    test_name: str
-    tokens: Vec<Token>
-    header_open: u64
-    header_limit: u64
-    mut out: Vec<Finding>
-) {
-    let j = header_open + 1
-    while j < header_limit {
-        let k = tok_kind(tokens, j)
-        if k == TokenKind.Ident {
-            check_provide_layer_ident(path, test_name, tokens, mut j, mut out)
-        } else if k == TokenKind.LParen {
-            let close = find_matching_paren(tokens, j)
-            j = if close < header_limit { close + 1 } else { header_limit }
-        } else if k == TokenKind.LBrace {
-            let close = find_matching_brace(tokens, j)
-            j = if close < header_limit { close + 1 } else { header_limit }
-        } else {
-            j += 1
+    for entry in entries {
+        if is_live_layer_path(entry.path) {
+            out.push(Finding {
+                code: "ON403"
+                slug: "live_layer_in_test"
+                severity: .Advice
+                file: path.clone()
+                span: entry.span
+                symbol: test_name.clone()
+                message: "test `${test_name}` provides live layer `${entry.path}`"
+                hint: "use MemFs, Clock.Fixed/Clock.Test, Env.Test, Stdio.Capture, or Tasks.Deterministic (or @tag(\"integration\"))"
+            })
         }
     }
 }
@@ -133,14 +106,15 @@ priv fn check_test_live_layers(path: str, tokens: Vec<Token>, t: TestItem, mut o
     let i = t.body_tok_start
     while i < limit {
         let is_provide_hdr = is_kw(tokens, i, "provide")
-            && (i == t.body_tok_start || tokens[i - 1].kind != TokenKind.Dot)
+            && !is_prev_dot(tokens, i, t.body_tok_start)
             && i + 1 < limit
             && tokens[i + 1].kind == TokenKind.LBrace
         if is_provide_hdr {
             let header_open = i + 1
             let header_close = find_matching_brace(tokens, header_open)
             let header_limit = if header_close < limit { header_close } else { limit }
-            scan_provide_header_layers(path, t.name, tokens, header_open, header_limit, mut out)
+            let entries = parse_provide_header_layers(tokens, header_open, header_limit)
+            emit_live_layer_findings(path, t.name, entries, mut out)
             i = if header_limit < limit { header_limit + 1 } else { limit }
         } else {
             i += 1

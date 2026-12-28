@@ -1,0 +1,559 @@
+namespace oneg
+
+// ON205: unasserted_verify_call
+// ON206: wall_clock_sleep_in_test
+
+@derive(Copy)
+priv struct DelimDepth {
+    paren: u64
+    bracket: u64
+    brace: u64
+}
+
+@derive(Copy, Eq)
+priv enum BackStep {
+    Inside
+    TopLevel
+    UnmatchedLParen
+    UnmatchedLBracket
+    UnmatchedLBrace
+}
+
+@derive(Eq)
+priv enum LetBinding {
+    None
+    LetAssert
+    LetVar(str)
+}
+
+priv fn delim_is_zero(d: DelimDepth) -> bool {
+    d.paren == 0 && d.bracket == 0 && d.brace == 0
+}
+
+priv fn step_back_paren_or_bracket(kind: TokenKind, mut d: DelimDepth) -> BackStep {
+    match kind {
+        .RParen => {
+            d.paren += 1
+            .Inside
+        }
+        .LParen => {
+            if d.paren > 0 {
+                d.paren -= 1
+                return .Inside
+            }
+            .UnmatchedLParen
+        }
+        .RBracket => {
+            d.bracket += 1
+            .Inside
+        }
+        .LBracket => {
+            if d.bracket > 0 {
+                d.bracket -= 1
+                return .Inside
+            }
+            .UnmatchedLBracket
+        }
+        _ => if delim_is_zero(d) { .TopLevel } else { .Inside }
+    }
+}
+
+priv fn step_back_delim(kind: TokenKind, mut d: DelimDepth) -> BackStep {
+    match kind {
+        .RBrace => {
+            d.brace += 1
+            .Inside
+        }
+        .LBrace => {
+            if d.brace > 0 {
+                d.brace -= 1
+                return .Inside
+            }
+            .UnmatchedLBrace
+        }
+        _ => {
+            if d.brace > 0 {
+                return .Inside
+            }
+            step_back_paren_or_bracket(kind, mut d)
+        }
+    }
+}
+
+// --- ON205: unasserted_verify_call ---
+
+priv fn is_try_verify_method(name: str) -> bool {
+    name == "try_explore"
+        || name == "try_liveness"
+        || name == "try_conform"
+        || name == "try_linearizable"
+}
+
+priv fn is_verify_assert_method(name: str) -> bool {
+    name == "assert_ok"
+        || name == "assert_proved"
+        || name == "assert_violated"
+        || name == "assert_caught"
+}
+
+priv fn match_verify_call(tokens: Vec<Token>, i: u64, limit: u64) -> Option<u64> {
+    if is_kw(tokens, i, "verify") && i + 3 < limit {
+        if tokens[i + 1].kind == TokenKind.Dot
+            && tokens[i + 2].kind == TokenKind.Ident
+            && (tokens[i + 2].text == "simulate" || tokens[i + 2].text == "campaign")
+            && tokens[i + 3].kind == TokenKind.LParen {
+            return .Some(i + 3)
+        }
+    }
+    if tokens[i].kind == TokenKind.Dot && i + 2 < limit {
+        if tokens[i + 1].kind == TokenKind.Ident
+            && is_try_verify_method(tokens[i + 1].text)
+            && tokens[i + 2].kind == TokenKind.LParen {
+            return .Some(i + 2)
+        }
+    }
+    .None
+}
+
+priv fn verify_call_label(tokens: Vec<Token>, i: u64) -> str {
+    if is_kw(tokens, i, "verify") {
+        return "verify.${tokens[i + 2].text}"
+    }
+    ".${tokens[i + 1].text}"
+}
+
+priv fn skip_trailing_closure(tokens: Vec<Token>, idx: u64, limit: u64) -> u64 {
+    if idx < limit && idx < tokens.len() && tokens[idx].kind == TokenKind.LBrace {
+        let cb = find_matching_brace(tokens, idx)
+        if cb < limit {
+            return cb + 1
+        }
+        return limit
+    }
+    idx
+}
+
+priv fn chain_has_verify_assert(tokens: Vec<Token>, start_idx: u64, limit: u64) -> bool {
+    let end = if limit < tokens.len() { limit } else { tokens.len() }
+    let cur = start_idx
+    while cur < end {
+        let k = tokens[cur].kind
+        if k == TokenKind.Question {
+            cur += 1
+            continue
+        }
+        if k != TokenKind.Dot || cur + 1 >= end || tokens[cur + 1].kind != TokenKind.Ident {
+            break
+        }
+        if is_verify_assert_method(tokens[cur + 1].text)
+            && cur + 2 < end
+            && tokens[cur + 2].kind == TokenKind.LParen {
+            return true
+        }
+        cur += 2
+        if cur < end && tokens[cur].kind == TokenKind.LParen {
+            let cp = find_matching_paren_in(tokens, cur, end)
+            cur = if cp < end { cp + 1 } else { end }
+        }
+        cur = skip_trailing_closure(tokens, cur, end)
+    }
+    false
+}
+
+priv fn is_nested_in_arg_or_list(tokens: Vec<Token>, body_start: u64, call_start: u64) -> bool {
+    let d = DelimDepth { paren: 0, bracket: 0, brace: 0 }
+    let k = call_start
+    while k > body_start {
+        k -= 1
+        match step_back_delim(tokens[k].kind, mut d) {
+            .UnmatchedLParen => return true
+            .UnmatchedLBracket => return true
+            .UnmatchedLBrace => return false
+            .Inside => ()
+            .TopLevel => {
+                if tokens[k].kind == TokenKind.Semi {
+                    return false
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn is_verify_stmt_start_kw(tokens: Vec<Token>, idx: u64, bound: u64) -> bool {
+    if tokens[idx].kind != TokenKind.Ident || is_prev_dot(tokens, idx, bound) {
+        return false
+    }
+    let t = tokens[idx].text
+    t == "assert" || t == "return" || t == "if" || t == "for" || t == "while" || t == "match"
+}
+
+priv fn is_let_rhs_continuation(tokens: Vec<Token>, prev_idx: u64, next_idx: u64, allow_args: bool) -> bool {
+    if tokens[prev_idx].span.end_line == tokens[next_idx].span.start_line {
+        return true
+    }
+    let pk = tokens[prev_idx].kind
+    let nk = tokens[next_idx].kind
+    if pk == TokenKind.Dot || nk == TokenKind.Dot || pk == TokenKind.Eq {
+        return true
+    }
+    allow_args && (pk == TokenKind.LParen || pk == TokenKind.LBracket || pk == TokenKind.Comma)
+}
+
+priv fn is_let_lhs_continuation(tokens: Vec<Token>, prev_idx: u64, next_idx: u64) -> bool {
+    tokens[prev_idx].span.end_line == tokens[next_idx].span.start_line
+        || tokens[next_idx].kind == TokenKind.Eq
+}
+
+priv fn extract_let_binding(tokens: Vec<Token>, let_idx: u64, call_start: u64) -> LetBinding {
+    if let_idx + 1 >= call_start || tokens[let_idx + 1].kind != TokenKind.Ident {
+        return .None
+    }
+    let binding = tokens[let_idx + 1].text
+    if binding == "assert" {
+        return .LetAssert
+    }
+    if binding == "_" {
+        return .None
+    }
+    .LetVar(binding.clone())
+}
+
+priv fn can_continue_let_scan(
+    tokens: Vec<Token>
+    k: u64
+    saw_eq: bool
+    allow_args: bool
+    d: DelimDepth
+) -> bool {
+    if !delim_is_zero(d) {
+        return true
+    }
+    if saw_eq {
+        return is_let_lhs_continuation(tokens, k, k + 1)
+    }
+    is_let_rhs_continuation(tokens, k, k + 1, allow_args)
+}
+
+priv fn step_allows_let_scan(step: BackStep, saw_eq: bool, allow_args: bool) -> bool {
+    if step == BackStep.TopLevel {
+        return true
+    }
+    !saw_eq && allow_args && (step == BackStep.UnmatchedLParen || step == BackStep.UnmatchedLBracket)
+}
+
+priv fn find_let_binding(
+    tokens: Vec<Token>
+    body_start: u64
+    call_start: u64
+    allow_args: bool
+) -> LetBinding {
+    let saw_eq = false
+    let d = DelimDepth { paren: 0, bracket: 0, brace: 0 }
+    let k = call_start
+    while k > body_start {
+        k -= 1
+        if !can_continue_let_scan(tokens, k, saw_eq, allow_args, d) {
+            return .None
+        }
+        let step = step_back_delim(tokens[k].kind, mut d)
+        if step == BackStep.Inside {
+            continue
+        }
+        if !step_allows_let_scan(step, saw_eq, allow_args) {
+            return .None
+        }
+        let tk = tokens[k].kind
+        if tk == TokenKind.Semi {
+            return .None
+        }
+        if !saw_eq {
+            if tk == TokenKind.Eq {
+                saw_eq = true
+            } else if is_verify_stmt_start_kw(tokens, k, body_start) {
+                return .None
+            }
+            continue
+        }
+        if tk == TokenKind.Eq {
+            return .None
+        }
+        if is_kw(tokens, k, "let") && !is_prev_dot(tokens, k, body_start) {
+            return extract_let_binding(tokens, k, call_start)
+        }
+    }
+    .None
+}
+
+priv fn is_verify_expr_continuation(tokens: Vec<Token>, prev_idx: u64, next_idx: u64) -> bool {
+    if tokens[prev_idx].span.end_line == tokens[next_idx].span.start_line {
+        return true
+    }
+    let pk = tokens[prev_idx].kind
+    let nk = tokens[next_idx].kind
+    pk == TokenKind.Dot || nk == TokenKind.Dot
+        || pk == TokenKind.LParen || pk == TokenKind.LBracket || pk == TokenKind.Comma
+        || pk == TokenKind.AmpAmp || pk == TokenKind.PipePipe
+        || pk == TokenKind.EqEq || pk == TokenKind.BangEq
+}
+
+priv fn has_preceding_kw(tokens: Vec<Token>, start_bound: u64, pos: u64, kw: str) -> bool {
+    let d = DelimDepth { paren: 0, bracket: 0, brace: 0 }
+    let k = pos
+    while k > start_bound {
+        k -= 1
+        if delim_is_zero(d) && !is_verify_expr_continuation(tokens, k, k + 1) {
+            return false
+        }
+        let step = step_back_delim(tokens[k].kind, mut d)
+        if step == BackStep.Inside {
+            continue
+        }
+        if step == BackStep.UnmatchedLBrace {
+            return false
+        }
+        let tk = tokens[k].kind
+        if tk == TokenKind.Semi || tk == TokenKind.Eq {
+            return false
+        }
+        if is_kw(tokens, k, kw) && !is_prev_dot(tokens, k, start_bound) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_following_is(tokens: Vec<Token>, pos: u64, limit: u64) -> bool {
+    let end = if limit < tokens.len() { limit } else { tokens.len() }
+    let line = tokens[pos].span.start_line
+    let k = pos + 1
+    while k < end {
+        let tk = tokens[k].kind
+        if tk == TokenKind.LBrace || tk == TokenKind.RBrace || tk == TokenKind.Semi {
+            return false
+        }
+        if tokens[k].span.start_line > line {
+            return false
+        }
+        if is_kw(tokens, k, "is") && !is_prev_dot(tokens, k, pos) {
+            return true
+        }
+        k += 1
+    }
+    false
+}
+
+priv fn is_consuming_verify_callee(tokens: Vec<Token>, bound: u64, lparen_idx: u64) -> bool {
+    if lparen_idx <= bound || tokens[lparen_idx - 1].kind != TokenKind.Ident {
+        return false
+    }
+    let name = tokens[lparen_idx - 1].text
+    if name.starts_with("assert_") || name == "format_proof" || name == "render_statechart" {
+        return true
+    }
+    if name == "breaks" || name == "assert_all_break" {
+        return lparen_idx >= bound + 3
+            && tokens[lparen_idx - 2].kind == TokenKind.Dot
+            && is_kw(tokens, lparen_idx - 3, "verify")
+    }
+    false
+}
+
+priv fn in_consuming_verify_call(tokens: Vec<Token>, start_bound: u64, pos: u64) -> bool {
+    let d = DelimDepth { paren: 0, bracket: 0, brace: 0 }
+    let k = pos
+    while k > start_bound {
+        k -= 1
+        match step_back_delim(tokens[k].kind, mut d) {
+            .UnmatchedLParen => {
+                if is_consuming_verify_callee(tokens, start_bound, k) {
+                    return true
+                }
+            }
+            .UnmatchedLBracket => ()
+            .UnmatchedLBrace => return false
+            .Inside => ()
+            .TopLevel => {
+                if tokens[k].kind == TokenKind.Semi {
+                    return false
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn var_occurrence_is_asserted(tokens: Vec<Token>, after_idx: u64, j: u64, limit: u64) -> bool {
+    if chain_has_verify_assert(tokens, j + 1, limit) {
+        return true
+    }
+    if find_let_binding(tokens, after_idx, j, true) == LetBinding.LetAssert {
+        return true
+    }
+    if in_consuming_verify_call(tokens, after_idx, j) {
+        return true
+    }
+    if has_preceding_kw(tokens, after_idx, j, "assert")
+        || has_preceding_kw(tokens, after_idx, j, "match") {
+        return true
+    }
+    has_preceding_kw(tokens, after_idx, j, "if") && has_following_is(tokens, j, limit)
+}
+
+priv fn bound_var_is_asserted(tokens: Vec<Token>, var_name: str, after_idx: u64, limit: u64) -> bool {
+    let end = if limit < tokens.len() { limit } else { tokens.len() }
+    let j = after_idx
+    while j < end {
+        if tokens[j].kind == TokenKind.Ident
+            && tokens[j].text == var_name
+            && !is_prev_dot(tokens, j, after_idx)
+            && var_occurrence_is_asserted(tokens, after_idx, j, end) {
+            return true
+        }
+        j += 1
+    }
+    false
+}
+
+priv fn verify_call_is_consumed(
+    tokens: Vec<Token>
+    body_start: u64
+    call_start: u64
+    after: u64
+    limit: u64
+) -> bool {
+    if is_nested_in_arg_or_list(tokens, body_start, call_start) {
+        return true
+    }
+    if chain_has_verify_assert(tokens, after, limit) {
+        return true
+    }
+    if has_preceding_kw(tokens, body_start, call_start, "assert")
+        || has_preceding_kw(tokens, body_start, call_start, "match") {
+        return true
+    }
+    if has_preceding_kw(tokens, body_start, call_start, "if")
+        && has_following_is(tokens, call_start, limit) {
+        return true
+    }
+    match find_let_binding(tokens, body_start, call_start, false) {
+        .LetAssert => true
+        .LetVar(var_name) => bound_var_is_asserted(tokens, var_name, after, limit)
+        .None => false
+    }
+}
+
+priv fn check_test_verify_calls(file: str, tokens: Vec<Token>, t: TestItem, mut out: Vec<Finding>) {
+    let limit = if t.body_tok_end < tokens.len() { t.body_tok_end } else { tokens.len() }
+    let i = t.body_tok_start
+    while i < limit {
+        if match_verify_call(tokens, i, limit) is .Some(open_paren) {
+            let close_paren = find_matching_paren_in(tokens, open_paren, limit)
+            let raw_after = if close_paren < limit { close_paren + 1 } else { limit }
+            let after = skip_trailing_closure(tokens, raw_after, limit)
+            if !verify_call_is_consumed(tokens, t.body_tok_start, i, after, limit) {
+                let label = verify_call_label(tokens, i)
+                out.push(Finding {
+                    code: "ON205"
+                    slug: "unasserted_verify_call"
+                    severity: .Warn
+                    file: file.clone()
+                    span: merge_span(tokens[i].span, tok_span(tokens, close_paren))
+                    symbol: t.name.clone()
+                    message: "verification call `$label(...)` in test `${t.name}` is discarded without asserting its verdict"
+                    hint: "chain `.assert_ok()` or `.assert_proved()` (or `.verdict.assert_proved()`) on the result"
+                })
+            }
+        }
+        i += 1
+    }
+}
+
+// --- ON206: wall_clock_sleep_in_test ---
+
+priv fn is_deterministic_tasks_layer(path: str) -> bool {
+    path == "Tasks.Deterministic"
+        || path.ends_with(".Tasks.Deterministic")
+        || path.starts_with("Tasks.Deterministic.")
+        || path.contains(".Tasks.Deterministic.")
+}
+
+priv fn has_deterministic_tasks_header(tokens: Vec<Token>, header_open: u64, header_close: u64) -> bool {
+    for entry in parse_provide_header_layers(tokens, header_open, header_close) {
+        if is_deterministic_tasks_layer(entry.path) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn collect_deterministic_task_ranges(tokens: Vec<Token>, start: u64, end: u64) -> Vec<TokRange> {
+    let ranges: Vec<TokRange> = []
+    let limit = if end < tokens.len() { end } else { tokens.len() }
+    let i = start
+    while i + 1 < limit {
+        if is_kw(tokens, i, "provide")
+            && !is_prev_dot(tokens, i, start)
+            && tokens[i + 1].kind == TokenKind.LBrace {
+            let prov_close = find_matching_brace(tokens, i + 1)
+            let body_open = prov_close + 1
+            if body_open < limit
+                && tokens[body_open].kind == TokenKind.LBrace
+                && has_deterministic_tasks_header(tokens, i + 1, prov_close) {
+                let body_close = find_matching_brace(tokens, body_open)
+                ranges.push(TokRange { start: body_open + 1, end: body_close })
+            }
+        }
+        i += 1
+    }
+    ranges
+}
+
+priv fn check_test_wall_clock_sleep(file: str, tokens: Vec<Token>, t: TestItem, mut out: Vec<Finding>) {
+    if has_tag(t.attrs, "integration") {
+        return
+    }
+    let det_ranges = collect_deterministic_task_ranges(tokens, t.body_tok_start, t.body_tok_end)
+    let limit = if t.body_tok_end < tokens.len() { t.body_tok_end } else { tokens.len() }
+    let i = t.body_tok_start
+    while i + 5 < limit {
+        if is_kw(tokens, i, "std")
+            && tokens[i + 1].kind == TokenKind.Dot
+            && is_kw(tokens, i + 2, "tasks")
+            && tokens[i + 3].kind == TokenKind.Dot
+            && is_kw(tokens, i + 4, "sleep")
+            && tokens[i + 5].kind == TokenKind.LParen
+            && !in_any_tok_range(i, det_ranges) {
+            let close_paren = find_matching_paren_in(tokens, i + 5, limit)
+            out.push(Finding {
+                code: "ON206"
+                slug: "wall_clock_sleep_in_test"
+                severity: .Advice
+                file: file.clone()
+                span: merge_span(tokens[i].span, tok_span(tokens, close_paren))
+                symbol: t.name.clone()
+                message: "test `${t.name}` calls `std.tasks.sleep` without `Tasks.Deterministic`"
+                hint: "wrap with `provide { std.tasks.Tasks.Deterministic } { ... }` or tag with `@tag(\"integration\")`"
+            })
+        }
+        i += 1
+    }
+}
+
+/// Evaluates ON205 (`unasserted_verify_call`) and ON206 (`wall_clock_sleep_in_test`) across tests in a parsed file.
+priv fn check_verify_and_sleep_rules(ast: FileAst, mut out: Vec<Finding>) {
+    for item in ast.items {
+        if item is .Test(t) {
+            check_test_verify_calls(ast.path, ast.tokens, t, mut out)
+            check_test_wall_clock_sleep(ast.path, ast.tokens, t, mut out)
+        }
+    }
+}
+
+/// Evaluates ON204-ON206 test integrity and anti-gaming rules on a parsed file.
+priv fn check_safety_rules(ast: FileAst) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    check_tmp_path_rules(ast, mut out)
+    check_verify_and_sleep_rules(ast, mut out)
+    out
+}

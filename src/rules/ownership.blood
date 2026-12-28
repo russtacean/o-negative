@@ -1,28 +1,5 @@
 namespace oneg
 
-priv fn find_matching_bracket(tokens: Vec<Token>, open_idx: u64, limit: u64) -> Option<u64> {
-    if open_idx >= limit || tokens[open_idx].kind != TokenKind.LBracket {
-        return .None
-    }
-    let depth: u64 = 1
-    let i = open_idx + 1
-    while i < limit {
-        let k = tokens[i].kind
-        if k == TokenKind.LBracket {
-            depth += 1
-        } else if k == TokenKind.RBracket {
-            depth -= 1
-            if depth == 0 {
-                return .Some(i)
-            }
-        } else if k == TokenKind.Eof {
-            return .None
-        }
-        i += 1
-    }
-    .None
-}
-
 priv fn bracket_has_range_op(tokens: Vec<Token>, open_idx: u64, close_idx: u64) -> bool {
     let depth: u64 = 0
     let i = open_idx + 1
@@ -55,6 +32,14 @@ priv fn slice_ends_binding(tokens: Vec<Token>, close_idx: u64, limit: u64) -> bo
     k == TokenKind.Semi || k == TokenKind.RBrace || k == TokenKind.Eof
 }
 
+priv fn is_unannotated_slice_start(tokens: Vec<Token>, i: u64) -> bool {
+    is_kw(tokens, i, "let")
+        && tokens[i + 1].kind == TokenKind.Ident
+        && tokens[i + 2].kind == TokenKind.Eq
+        && tokens[i + 3].kind == TokenKind.Ident
+        && tokens[i + 4].kind == TokenKind.LBracket
+}
+
 priv fn check_on301_body(
     file_path: str
     symbol: str
@@ -67,27 +52,17 @@ priv fn check_on301_body(
     let limit = if body_end > tokens.len() { tokens.len() } else { body_end }
     let i = body_start
     while i + 4 < limit {
-        if !is_kw(tokens, i, "let") {
+        if !is_unannotated_slice_start(tokens, i) {
             i += 1
             continue
         }
-        if tokens[i + 1].kind != TokenKind.Ident || tokens[i + 2].kind != TokenKind.Eq {
+        let close_idx = find_matching_bracket_in(tokens, i + 4, limit)
+        if close_idx >= limit || tokens[close_idx].kind != TokenKind.RBracket {
             i += 1
             continue
         }
-        if tokens[i + 3].kind != TokenKind.Ident || tokens[i + 4].kind != TokenKind.LBracket {
-            i += 1
-            continue
-        }
-        let .Some(close_idx) = find_matching_bracket(tokens, i + 4, limit) else {
-            i += 1
-            continue
-        }
-        if !bracket_has_range_op(tokens, i + 4, close_idx) {
-            i = close_idx + 1
-            continue
-        }
-        if !slice_ends_binding(tokens, close_idx, limit) {
+        if !bracket_has_range_op(tokens, i + 4, close_idx)
+            || !slice_ends_binding(tokens, close_idx, limit) {
             i = close_idx + 1
             continue
         }
@@ -167,14 +142,10 @@ priv fn should_skip_on302_receiver(
         return false
     }
     let recv = tokens[dot_idx - 1].text
-    if !recv.is_empty() {
-        let first = recv.byte(0)
-        if first >= 65 && first <= 90 {
-            return true
-        }
+    if starts_with_ascii_upper(recv) {
+        return true
     }
-    let is_bare = dot_idx < body_start + 2 || tokens[dot_idx - 2].kind != TokenKind.Dot
-    if !is_bare {
+    if is_prev_dot(tokens, dot_idx - 1, body_start) {
         return false
     }
     let ty = lookup_local_type(lt, recv)
@@ -207,7 +178,7 @@ priv fn check_on302_body(
             i += 1
             continue
         }
-        let close = find_matching_paren(tokens, i + 2)
+        let close = find_matching_paren_in(tokens, i + 2, limit)
         if close >= limit || tokens[close].kind != TokenKind.RParen {
             i += 1
             continue
@@ -230,7 +201,7 @@ priv fn check_on302_body(
 
 priv fn is_qualified_str_clear(tokens: Vec<Token>, i: u64, body_start: u64, limit: u64) -> bool {
     i + 5 < limit
-        && (i == body_start || tokens[i - 1].kind != TokenKind.Dot)
+        && !is_prev_dot(tokens, i, body_start)
         && is_kw(tokens, i, "std")
         && tokens[i + 1].kind == TokenKind.Dot
         && is_kw(tokens, i + 2, "text")
@@ -252,7 +223,7 @@ priv fn check_on303_body(
     let i = body_start
     while i + 4 < limit {
         if is_qualified_str_clear(tokens, i, body_start, limit) {
-            let close = find_matching_paren(tokens, i + 5)
+            let close = find_matching_paren_in(tokens, i + 5, limit)
             let end_idx = if close < limit && tokens[close].kind == TokenKind.RParen {
                 close
             } else {
@@ -272,7 +243,7 @@ priv fn check_on303_body(
             continue
         }
         let is_clear_call = tokens[i].kind == TokenKind.Ident
-            && (i == body_start || tokens[i - 1].kind != TokenKind.Dot)
+            && !is_prev_dot(tokens, i, body_start)
             && tokens[i + 1].kind == TokenKind.Dot
             && tokens[i + 2].kind == TokenKind.Ident
             && tokens[i + 2].text == "clear"

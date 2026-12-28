@@ -95,7 +95,7 @@ priv fn parse_rec_target(fn_name: str, is_member: bool) -> (RecKind, str, str) {
     }
     let last_dot: Option<u64> = .None
     for idx in 0..fn_name.len() {
-        if fn_name.byte(idx) == 46 {
+        if fn_name.byte(idx) == '.' {
             last_dot = .Some(idx)
         }
     }
@@ -108,14 +108,6 @@ priv fn parse_rec_target(fn_name: str, is_member: bool) -> (RecKind, str, str) {
         return (.Member, "", fn_name.clone())
     }
     (.Free, "", fn_name.clone())
-}
-
-priv fn starts_with_upper(s: str) -> bool {
-    if s.is_empty() {
-        return false
-    }
-    let b = s.byte(0)
-    b >= 65 && b <= 90
 }
 
 priv fn is_cf_keyword(text: str) -> bool {
@@ -162,7 +154,7 @@ priv fn is_condition_embedded_brace(tokens: Vec<Token>, i: u64, start: u64, end:
     if prev_text == "try" || prev_text == "provide" {
         return true
     }
-    if starts_with_upper(prev_text) {
+    if starts_with_ascii_upper(prev_text) {
         let close = find_matching_brace(tokens, i)
         if close + 1 < end && is_condition_continuation(tokens[close + 1].kind) {
             return true
@@ -321,7 +313,7 @@ priv fn check_recursion_call(
         return
     }
     let matched = match rec_kind {
-        .Free => i == start || tokens[i - 1].kind != TokenKind.Dot
+        .Free => !is_prev_dot(tokens, i, start)
         .Member => is_self_receiver(tokens, i, start)
         .Companion => is_self_receiver(tokens, i, start) || is_owner_receiver(tokens, i, start, rec_owner)
         .None => false
@@ -385,7 +377,7 @@ priv fn handle_ident(
 ) {
     let text = tokens[i].text
     let line = tokens[i].span.start_line
-    let has_dot = i > start && tokens[i - 1].kind == TokenKind.Dot
+    let has_dot = is_prev_dot(tokens, i, start)
 
     if !has_dot && text == "else" {
         handle_else_ident(tokens, mut i, end, line, mut m)
