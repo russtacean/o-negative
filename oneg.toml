@@ -13,16 +13,11 @@ deny = []
 exclude = []
 
 [[boundaries]]
-from = "rules/*.blood"
+from = "src/rules/*.blood"
 forbid = ["std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.os.Libc"]
 reason = "rule modules must stay pure and I/O-free"
 
 [[boundaries]]
-from = "lexer.blood"
-forbid = ["std.sys.Fs", "std.sys.Process", "std.sys.Stdio", "std.os.Libc"]
-reason = "lexer must stay pure and I/O-free"
-
-[[boundaries]]
-from = "parser.blood"
-forbid = ["std.sys.Fs", "std.sys.Process", "std.sys.Stdio", "std.os.Libc"]
-reason = "parser must stay pure and I/O-free"
+from = "src/syntax/*.blood"
+forbid = ["std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.os.Libc"]
+reason = "syntax layer must stay pure and I/O-free"

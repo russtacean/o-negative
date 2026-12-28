@@ -33,24 +33,37 @@
 
 ```text
 o-negative/
-├── package.blood            # Package { name: "oneg", entry: "oneg.main", toolchain: "0.0.25", deps: [toml, walk] }
-├── main.blood               # CLI: check, rules, explain <CODE>, flags, exit-code mapping
-├── config.blood             # Layered oneg.toml loader, merge semantics, group/glob/boundary matching
-├── walk.blood               # .blood file discovery (via walk) + git --diff changed-file set
-├── lexer.blood              # Full Blood lexer (tokens, byte/line/col spans, // and /// comments)
-├── parser.blood             # Structural Blood AST (namespace, items, fns, structs, enums, tests, exprs)
-├── local_types.blood        # Intra-function local type tracker (params, let annotations, literals, std ctors)
-├── suppress.blood           # Inline `// oneg: allow(...)` & `allow-file(...)` parser + unused tracker
-├── index.blood              # Cross-file index (normalized whole-fn fingerprints for ON103)
-├── diagnostic.blood         # Finding, Severity (Warn | Advice), Span, RuleMeta (for `rules`/`explain`)
-├── rules/
-│   ├── complexity.blood     # ON101–ON103
-│   ├── safety.blood         # ON201–ON206
-│   ├── ownership.blood      # ON301–ON304
-│   ├── effects.blood        # ON401–ON403
-│   └── arch_safety.blood    # ON501–ON503
-├── report.blood             # Compact terminal output + versioned --json output + --max-findings cap
-└── *_tests.blood            # Unit, parser, config, suppression, and rule fixture tests
+├── package.blood                 # Package { name: "oneg", version: "0.1.0", entry: "oneg.main", toolchain: "0.0.25" }
+├── oneg.toml                     # Self-dogfooding config + purity [[boundaries]]
+├── src/
+│   ├── main.blood                # CLI: check, rules, explain <CODE>, flags, exit-code mapping
+│   ├── diagnostic.blood          # Finding, Severity, Span, RuleMeta (19-rule registry)
+│   ├── syntax/
+│   │   ├── token.blood           # TokenKind, Token, Comment, LexResult
+│   │   ├── token_scan.blood      # Shared delimiter, dotted-chain, generic, and char helpers
+│   │   ├── lexer.blood           # Full Blood lexer (tokens, spans, // and /// comments)
+│   │   ├── ast.blood             # FileAst, Item, FnItem, TestItem, DeclItem, Attr, Param
+│   │   ├── parser.blood          # Structural Blood AST parser
+│   │   └── local_types.blood     # Intra-function fail-closed local type tracker
+│   ├── config/
+│   │   ├── config.blood          # Layered oneg.toml loader, extend chain, boundary rules
+│   │   └── glob.blood            # Pure glob matcher
+│   ├── engine/
+│   │   ├── walk.blood            # .blood file discovery (via walk) + git --diff
+│   │   ├── suppress.blood        # Inline `// oneg: allow(...)` & `allow-file(...)` (ON201–ON203)
+│   │   ├── index.blood           # Cross-file duplicate function index (ON103)
+│   │   └── report.blood          # Compact terminal + versioned --json + --max-findings cap
+│   └── rules/
+│       ├── complexity.blood      # ON101–ON102
+│       ├── tmp_paths.blood       # ON204
+│       ├── verify_calls.blood    # ON205–ON206
+│       ├── ownership.blood       # ON301–ON304
+│       ├── effects.blood         # ON401–ON403
+│       ├── boundaries.blood      # ON501
+│       └── concurrency.blood     # ON502–ON503
+└── tests/
+    ├── *_tests.blood             # Unit, integration, and verify property tests
+    └── rules/*_tests.blood       # Per-rule positive & negative fixtures
 ```
 
 Built as a standalone native binary (`blood build --release -o ~/.local/bin/oneg`) so any Blood workspace can invoke `oneg` without adding it as a package dependency.
