@@ -1,0 +1,171 @@
+namespace oneg
+
+// ON105: matchable_or_chain
+
+priv const MO_MIN_CHAIN_LEN: u64 = 5
+
+@derive(Eq)
+priv struct MoChain {
+    scrutinee: str
+    count: u64
+    span: Span
+}
+
+priv fn mo_is_expr_ender(kind: TokenKind, kw: Keyword) -> bool {
+    match kind {
+        .IntLit | .FloatLit | .StrLit | .CharLit
+            | .RParen | .RBracket | .RBrace | .Question => true
+        .Ident => kw == Keyword.None || kw == Keyword.True || kw == Keyword.False
+        _ => false
+    }
+}
+
+priv fn mo_is_disqualifying_prev(tokens: Vec<Token>, pos: u64, range_start: u64) -> bool {
+    if pos <= range_start {
+        return false
+    }
+    let prev_kind = tokens[pos - 1].kind
+    let prev_kw = tokens[pos - 1].kw
+    match prev_kind {
+        .AmpAmp | .Bang | .Tilde | .Dot
+            | .EqEq | .BangEq | .Lt | .LtEq | .Gt | .GtEq
+            | .Plus | .Minus | .Star | .Slash | .Percent
+            | .Amp | .Pipe | .Caret | .Shl | .Shr
+            | .QuestionQuestion | .DotDot | .DotDotEq => return true
+        _ => ()
+    }
+    if prev_kw == Keyword.Is {
+        return true
+    }
+    if !starts_new_line(tokens, pos) && mo_is_expr_ender(prev_kind, prev_kw) {
+        match tokens[pos].kind {
+            .LParen | .Minus | .Dot => return true
+            _ => ()
+        }
+    }
+    false
+}
+
+priv fn mo_is_disqualifying_next(tokens: Vec<Token>, next_pos: u64, limit: u64) -> bool {
+    if next_pos >= limit {
+        return false
+    }
+    match tokens[next_pos].kind {
+        .AmpAmp | .Plus | .Star | .Slash | .Percent
+            | .Amp | .Pipe | .Caret | .Shl | .Shr
+            | .EqEq | .BangEq | .Lt | .LtEq | .Gt | .GtEq
+            | .Question | .QuestionQuestion => return true
+        .Minus | .Dot | .LParen | .LBracket => return !starts_new_line(tokens, next_pos)
+        _ => ()
+    }
+    tokens[next_pos].kw == Keyword.Is
+}
+
+priv fn mo_parse_or_arm(tokens: Vec<Token>, pos: u64, limit: u64) -> Option<(str, u64)> {
+    let end = clamp_tok_end(tokens, limit)
+    if pos >= end {
+        return .None
+    }
+    if tokens[pos].kind != TokenKind.LParen {
+        return parse_scrutinee_eq_const_in(tokens, pos, end)
+    }
+    let outer_close = find_matching_paren_in(tokens, pos, end)
+    if outer_close >= end || tokens[outer_close].kind != TokenKind.RParen {
+        return .None
+    }
+    let inner_start = pos + 1
+    let inner_end = outer_close
+    while inner_start < inner_end && tokens[inner_start].kind == TokenKind.LParen {
+        let close = find_matching_paren_in(tokens, inner_start, inner_end)
+        if close != inner_end - 1 {
+            break
+        }
+        inner_start += 1
+        inner_end = close
+    }
+    let .Some((scrut, next_pos)) = parse_scrutinee_eq_const_in(tokens, inner_start, inner_end) else {
+        return .None
+    }
+    if next_pos != inner_end {
+        return .None
+    }
+    .Some((scrut, outer_close + 1))
+}
+
+priv fn mo_scan_chain_at(
+    tokens: Vec<Token>
+    pos: u64
+    range_start: u64
+    limit: u64
+    mut out: Vec<MoChain>
+) -> u64 {
+    if mo_is_disqualifying_prev(tokens, pos, range_start) {
+        return pos + 1
+    }
+    let .Some((scrut, first_end)) = mo_parse_or_arm(tokens, pos, limit) else {
+        return pos + 1
+    }
+    if mo_is_disqualifying_next(tokens, first_end, limit) {
+        return first_end
+    }
+    let count: u64 = 1
+    let chain_end = first_end
+    while chain_end < limit && tokens[chain_end].kind == TokenKind.PipePipe {
+        let .Some((next_scrut, arm_end)) = mo_parse_or_arm(tokens, chain_end + 1, limit) else {
+            break
+        }
+        if next_scrut != scrut || mo_is_disqualifying_next(tokens, arm_end, limit) {
+            break
+        }
+        count += 1
+        chain_end = arm_end
+    }
+    if count >= MO_MIN_CHAIN_LEN {
+        let span = merge_span(tokens[pos].span, tokens[chain_end - 1].span)
+        out.push(MoChain { scrutinee: scrut, count: count, span: span })
+    }
+    chain_end
+}
+
+priv fn mo_scan_range(tokens: Vec<Token>, range: TokenRange) -> Vec<MoChain> {
+    let out: Vec<MoChain> = []
+    let limit = clamp_tok_end(tokens, range.end)
+    let i = range.start
+    while i < limit {
+        let next_i = mo_scan_chain_at(tokens, i, range.start, limit, mut out)
+        i = if next_i > i { next_i } else { i + 1 }
+    }
+    out
+}
+
+priv fn mo_check_body(mut ctx: FileContext, symbol: str, body: TokenRange) {
+    let .Some(range) = inner_body_range(ctx.ast.tokens, body) else {
+        return
+    }
+    let chains = mo_scan_range(ctx.ast.tokens, range)
+    for c in chains {
+        let msg = "`$symbol` chains ${c.count} `||` equality checks against `${c.scrutinee}`"
+        let hint = "replace the `||` chain with `match ${c.scrutinee} { ... => true, _ => false }` or `${c.scrutinee} is ...`"
+        emit(mut ctx, .ON105, c.span, symbol, msg, hint)
+    }
+}
+
+/// Evaluates ON105 (`matchable_or_chain`) across all functions and tests in `ctx.ast`.
+priv fn run_matchable_or_rules(mut ctx: FileContext) {
+    let n = ctx.ast.items.len()
+    for i in 0..n {
+        match ctx.ast.items[i] {
+            .Fn(f) => {
+                if f.body is .Some(body) {
+                    mo_check_body(mut ctx, f.name, body)
+                }
+            }
+            .Test(t) => {
+                if t.body is .Some(body) {
+                    mo_check_body(mut ctx, t.name, body)
+                }
+            }
+            .Decl(_) => ()
+        }
+    }
+}

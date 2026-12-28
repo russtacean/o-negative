@@ -41,8 +41,10 @@ priv fn add_if_valid_blood_file(
 }
 
 priv fn is_walk_glob_meta(b: u8) -> bool {
-    b == '/' || b == '*' || b == '?' || b == '[' || b == ']'
-        || b == '{' || b == '}' || b == '!' || b == '\\'
+    match b {
+        '/' | '*' | '?' | '[' | ']' | '{' | '}' | '!' | '\\' => true
+        _ => false
+    }
 }
 
 priv fn is_safe_walk_segment(seg: view str) -> bool {

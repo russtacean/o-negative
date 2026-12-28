@@ -277,15 +277,6 @@ priv fn in_array_repeat_len(st: FingerprintState) -> bool {
     top.after_semi && st.brace_stack.len() == top.brace_depth
 }
 
-priv fn is_fingerprint_binary_op(kind: TokenKind) -> bool {
-    match kind {
-        .AmpAmp | .PipePipe | .EqEq | .BangEq | .Lt | .LtEq | .Gt | .GtEq
-        | .Plus | .Minus | .Star | .Slash | .Percent | .Amp | .Pipe | .Caret
-        | .Shl | .Shr | .QuestionQuestion | .Dot => true
-        _ => false
-    }
-}
-
 priv fn is_arm_continuation(prev: Token, cur: Token) -> bool {
     if prev.kind == TokenKind.FatArrow || cur.kind == TokenKind.RBrace {
         return true
@@ -294,7 +285,7 @@ priv fn is_arm_continuation(prev: Token, cur: Token) -> bool {
         .Else | .Catch => return true
         _ => ()
     }
-    is_fingerprint_binary_op(prev.kind) || is_fingerprint_binary_op(cur.kind)
+    is_binary_op_token(prev.kind) || is_binary_op_token(cur.kind)
 }
 
 priv fn is_scrutinee_brace(tokens: Vec<Token>, i: u64, start: u64, end: u64) -> bool {

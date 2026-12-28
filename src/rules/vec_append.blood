@@ -1,0 +1,454 @@
+namespace oneg
+
+// ON307: manual_vec_append_loop
+
+@derive(Copy, Eq)
+priv enum VaPushKind {
+    Cloned
+    Moved
+    Direct
+}
+
+priv struct VaDottedPath {
+    text: str
+    leaf: str
+    is_dotted: bool
+    next_pos: u64
+}
+
+priv struct VaForHeader {
+    var_name: str
+    src: VaDottedPath
+    is_move_iter: bool
+    open_brace: u64
+    close_brace: u64
+}
+
+priv struct VaPushBody {
+    dst: VaDottedPath
+    push_kind: VaPushKind
+}
+
+priv fn va_record_struct_field(mut field_is_vec: Map<str, bool>, name: str, is_vec: bool) {
+    if field_is_vec.lookup(name) is .Some(existing) {
+        if existing && !is_vec {
+            field_is_vec.insert(name.clone(), false)
+        }
+        return
+    }
+    field_is_vec.insert(name.clone(), is_vec)
+}
+
+priv fn va_is_struct_field_start(tokens: Vec<Token>, pos: u64, limit: u64) -> bool {
+    if pos >= limit {
+        return false
+    }
+    if tokens[pos].kind == TokenKind.At {
+        return true
+    }
+    if is_tok_kw(tokens, pos, .Pub) || is_tok_kw(tokens, pos, .Priv) {
+        return true
+    }
+    pos + 1 < limit
+        && tokens[pos].kind == TokenKind.Ident
+        && tokens[pos].kw == Keyword.None
+        && tokens[pos + 1].kind == TokenKind.Colon
+}
+
+priv fn va_skip_struct_attr(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
+    let pos = start + 1
+    let _ = parse_dotted_path_in(tokens, mut pos, limit)
+    if pos < limit && tokens[pos].kind == TokenKind.LParen {
+        return advance_past_delim(tokens, pos, limit, .LParen, .RParen)
+    }
+    pos
+}
+
+priv fn va_is_field_type_stop(tokens: Vec<Token>, start: u64, pos: u64, k: TokenKind) -> bool {
+    match k {
+        .Eq | .Comma | .Semi | .RBrace | .Eof => return true
+        _ => ()
+    }
+    pos > start && starts_new_line(tokens, pos)
+}
+
+priv fn va_find_field_type_end(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
+    let pos = start
+    let d = DelimDepth {}
+    let angle: u64 = 0
+    while pos < limit {
+        let k = tokens[pos].kind
+        if delim_depth_is_zero(d) && angle == 0 && va_is_field_type_stop(tokens, start, pos, k) {
+            break
+        }
+        step_closure_type_depth(k, mut d, mut angle)
+        pos += 1
+    }
+    pos
+}
+
+priv fn va_skip_field_default(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
+    let pos = start
+    let d = DelimDepth {}
+    while pos < limit {
+        let k = tokens[pos].kind
+        if delim_depth_is_zero(d) {
+            match k {
+                .Comma | .Semi => return pos + 1
+                .RBrace | .Eof => return pos
+                _ => ()
+            }
+            if pos > start
+                && starts_new_line(tokens, pos)
+                && va_is_struct_field_start(tokens, pos, limit) {
+                return pos
+            }
+        }
+        step_delim_depth(k, mut d)
+        pos += 1
+    }
+    pos
+}
+
+priv fn va_skip_non_field_token(tokens: Vec<Token>, pos: u64, limit: u64) -> u64 {
+    match tokens[pos].kind {
+        .LBrace => advance_past_delim(tokens, pos, limit, .LBrace, .RBrace)
+        .LParen => advance_past_delim(tokens, pos, limit, .LParen, .RParen)
+        .LBracket => advance_past_delim(tokens, pos, limit, .LBracket, .RBracket)
+        _ => pos + 1
+    }
+}
+
+priv fn va_advance_after_field_type(tokens: Vec<Token>, type_end: u64, limit: u64) -> u64 {
+    if type_end >= limit {
+        return limit
+    }
+    match tokens[type_end].kind {
+        .Eq => va_skip_field_default(tokens, type_end + 1, limit)
+        .Comma | .Semi => type_end + 1
+        _ => type_end
+    }
+}
+
+priv fn va_scan_struct_fields(
+    tokens: Vec<Token>
+    body: TokenRange
+    mut field_is_vec: Map<str, bool>
+) {
+    let .Some(inner) = inner_body_range(tokens, body) else {
+        return
+    }
+    let pos = inner.start
+    while pos < inner.end {
+        if tokens[pos].kind == TokenKind.At {
+            pos = va_skip_struct_attr(tokens, pos, inner.end)
+            continue
+        }
+        if is_tok_kw(tokens, pos, .Pub) || is_tok_kw(tokens, pos, .Priv) {
+            pos += 1
+            continue
+        }
+        let is_field = pos + 1 < inner.end
+            && tokens[pos].kind == TokenKind.Ident
+            && tokens[pos].kw == Keyword.None
+            && tokens[pos + 1].kind == TokenKind.Colon
+        if !is_field {
+            pos = va_skip_non_field_token(tokens, pos, inner.end)
+            continue
+        }
+        let field_name = tokens[pos].text
+        let type_start = pos + 2
+        let type_end = va_find_field_type_end(tokens, type_start, inner.end)
+        let type_text = join_tokens(tokens, type_start, type_end)
+        va_record_struct_field(
+            mut field_is_vec
+            field_name
+            infer_type_text(type_text) == KnownType.Vec
+        )
+        pos = va_advance_after_field_type(tokens, type_end, inner.end)
+    }
+}
+
+/// Collects same-file struct field names mapped to `true` iff every struct in `ast`
+/// declaring that field types it as `Vec` (conflicting types fail closed to `false`).
+priv fn va_collect_file_vec_fields(ast: FileAst) -> Map<str, bool> {
+    let field_is_vec: Map<str, bool> = Map.new()
+    for item in ast.items {
+        if item is .Decl(d) && d.kind == DeclKind.Struct {
+            if d.body is .Some(body) {
+                va_scan_struct_fields(ast.tokens, body, mut field_is_vec)
+            }
+        }
+    }
+    field_is_vec
+}
+
+priv fn va_is_path_ident(tokens: Vec<Token>, pos: u64) -> bool {
+    tokens[pos].kind == TokenKind.Ident
+        && tokens[pos].kw == Keyword.None
+        && !starts_with_ascii_upper(tokens[pos].text)
+}
+
+priv fn va_parse_pure_path(tokens: Vec<Token>, start: u64, limit: u64) -> Option<VaDottedPath> {
+    if start >= limit || !va_is_path_ident(tokens, start) {
+        return .None
+    }
+    let out = tokens[start].text.clone()
+    let leaf_idx = start
+    let is_dotted = false
+    let pos = start + 1
+    while pos + 1 < limit
+        && tokens[pos].kind == TokenKind.Dot
+        && va_is_path_ident(tokens, pos + 1) {
+        out.push(".")
+        out.push(tokens[pos + 1].text)
+        leaf_idx = pos + 1
+        is_dotted = true
+        pos += 2
+    }
+    .Some(VaDottedPath {
+        text: out
+        leaf: tokens[leaf_idx].text.clone()
+        is_dotted: is_dotted
+        next_pos: pos
+    })
+}
+
+priv fn va_match_for_header(
+    tokens: Vec<Token>
+    for_idx: u64
+    body_start: u64
+    limit: u64
+) -> Option<VaForHeader> {
+    if !is_tok_kw(tokens, for_idx, .For) || is_prev_dot(tokens, for_idx, body_start) {
+        return .None
+    }
+    let var_idx = for_idx + 1
+    if var_idx + 2 >= limit {
+        return .None
+    }
+    if tokens[var_idx].kind != TokenKind.Ident
+        || tokens[var_idx].kw != Keyword.None
+        || tokens[var_idx].text == "_" {
+        return .None
+    }
+    if !is_tok_kw(tokens, var_idx + 1, .In) {
+        return .None
+    }
+    let pos = var_idx + 2
+    let is_move_iter = is_tok_kw(tokens, pos, .Move)
+    if is_move_iter {
+        pos += 1
+    }
+    let .Some(src) = va_parse_pure_path(tokens, pos, limit) else {
+        return .None
+    }
+    let open_brace = src.next_pos
+    if open_brace >= limit || tokens[open_brace].kind != TokenKind.LBrace {
+        return .None
+    }
+    let close_brace = find_matching_brace_in(tokens, open_brace, limit)
+    if close_brace >= limit || tokens[close_brace].kind != TokenKind.RBrace {
+        return .None
+    }
+    .Some(VaForHeader {
+        var_name: tokens[var_idx].text.clone()
+        src: src
+        is_move_iter: is_move_iter
+        open_brace: open_brace
+        close_brace: close_brace
+    })
+}
+
+priv fn va_is_var_ident(tokens: Vec<Token>, pos: u64, var_name: str) -> bool {
+    tokens[pos].kind == TokenKind.Ident
+        && tokens[pos].kw == Keyword.None
+        && tokens[pos].text == var_name
+}
+
+priv fn va_is_var_clone_call(tokens: Vec<Token>, start: u64, var_name: str) -> bool {
+    va_is_var_ident(tokens, start, var_name)
+        && tokens[start + 1].kind == TokenKind.Dot
+        && is_ident_text(tokens, start + 2, "clone")
+        && tokens[start + 3].kind == TokenKind.LParen
+        && tokens[start + 4].kind == TokenKind.RParen
+}
+
+priv fn va_parse_push_arg(
+    tokens: Vec<Token>
+    arg_start: u64
+    raw_end: u64
+    var_name: str
+) -> Option<VaPushKind> {
+    let arg_end = if raw_end > arg_start && tokens[raw_end - 1].kind == TokenKind.Comma {
+        raw_end - 1
+    } else {
+        raw_end
+    }
+    if arg_end <= arg_start {
+        return .None
+    }
+    match arg_end - arg_start {
+        1 if va_is_var_ident(tokens, arg_start, var_name) => .Some(.Direct)
+        2 if is_tok_kw(tokens, arg_start, .Move)
+            && va_is_var_ident(tokens, arg_start + 1, var_name) => .Some(.Moved)
+        5 if va_is_var_clone_call(tokens, arg_start, var_name) => .Some(.Cloned)
+        _ => .None
+    }
+}
+
+priv fn va_match_push_body(
+    tokens: Vec<Token>
+    open_brace: u64
+    close_brace: u64
+    var_name: str
+) -> Option<VaPushBody> {
+    let body_start = open_brace + 1
+    let body_end = close_brace
+    if body_end > body_start && tokens[body_end - 1].kind == TokenKind.Semi {
+        body_end -= 1
+    }
+    if body_start >= body_end || !va_is_path_ident(tokens, body_start) {
+        return .None
+    }
+    let chain_end = body_start + 1
+    while chain_end + 1 < body_end
+        && tokens[chain_end].kind == TokenKind.Dot
+        && va_is_path_ident(tokens, chain_end + 1) {
+        chain_end += 2
+    }
+    if chain_end < body_start + 3 || tokens[chain_end - 1].text != "push" {
+        return .None
+    }
+    if chain_end >= body_end || tokens[chain_end].kind != TokenKind.LParen {
+        return .None
+    }
+    let close_paren = find_matching_paren_in(tokens, chain_end, body_end)
+    if close_paren + 1 != body_end || tokens[close_paren].kind != TokenKind.RParen {
+        return .None
+    }
+    let .Some(push_kind) = va_parse_push_arg(tokens, chain_end + 1, close_paren, var_name) else {
+        return .None
+    }
+    let dst_end = chain_end - 2
+    let dst = VaDottedPath {
+        text: join_tokens(tokens, body_start, dst_end)
+        leaf: tokens[dst_end - 1].text.clone()
+        is_dotted: dst_end > body_start + 1
+        next_pos: dst_end
+    }
+    .Some(VaPushBody { dst: dst, push_kind: push_kind })
+}
+
+priv fn va_is_known_vec_path(
+    path: VaDottedPath
+    lt: LocalTypes
+    vec_fields: Map<str, bool>
+) -> bool {
+    if path.is_dotted {
+        return vec_fields.lookup(path.leaf) ?? false
+    }
+    lookup_local_type(lt, path.text) == KnownType.Vec
+}
+
+priv fn va_is_slice_type_text(type_text: str) -> bool {
+    let t = type_text.trim()
+    t.len() >= 3 && t.starts_with("[") && t.ends_with("]")
+}
+
+priv fn va_is_slice_param(params: Vec<Param>, name: str) -> bool {
+    for p in params {
+        if p.name == name && va_is_slice_type_text(p.type_text) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn va_is_known_src(
+    hdr: VaForHeader
+    params: Vec<Param>
+    lt: LocalTypes
+    vec_fields: Map<str, bool>
+) -> bool {
+    if hdr.is_move_iter {
+        return true
+    }
+    if va_is_known_vec_path(hdr.src, lt, vec_fields) {
+        return true
+    }
+    !hdr.src.is_dotted && va_is_slice_param(params, hdr.src.text)
+}
+
+priv fn va_make_hint(dst: str, src: str, is_move_iter: bool, push_kind: VaPushKind) -> str {
+    if push_kind == VaPushKind.Cloned {
+        return "use `$dst.append_cloned($src)` instead of pushing elements one-by-one"
+    }
+    if is_move_iter {
+        return "use `$dst.append_move(move $src)` instead of moving elements one-by-one"
+    }
+    "use `$dst.append_copy($src)` (or `append_cloned`) instead of pushing elements one-by-one"
+}
+
+priv fn va_check_body(
+    mut ctx: FileContext
+    symbol: str
+    params: Vec<Param>
+    range: TokenRange
+    vec_fields: Map<str, bool>
+) {
+    let .Some(body) = inner_body_range(ctx.ast.tokens, range) else {
+        return
+    }
+    let lt = collect_local_types(params, ctx.ast.tokens, range)
+    let i = body.start
+    while i < body.end {
+        let .Some(hdr) = va_match_for_header(ctx.ast.tokens, i, body.start, body.end) else {
+            i += 1
+            continue
+        }
+        let .Some(push_body) = va_match_push_body(
+            ctx.ast.tokens
+            hdr.open_brace
+            hdr.close_brace
+            hdr.var_name
+        ) else {
+            i += 1
+            continue
+        }
+        if push_body.dst.text != hdr.src.text
+            && va_is_known_vec_path(push_body.dst, lt, vec_fields)
+            && va_is_known_src(hdr, params, lt, vec_fields) {
+            let span = merge_span(ctx.ast.tokens[i].span, ctx.ast.tokens[hdr.close_brace].span)
+            let msg = "loop manually appends `${hdr.src.text}` into `${push_body.dst.text}` one element at a time"
+            let hint = va_make_hint(
+                push_body.dst.text
+                hdr.src.text
+                hdr.is_move_iter
+                push_body.push_kind
+            )
+            emit(mut ctx, .ON307, span, symbol, msg, hint)
+        }
+        i = hdr.close_brace + 1
+    }
+}
+
+/// Evaluates `ON307` (`manual_vec_append_loop`) across all functions and tests in `ctx.ast`.
+priv fn run_vec_append_rules(mut ctx: FileContext) {
+    let vec_fields = va_collect_file_vec_fields(ctx.ast)
+    for i in 0..ctx.ast.items.len() {
+        match ctx.ast.items[i] {
+            .Fn(f) => {
+                if f.body is .Some(body) {
+                    va_check_body(mut ctx, f.name, f.params, body, vec_fields)
+                }
+            }
+            .Test(t) => {
+                if t.body is .Some(body) {
+                    va_check_body(mut ctx, t.name, t.params, body, vec_fields)
+                }
+            }
+            .Decl(_) => ()
+        }
+    }
+}

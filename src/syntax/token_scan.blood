@@ -648,3 +648,13 @@ priv fn parse_scrutinee_eq_const_in(tokens: Vec<Token>, start: u64, limit: u64) 
     }
     .None
 }
+
+/// Returns true if `kind` is a binary or postfix continuation operator token (used across match-arm scanners).
+priv fn is_binary_op_token(kind: TokenKind) -> bool {
+    match kind {
+        .AmpAmp | .PipePipe | .EqEq | .BangEq | .Lt | .LtEq | .Gt | .GtEq
+        | .Plus | .Minus | .Star | .Slash | .Percent | .Amp | .Pipe | .Caret
+        | .Shl | .Shr | .QuestionQuestion | .Dot => true
+        _ => false
+    }
+}

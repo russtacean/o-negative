@@ -1,0 +1,253 @@
+namespace oneg
+
+priv fn mo_run(src: str) -> Vec<Finding> {
+    let ast = parse_file("fixture.blood", src)
+    let ctx = new_file_context(move ast)
+    run_matchable_or_rules(mut ctx)
+    ctx.findings
+}
+
+// --- ON105: matchable_or_chain ---
+
+test "ON105 positive: flags 5-way || chain on str literals" {
+    let src = """
+namespace sample
+
+priv fn is_reserved(name: str) -> bool {
+    name == "a" || name == "b" || name == "c" || name == "d" || name == "e"
+}
+"""
+    let hits = mo_run(src)
+    assert hits.len() == 1
+    assert hits[0].rule == RuleId.ON105
+    assert hits[0].code == "ON105"
+    assert hits[0].slug == "matchable_or_chain"
+    assert hits[0].severity == Severity.Advice
+    assert hits[0].symbol == "is_reserved"
+    assert hits[0].span.start_line == 4
+    assert hits[0].span.end_line == 4
+    assert hits[0].message == "`is_reserved` chains 5 `||` equality checks against `name`"
+    assert hits[0].hint == "replace the `||` chain with `match name { ... => true, _ => false }` or `name is ...`"
+}
+
+test "ON105 positive: flags 6-way || chain on qualified enum variants across multiple lines" {
+    let src = """
+namespace sample
+
+priv fn is_arith_or_bit(kind: TokenKind) -> bool {
+    kind == TokenKind.Plus
+        || kind == TokenKind.Minus
+        || kind == TokenKind.Star
+        || kind == TokenKind.Slash
+        || kind == TokenKind.Percent
+        || kind == TokenKind.Caret
+}
+"""
+    let hits = mo_run(src)
+    assert hits.len() == 1
+    assert hits[0].code == "ON105"
+    assert hits[0].severity == Severity.Advice
+    assert hits[0].symbol == "is_arith_or_bit"
+    assert hits[0].span.start_line == 4
+    assert hits[0].span.end_line == 9
+    assert hits[0].message == "`is_arith_or_bit` chains 6 `||` equality checks against `kind`"
+    assert hits[0].hint == "replace the `||` chain with `match kind { ... => true, _ => false }` or `kind is ...`"
+}
+
+test "ON105 positive: flags field scrutinee, reversed constants, and parenthesized arms" {
+    let src = """
+namespace sample
+
+priv fn is_branch_kw(tok: Token) -> bool {
+    tok.kw == .If || tok.kw == .Else || (tok.kw == .For) || (.While == tok.kw) || .Loop == tok.kw
+}
+
+priv fn is_punct(b: u8) -> bool {
+    '.' == b || ',' == b || ';' == b || ':' == b || '!' == b
+}
+
+priv fn is_small(x: u64) -> bool {
+    (x == 1) || (x == 2) || ((x == 3)) || (4 == x) || (x == 5)
+}
+"""
+    let hits = mo_run(src)
+    assert hits.len() == 3
+    assert hits[0].symbol == "is_branch_kw"
+    assert hits[0].span.start_line == 4
+    assert hits[0].message == "`is_branch_kw` chains 5 `||` equality checks against `tok.kw`"
+    assert hits[1].symbol == "is_punct"
+    assert hits[1].span.start_line == 8
+    assert hits[1].message == "`is_punct` chains 5 `||` equality checks against `b`"
+    assert hits[2].symbol == "is_small"
+    assert hits[2].span.start_line == 12
+    assert hits[2].message == "`is_small` chains 5 `||` equality checks against `x`"
+}
+
+test "ON105 positive: 10-way || chain emits exactly one finding" {
+    let src = """
+namespace sample
+
+priv fn is_digit_val(n: u64) -> bool {
+    n == 0 || n == 1 || n == 2 || n == 3 || n == 4
+        || n == 5 || n == 6 || n == 7 || n == 8 || n == 9
+}
+"""
+    let hits = mo_run(src)
+    assert hits.len() == 1
+    assert hits[0].span.start_line == 4
+    assert hits[0].span.end_line == 5
+    assert hits[0].message == "`is_digit_val` chains 10 `||` equality checks against `n`"
+}
+
+test "ON105 positive: checks inside test blocks" {
+    let src = """
+namespace sample
+
+test "flags chain in test" {
+    let code: i64 = -1
+    assert code == -1 || code == -2 || -3 == code || code == -4 || code == -5
+}
+"""
+    let hits = mo_run(src)
+    assert hits.len() == 1
+    assert hits[0].symbol == "flags chain in test"
+    assert hits[0].severity == Severity.Advice
+    assert hits[0].span.start_line == 5
+    assert hits[0].message == "`flags chain in test` chains 5 `||` equality checks against `code`"
+}
+
+test "ON105 positive: flags grouped chains under && or ! and trims trailing && arm" {
+    let src = """
+namespace sample
+
+priv fn grouped(flag: bool, ok: bool, x: u64) -> bool {
+    let a = flag && (x == 1 || x == 2 || x == 3 || x == 4 || x == 5)
+    let b = !(x == 1 || x == 2 || x == 3 || x == 4 || x == 5)
+    let c = (x == 1 || x == 2 || x == 3 || x == 4 || x == 5) && ok
+    let d = x == 1 || x == 2 || x == 3 || x == 4 || x == 5 || x == 6 && ok
+    a || b || c || d
+}
+"""
+    let hits = mo_run(src)
+    assert hits.len() == 4
+    assert hits[0].span.start_line == 4
+    assert hits[1].span.start_line == 5
+    assert hits[2].span.start_line == 6
+    assert hits[3].span.start_line == 7
+    assert hits[3].message == "`grouped` chains 5 `||` equality checks against `x`"
+}
+
+test "ON105 positive: detects 5-way chain immediately after a different scrutinee" {
+    let src = """
+namespace sample
+
+priv fn after_other(a: u64, b: u64) -> bool {
+    a == 1 || b == 2 || b == 3 || b == 4 || b == 5 || b == 6
+}
+"""
+    let hits = mo_run(src)
+    assert hits.len() == 1
+    assert hits[0].span.start_line == 4
+    assert hits[0].message == "`after_other` chains 5 `||` equality checks against `b`"
+}
+
+test "ON105 negative: spares 4-way || predicate" {
+    let src = """
+namespace sample
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\\t' || b == '\\n' || b == '\\r'
+}
+"""
+    let hits = mo_run(src)
+    assert hits.is_empty()
+}
+
+test "ON105 negative: ignores comparisons against lowercase variables" {
+    let src = """
+namespace sample
+
+priv fn matches_any(x: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> bool {
+    x == a || x == b || x == c || x == d || x == e
+}
+"""
+    let hits = mo_run(src)
+    assert hits.is_empty()
+}
+
+test "ON105 negative: ignores floats, ALL_CAPS constants, variant ctors, and call scrutinees" {
+    let src = """
+namespace sample
+
+priv fn floats(x: f64) -> bool {
+    x == 1.0 || x == 2.0 || x == 3.0 || x == 4.0 || x == 5.0
+}
+
+priv fn all_caps(x: u64) -> bool {
+    x == std.u64.MAX || x == std.u64.MIN || x == std.u64.BITS || x == std.u64.ONE || x == std.u64.ZERO
+}
+
+priv fn all_caps_rev(x: u64) -> bool {
+    std.u64.MAX == x || std.u64.MIN == x || std.u64.BITS == x || std.u64.ONE == x || std.u64.ZERO == x
+}
+
+priv fn call_scrutinee() -> bool {
+    peek() == 'a' || peek() == 'b' || peek() == 'c' || peek() == 'd' || peek() == 'e'
+}
+
+priv fn variant_ctors(x: Option<u64>) -> bool {
+    x == .Some(1) || x == .Some(2) || x == .Some(3) || x == .Some(4) || x == .Some(5)
+}
+"""
+    let hits = mo_run(src)
+    assert hits.is_empty()
+}
+
+test "ON105 negative: ignores chains mixing different scrutinees" {
+    let src = """
+namespace sample
+
+priv fn mixed(a: u64, b: u64) -> bool {
+    a == 1 || b == 2 || a == 3 || a == 4 || a == 5
+}
+"""
+    let hits = mo_run(src)
+    assert hits.is_empty()
+}
+
+test "ON105 negative: excludes trailing &&-guarded arm from || count" {
+    let src = """
+namespace sample
+
+priv fn trailing_and(x: u64, ok: bool) -> bool {
+    let a = x == 1 || x == 2 || x == 3 || x == 4 || x == 5 && ok
+    let b = x == 1 || x == 2 || x == 3 || x == 4 || (x == 5) && ok
+    let c = x == 1
+        || x == 2
+        || x == 3
+        || x == 4
+        || x == 5
+        && ok
+    a || b || c
+}
+"""
+    let hits = mo_run(src)
+    assert hits.is_empty()
+}
+
+test "ON105 negative: excludes leading &&-bound, negated, call-arg, and dot-chained arms" {
+    let src = """
+namespace sample
+
+priv fn leading_guards(flag: bool, x: u64) -> bool {
+    let a = flag && x == 1 || x == 2 || x == 3 || x == 4 || x == 5
+    let b = flag && (x == 1) || x == 2 || x == 3 || x == 4 || x == 5
+    let c = !(x == 1) || x == 2 || x == 3 || x == 4 || x == 5
+    let d = check(x == 1) || x == 2 || x == 3 || x == 4 || x == 5
+    let e = get().x == 1 || x == 2 || x == 3 || x == 4 || x == 5
+    a || b || c || d || e
+}
+"""
+    let hits = mo_run(src)
+    assert hits.is_empty()
+}

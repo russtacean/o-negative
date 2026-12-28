@@ -1,0 +1,315 @@
+namespace oneg
+
+priv fn ba_test_run_on305(src: str) -> Vec<Finding> {
+    let ast = parse_file("fixture.blood", src)
+    let ctx = new_file_context(move ast)
+    run_bytes_alloc_rules(mut ctx)
+    let out: Vec<Finding> = []
+    for f in move ctx.findings {
+        if f.code == "ON305" {
+            out.push(move f)
+        }
+    }
+    out
+}
+
+// ---- Positive cases: inline form ----
+
+test "ON305 flags inline std.sys.Stdio.write_out(std.bytes.of_str(s))" {
+    let src = """
+namespace sample
+
+priv fn write_greeting(s: str) {
+    std.sys.Stdio.write_out(std.bytes.of_str(s))?
+}
+"""
+    let hits = ba_test_run_on305(src)
+    assert hits.len() == 1
+    assert hits[0].rule == RuleId.ON305
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert hits[0].symbol == "write_greeting"
+    assert hits[0].hint.contains("auto-borrows to `[u8]`")
+}
+
+test "ON305 flags inline std.json.Cursor.new(std.bytes.of_str(s)) on immutable local" {
+    let src = """
+namespace sample
+
+priv fn inspect_json(s: str) {
+    let cur = std.json.Cursor.new(std.bytes.of_str(s))
+    let _ = cur.field("ok")
+    assert s.len() > 0
+}
+"""
+    let hits = ba_test_run_on305(src)
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert hits[0].hint.contains("pass `s` directly to `std.json.Cursor.new`")
+}
+
+test "ON305 flags inline std.hash.blake3 and std.bytes.cmp" {
+    let src = """
+namespace sample
+
+priv fn digest_and_cmp(s: str, a: str, b: [u8]) {
+    let h = std.hash.blake3(std.bytes.of_str(s))
+    let ord = std.bytes.cmp(std.bytes.of_str(a), b)
+    let _ = h
+    let _ = ord
+}
+"""
+    let hits = ba_test_run_on305(src)
+    assert hits.len() == 2
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert hits[1].severity == Severity.Warn
+    assert hits[1].span.start_line == 5
+}
+
+test "ON305 flags inline std.sys.Fs.write second arg with write_text hint" {
+    let src = """
+namespace sample
+
+priv fn save(p: str, s: str) {
+    std.sys.Fs.write(p, std.bytes.of_str(s))?
+}
+"""
+    let hits = ba_test_run_on305(src)
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert hits[0].hint.contains("std.sys.write_text")
+}
+
+test "ON305 flags inline buf.push_bytes(std.bytes.of_str(s)) for known Bytes" {
+    let src = """
+namespace sample
+
+priv fn append_text(mut buf: Bytes, s: str) {
+    buf.push_bytes(std.bytes.of_str(s))
+    let b2 = std.bytes.Bytes.new()
+    b2.push_bytes(std.bytes.of_str(s))
+}
+"""
+    let hits = ba_test_run_on305(src)
+    assert hits.len() == 2
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert hits[0].hint.contains(".push_str")
+    assert hits[1].span.start_line == 6
+    assert hits[1].hint.contains(".push_str")
+}
+
+test "ON305 flags remaining curated direct-borrow and Pull.new callees" {
+    let src = """
+namespace sample
+
+priv fn all_curated(s: str, other: [u8]) {
+    std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(s))?
+    let _ = std.json.Doc.parse(std.bytes.of_str(s))
+    let _ = std.bytes.eq(other, std.bytes.of_str(s))
+    let _ = std.bytes.validate_utf8(std.bytes.of_str(s))
+    let _ = std.bytes.is_valid_utf8(std.bytes.of_str(s))
+    let _ = std.bytes.to_str(std.bytes.of_str(s))
+    let _ = std.text.from_utf8_slice(std.bytes.of_str(s))
+    let _ = std.text.from_utf8_lossy(std.bytes.of_str(s))
+    let _ = std.json.Pull.new(std.bytes.of_str(s))
+}
+"""
+    let hits = ba_test_run_on305(src)
+    assert hits.len() == 9
+    assert hits[0].span.start_line == 4
+    assert hits[8].span.start_line == 12
+    assert hits[8].hint.contains("pass `s` directly to `std.json.Pull.new`")
+}
+
+// ---- Positive cases: single-use local binding form ----
+
+test "ON305 flags single-use local raw passed to std.json.Cursor.new" {
+    let src = """
+namespace sample
+
+test "json report cursor" {
+    let out = render_json()
+    let raw = std.bytes.of_str(out)
+    let cur = std.json.Cursor.new(raw)
+    let _ = cur.field("ok")
+}
+"""
+    let hits = ba_test_run_on305(src)
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 5
+    assert hits[0].symbol == "json report cursor"
+    assert hits[0].hint.contains("pass `out` directly to `std.json.Cursor.new`")
+}
+
+test "ON305 flags single-use local raw passed to std.sys.Stdio.write_out" {
+    let src = """
+namespace sample
+
+priv fn emit_text(s: str) {
+    let raw = std.bytes.of_str(s)
+    std.sys.Stdio.write_out(raw)?
+}
+"""
+    let hits = ba_test_run_on305(src)
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert hits[0].hint.contains("auto-borrows to `[u8]`")
+}
+
+test "ON305 flags typed local raw passed to Fs.write and Bytes.push_bytes" {
+    let src = """
+namespace sample
+
+priv fn write_and_push(p: str, s: str, mut buf: Bytes) {
+    let raw_file: Vec<u8> = std.bytes.of_str(s)
+    std.sys.Fs.write(p, raw_file)?
+    let raw_buf = std.bytes.of_str(s)
+    buf.push_bytes(raw_buf)
+}
+"""
+    let hits = ba_test_run_on305(src)
+    assert hits.len() == 2
+    assert hits[0].span.start_line == 4
+    assert hits[0].hint.contains("std.sys.write_text")
+    assert hits[1].span.start_line == 6
+    assert hits[1].hint.contains(".push_str")
+}
+
+test "ON305 emits one finding for local raw borrowed by multiple curated callees or shadowed later" {
+    let src = """
+namespace sample
+
+priv fn multi_and_shadow(s: str) {
+    let raw = std.bytes.of_str(s)
+    let _ = std.hash.blake3(raw)
+    std.sys.Stdio.write_out(raw)?
+    let raw = make_other_vec()
+    consume(move raw)
+}
+"""
+    let hits = ba_test_run_on305(src)
+    assert hits.len() == 1
+    assert hits[0].span.start_line == 4
+}
+
+// ---- Negative cases: must NOT fire ----
+
+test "ON305 ignores local raw when mutated via push" {
+    let src = """
+namespace sample
+
+priv fn mutated_raw(s: str) {
+    let raw = std.bytes.of_str(s); raw.push(0); std.sys.Stdio.write_out(raw)?
+}
+"""
+    assert ba_test_run_on305(src).is_empty()
+}
+
+test "ON305 ignores local raw when moved or passed to uncurated callee" {
+    let src = """
+namespace sample
+
+priv fn moved_raw(s: str) {
+    let raw = std.bytes.of_str(s); std.bytes.Bytes.from_vec(move raw)
+}
+"""
+    assert ba_test_run_on305(src).is_empty()
+}
+
+test "ON305 ignores temporary call arg into view-returning Cursor.new" {
+    let src = """
+namespace sample
+
+priv fn temp_cursor() {
+    let cur = std.json.Cursor.new(std.bytes.of_str(make_json()))
+    let _ = cur.field("x")
+}
+"""
+    assert ba_test_run_on305(src).is_empty()
+}
+
+test "ON305 ignores view-returning Cursor.new when source ident is mutated or moved afterward" {
+    let src = """
+namespace sample
+
+priv fn mutated_under_view(mut s: str, mut t: str, mut u: str, mut v: str, mut w: str, move z: str) {
+    let raw = std.bytes.of_str(s); let cur = std.json.Cursor.new(raw); s.push("!")
+    let _ = std.json.Cursor.new(std.bytes.of_str(t)); t.clear()
+    let _ = std.json.Pull.new(std.bytes.of_str(u)); u = "other"
+    let _ = std.json.Cursor.new(std.bytes.of_str(v)); v += "!"
+    let _ = std.json.Cursor.new(std.bytes.of_str(w)); std.text.push_u64(mut w, 1)
+    let _ = std.json.Cursor.new(std.bytes.of_str(z)); consume(move z)
+    let _ = cur
+}
+"""
+    assert ba_test_run_on305(src).is_empty()
+}
+
+test "ON305 ignores local raw when returned" {
+    let src = """
+namespace sample
+
+priv fn return_raw(s: str) -> Vec<u8> {
+    let raw = std.bytes.of_str(s); return raw
+}
+"""
+    assert ba_test_run_on305(src).is_empty()
+}
+
+test "ON305 ignores uncurated user functions" {
+    let src = """
+namespace sample
+
+priv fn pass_to_custom(s: str) {
+    custom_fn(std.bytes.of_str(s))
+    let raw = std.bytes.of_str(s)
+    custom_fn(raw)
+}
+"""
+    assert ba_test_run_on305(src).is_empty()
+}
+
+test "ON305 fails closed on push_bytes with Unknown receiver or field access" {
+    let src = """
+namespace sample
+
+priv fn unknown_push(s: str) {
+    let other = make_writer()
+    other.push_bytes(std.bytes.of_str(s))
+    holder.buf.push_bytes(std.bytes.of_str(s))
+}
+"""
+    assert ba_test_run_on305(src).is_empty()
+}
+
+test "ON305 ignores chained methods on of_str, wrong Fs.write slot, snapshot mutation, and clean code" {
+    let src = """
+namespace sample
+
+priv fn edge_negatives(p: str, mut s: str, data: Vec<u8>, mut buf: Bytes) {
+    std.sys.Stdio.write_out(std.bytes.of_str(s).slice(0, 2))?
+    let sliced = std.bytes.of_str(s).slice(0, 2)
+    std.sys.Stdio.write_out(sliced)?
+    std.sys.Fs.write(std.bytes.of_str(p), data)?
+    let snap = std.bytes.of_str(s)
+    s.push("!")
+    std.sys.Stdio.write_out(snap)?
+    let unused = std.bytes.of_str(s)
+    let rebind = std.bytes.of_str(s)
+    let rebind = transform(move rebind)
+    let _ = unused
+    let _ = rebind
+    std.sys.Stdio.write_out(s)?
+    let _ = std.json.Cursor.new(s)
+    std.sys.write_text(p, s)?
+    buf.push_str(s)
+}
+"""
+    assert ba_test_run_on305(src).is_empty()
+}

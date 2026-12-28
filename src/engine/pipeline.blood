@@ -93,9 +93,14 @@ priv fn file_in_changed_set(path: str, changed: Set<str>, cwd: str) -> bool {
 
 priv fn run_file_rules(mut ctx: FileContext, cfg: Config) {
     run_complexity_rules(mut ctx, cfg)
+    run_matchable_if_rules(mut ctx)
+    run_matchable_or_rules(mut ctx)
     run_tmp_path_rules(mut ctx)
     run_verify_and_sleep_rules(mut ctx)
     run_ownership_rules(mut ctx)
+    run_bytes_alloc_rules(mut ctx)
+    run_vec_append_rules(mut ctx)
+    run_ascii_magic_rules(mut ctx)
     run_effect_rules(mut ctx)
     run_boundary_rules(mut ctx, cfg)
     run_concurrency_rules(mut ctx)
@@ -111,7 +116,9 @@ priv fn check_sources_with_cwd(
 ) -> (Vec<Finding>, u64) {
     let all_findings: Vec<Finding> = []
     let total_suppressed: u64 = 0
-    let dup_by_file = index_findings_by_file(check_duplicate_functions(asts, cfg))
+    let project_findings = check_duplicate_functions(asts, cfg)
+    project_findings.append_move(check_manual_struct_clones(asts))
+    let project_by_file = index_findings_by_file(move project_findings)
 
     for ast in move asts {
         let include_file = match changed_files {
@@ -125,8 +132,8 @@ priv fn check_sources_with_cwd(
         let ctx = new_file_context(move ast)
         ctx.findings.append_move(move sup_res.findings)
         run_file_rules(mut ctx, cfg)
-        if dup_by_file.remove(ctx.ast.path) is .Some(file_dups) {
-            ctx.findings.append_move(move file_dups)
+        if project_by_file.remove(ctx.ast.path) is .Some(file_proj) {
+            ctx.findings.append_move(move file_proj)
         }
         let pre_sup = apply_config_policy(cfg, move ctx.findings)
         let (after_sup, file_suppressed) = apply_suppressions(ctx.ast.path, sup_res.suppressions, move pre_sup)
