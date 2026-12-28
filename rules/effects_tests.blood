@@ -1,0 +1,242 @@
+namespace oneg
+
+// --- ON401: broad_host_effect ---
+
+test "ON401 flags non-main function needing std.sys.Host" {
+    let src = """
+namespace app
+
+pub fn load_config(p: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(p)?
+}
+"""
+    let ast = parse_file("src/config.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.len() == 1
+    assert findings[0].code == "ON401"
+    assert findings[0].slug == "broad_host_effect"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].file == "src/config.blood"
+    assert findings[0].span.start_line == 3
+    assert findings[0].symbol == "load_config"
+    assert !findings[0].hint.is_empty()
+}
+
+test "ON401 flags bare Host need and non-main names containing main" {
+    let src = """
+namespace app
+
+priv fn helper() needs { Host } {
+    ()
+}
+
+priv fn run_main() needs { std.sys.Host } {
+    ()
+}
+"""
+    let ast = parse_file("src/helper.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.len() == 2
+    assert findings[0].code == "ON401"
+    assert findings[0].symbol == "helper"
+    assert findings[0].span.start_line == 3
+    assert findings[1].code == "ON401"
+    assert findings[1].symbol == "run_main"
+    assert findings[1].span.start_line == 7
+}
+
+test "ON401 allows main and dotted main with std.sys.Host" {
+    let src = """
+namespace app
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    0
+}
+
+pub fn App.main() -> u8 needs { Host } {
+    0
+}
+"""
+    let ast = parse_file("src/main.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.is_empty()
+}
+
+test "ON401 allows non-main functions with minimal services" {
+    let src = """
+namespace app
+
+pub fn sync_data(p: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(p)?
+}
+"""
+    let ast = parse_file("src/sync.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.is_empty()
+}
+
+// --- ON402: raw_libc_effect ---
+
+test "ON402 flags non-FFI function needing std.os.Libc" {
+    let src = """
+namespace app
+
+pub fn greet() needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.print("hi")?
+}
+"""
+    let ast = parse_file("src/greet.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.len() == 1
+    assert findings[0].code == "ON402"
+    assert findings[0].slug == "raw_libc_effect"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].file == "src/greet.blood"
+    assert findings[0].span.start_line == 3
+    assert findings[0].symbol == "greet"
+    assert !findings[0].hint.is_empty()
+}
+
+test "ON402 flags bare Libc need alongside other services" {
+    let src = """
+namespace app
+
+priv fn raw_write() needs { std.sys.Fs, Libc } {
+    ()
+}
+"""
+    let ast = parse_file("src/raw.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.len() == 1
+    assert findings[0].code == "ON402"
+    assert findings[0].symbol == "raw_write"
+    assert findings[0].span.start_line == 3
+}
+
+test "ON402 allows @c_fn, @extern, and @export functions with std.os.Libc" {
+    let src = """
+namespace app
+
+@c_fn
+priv fn c_bridge() needs { std.os.Libc } {
+    ()
+}
+
+@extern
+priv fn ext_call() needs { std.os.Libc } {
+    ()
+}
+
+@export
+pub fn exported_entry() needs { Libc } {
+    ()
+}
+"""
+    let ast = parse_file("src/ffi.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.is_empty()
+}
+
+test "ON402 allows mockable std.sys services" {
+    let src = """
+namespace app
+
+pub fn greet() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("hi")?
+}
+"""
+    let ast = parse_file("src/greet_ok.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.is_empty()
+}
+
+// --- ON403: live_layer_in_test ---
+
+test "ON403 flags std.sys.Host in unit test provide header" {
+    let src = """
+namespace app
+
+test "reads config" {
+    provide { std.sys.Host } {
+        assert true
+    }
+}
+"""
+    let ast = parse_file("src/app_tests.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.len() == 1
+    assert findings[0].code == "ON403"
+    assert findings[0].slug == "live_layer_in_test"
+    assert findings[0].severity == Severity.Advice
+    assert findings[0].file == "src/app_tests.blood"
+    assert findings[0].span.start_line == 4
+    assert findings[0].symbol == "reads config"
+    assert !findings[0].hint.is_empty()
+}
+
+test "ON403 flags multiple *.Live layers and nested provide blocks" {
+    let src = """
+namespace app
+
+test "live layers" {
+    provide { std.sys.Clock.Live, std.sys.Fs.Live } {
+        provide { std.sys.Net.Live } {
+            let x: u64 = 1
+            assert x == 1
+        }
+    }
+}
+"""
+    let ast = parse_file("src/live_tests.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.len() == 3
+    assert findings[0].code == "ON403"
+    assert findings[0].severity == Severity.Advice
+    assert findings[0].span.start_line == 4
+    assert findings[1].code == "ON403"
+    assert findings[1].span.start_line == 4
+    assert findings[2].code == "ON403"
+    assert findings[2].span.start_line == 5
+}
+
+test "ON403 allows mock and deterministic layers in unit tests" {
+    let src = """
+namespace app
+
+test "deterministic unit test" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed(100), std.sys.Env.Test, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        let x: u64 = 1
+        assert x == 1
+    }
+}
+"""
+    let ast = parse_file("src/unit_tests.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.is_empty()
+}
+
+test "ON403 skips @tag(\"integration\") tests and ignores body mentions outside provide header" {
+    let src = """
+namespace app
+
+@tag("integration")
+test "real host integration" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Live } {
+            assert true
+        }
+    }
+}
+
+test "body mention is not a provide layer" {
+    provide { std.sys.MemFs } {
+        let label = "std.sys.Host"
+        let mode = Mode.Live
+        assert label.len() > 0 && mode == Mode.Live
+    }
+}
+"""
+    let ast = parse_file("src/integration_tests.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.is_empty()
+}

@@ -1,0 +1,137 @@
+namespace oneg
+
+priv fn is_main_fn_name(name: str) -> bool {
+    name == "main" || name.ends_with(".main")
+}
+
+priv fn is_broad_host_need(need: str) -> bool {
+    need == "std.sys.Host" || need == "Host"
+}
+
+priv fn is_raw_libc_need(need: str) -> bool {
+    need == "std.os.Libc" || need == "Libc"
+}
+
+priv fn is_ffi_fn(attrs: Vec<Attr>) -> bool {
+    has_attr(attrs, "extern") || has_attr(attrs, "c_fn") || has_attr(attrs, "export")
+}
+
+priv fn is_live_layer_path(path: str) -> bool {
+    path == "std.sys.Host" || path.ends_with(".Live")
+}
+
+priv fn check_fn_effect_rules(path: str, f: FnItem, mut out: Vec<Finding>) {
+    if !is_main_fn_name(f.name) {
+        for need in f.needs {
+            if is_broad_host_need(need) {
+                out.push(Finding {
+                    code: "ON401"
+                    slug: "broad_host_effect"
+                    severity: .Warn
+                    file: path.clone()
+                    span: f.span
+                    symbol: f.name.clone()
+                    message: "`${f.name}` requests the broad `${need}` capability bundle"
+                    hint: "declare only the minimal services needed (e.g. std.sys.Fs, std.sys.Clock, std.sys.Stdio)"
+                })
+                break
+            }
+        }
+    }
+
+    if !is_ffi_fn(f.attrs) {
+        for need in f.needs {
+            if is_raw_libc_need(need) {
+                out.push(Finding {
+                    code: "ON402"
+                    slug: "raw_libc_effect"
+                    severity: .Warn
+                    file: path.clone()
+                    span: f.span
+                    symbol: f.name.clone()
+                    message: "`${f.name}` depends on raw `${need}` outside mockable `Host`"
+                    hint: "prefer mockable std.sys.Stdio, std.sys.Fs, or std.sys.Env, or return u8 from main"
+                })
+                break
+            }
+        }
+    }
+}
+
+priv fn scan_provide_header_layers(
+    path: str
+    test_name: str
+    tokens: Vec<Token>
+    header_open: u64
+    header_limit: u64
+    mut out: Vec<Finding>
+) {
+    let j = header_open + 1
+    while j < header_limit {
+        let k = tok_kind(tokens, j)
+        if k == TokenKind.Ident {
+            let path_start = j
+            let layer_path = parse_dotted_path(tokens, mut j)
+            let path_end = if j > path_start { j - 1 } else { path_start }
+            if is_live_layer_path(layer_path) {
+                out.push(Finding {
+                    code: "ON403"
+                    slug: "live_layer_in_test"
+                    severity: .Advice
+                    file: path.clone()
+                    span: merge_span(tok_span(tokens, path_start), tok_span(tokens, path_end))
+                    symbol: test_name.clone()
+                    message: "test `${test_name}` provides live layer `${layer_path}`"
+                    hint: "use MemFs, Clock.Fixed/Clock.Test, Env.Test, Stdio.Capture, or Tasks.Deterministic (or @tag(\"integration\"))"
+                })
+            }
+        } else if k == TokenKind.LParen {
+            let close = find_matching_paren(tokens, j)
+            j = if close < header_limit { close + 1 } else { header_limit }
+        } else if k == TokenKind.LBrace {
+            let close = find_matching_brace(tokens, j)
+            j = if close < header_limit { close + 1 } else { header_limit }
+        } else {
+            j += 1
+        }
+    }
+}
+
+priv fn check_test_live_layers(path: str, tokens: Vec<Token>, t: TestItem, mut out: Vec<Finding>) {
+    if has_tag(t.attrs, "integration") {
+        return
+    }
+    if t.body_tok_end <= t.body_tok_start {
+        return
+    }
+    let limit = if t.body_tok_end <= tokens.len() { t.body_tok_end } else { tokens.len() }
+    let i = t.body_tok_start
+    while i < limit {
+        let is_provide_hdr = is_kw(tokens, i, "provide")
+            && (i == t.body_tok_start || tokens[i - 1].kind != TokenKind.Dot)
+            && i + 1 < limit
+            && tokens[i + 1].kind == TokenKind.LBrace
+        if is_provide_hdr {
+            let header_open = i + 1
+            let header_close = find_matching_brace(tokens, header_open)
+            let header_limit = if header_close < limit { header_close } else { limit }
+            scan_provide_header_layers(path, t.name, tokens, header_open, header_limit, mut out)
+            i = if header_limit < limit { header_limit + 1 } else { limit }
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// Evaluates ON401-ON403 effect and capability hygiene rules on a parsed file.
+priv fn check_effect_rules(ast: FileAst) -> Vec<Finding> {
+    let findings: Vec<Finding> = []
+    for item in ast.items {
+        match item {
+            .Fn(f) => check_fn_effect_rules(ast.path, f, mut findings)
+            .Test(t) => check_test_live_layers(ast.path, ast.tokens, t, mut findings)
+            .Decl(_) => ()
+        }
+    }
+    findings
+}
