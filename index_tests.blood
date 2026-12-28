@@ -1,0 +1,211 @@
+namespace oneg
+
+test "ON103 positive: cross-file duplicate functions with renamed locals" {
+    let src_a = """
+namespace demo
+
+pub fn score_alpha(xs: Vec<u64>, limit: u64) -> u64 {
+    let total: u64 = 0
+    let count: u64 = 0
+    for item in xs {
+        if item > limit && count < 100 {
+            total += item * 2 + 1
+            count += 1
+        } else {
+            total += 3
+        }
+    }
+    if count == 0 {
+        return 0
+    }
+    total / count
+}
+"""
+    let src_b = """
+namespace demo
+
+pub fn score_beta(values: Vec<u64>, cap: u64) -> u64 {
+    let acc: u64 = 0
+    let seen: u64 = 0
+    for elem in values {
+        if elem > cap && seen < 100 {
+            acc += elem * 2 + 1
+            seen += 1
+        } else {
+            acc += 3
+        }
+    }
+    if seen == 0 {
+        return 0
+    }
+    acc / seen
+}
+"""
+    let asts: Vec<FileAst> = [
+        parse_file("src/a.blood", src_a)
+        parse_file("src/b.blood", src_b)
+    ]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.len() == 1
+    assert findings[0].code == "ON103"
+    assert findings[0].slug == "duplicate_function_body"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].file == "src/b.blood"
+    assert findings[0].symbol == "score_beta"
+    assert findings[0].span.start_line == 3
+    assert findings[0].message.contains("src/a.blood:3")
+    assert findings[0].message.contains("score_alpha")
+    assert findings[0].hint.contains("helper")
+}
+
+test "ON103 positive: same-file duplicates with different string and int literals" {
+    let src = """
+namespace demo
+
+priv fn format_alpha(xs: Vec<u64>, limit: u64) -> str {
+    let out: str = "alpha"
+    let count: u64 = 10
+    for x in xs {
+        if x > limit && count < 50 {
+            out.push("item_a")
+            count += 2
+        } else {
+            out.push("skip_a")
+        }
+    }
+    if count == 10 {
+        return "empty_a"
+    }
+    out
+}
+
+priv fn format_beta(xs: Vec<u64>, limit: u64) -> str {
+    let out: str = "beta"
+    let count: u64 = 99
+    for x in xs {
+        if x > limit && count < 200 {
+            out.push("item_b")
+            count += 7
+        } else {
+            out.push("skip_b")
+        }
+    }
+    if count == 99 {
+        return "empty_b"
+    }
+    out
+}
+"""
+    let asts: Vec<FileAst> = [parse_file("src/fmt.blood", src)]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.len() == 1
+    assert findings[0].code == "ON103"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].file == "src/fmt.blood"
+    assert findings[0].symbol == "format_beta"
+    assert findings[0].span.start_line == 20
+    assert findings[0].message.contains("src/fmt.blood:3")
+    assert findings[0].message.contains("format_alpha")
+    assert !findings[0].hint.is_empty()
+}
+
+test "ON103 negative: short identical functions under token threshold" {
+    let src = """
+namespace demo
+
+priv fn add_one(x: u64) -> u64 {
+    let y = x + 1
+    y * 2
+}
+
+priv fn bump_one(n: u64) -> u64 {
+    let m = n + 1
+    m * 2
+}
+"""
+    let asts: Vec<FileAst> = [parse_file("src/short.blood", src)]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.is_empty()
+}
+
+test "ON103 negative: structurally similar functions calling different methods" {
+    let src = """
+namespace demo
+
+priv fn collect_push(xs: Vec<u64>, limit: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let count: u64 = 0
+    for item in xs {
+        if item > limit && count < 100 {
+            out.push(item * 2 + 1)
+            count += 1
+        } else {
+            count += 3
+        }
+    }
+    if count == 0 {
+        return []
+    }
+    out
+}
+
+priv fn collect_pop(xs: Vec<u64>, limit: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let count: u64 = 0
+    for item in xs {
+        if item > limit && count < 100 {
+            out.pop(item * 2 + 1)
+            count += 1
+        } else {
+            count += 3
+        }
+    }
+    if count == 0 {
+        return []
+    }
+    out
+}
+"""
+    let asts: Vec<FileAst> = [parse_file("src/methods.blood", src)]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.is_empty()
+}
+
+test "ON103 negative: identical test blocks are skipped" {
+    let src = """
+namespace demo
+
+test "first identical test" {
+    let total: u64 = 0
+    let count: u64 = 0
+    for item in [1, 2, 3, 4] {
+        if item > 1 && count < 100 {
+            total += item * 2 + 1
+            count += 1
+        } else {
+            total += 3
+        }
+    }
+    assert total > 0
+    assert count > 0
+}
+
+test "second identical test" {
+    let total: u64 = 0
+    let count: u64 = 0
+    for item in [1, 2, 3, 4] {
+        if item > 1 && count < 100 {
+            total += item * 2 + 1
+            count += 1
+        } else {
+            total += 3
+        }
+    }
+    assert total > 0
+    assert count > 0
+}
+"""
+    let asts: Vec<FileAst> = [parse_file("src/tests.blood", src)]
+    let findings = check_duplicate_functions(asts, default_config())
+    assert findings.is_empty()
+}
