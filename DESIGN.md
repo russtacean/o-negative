@@ -21,7 +21,7 @@
 - **Definite fixes over subjective advice:** Avoid vague style or arbitrary line-count warnings that provoke pointless refactoring.
 - **Fail closed on unknown types:** Type-sensitive rules (`ON301`, `ON303`) only fire when intra-function local type tracking proves the receiver type.
 
-### Non-Goals (v1)
+### Non-Goals (v0.1)
 - **Not a typechecker or compiler replacement:** Operates on tokens, structural AST, an intra-function local type table, and a cross-file project index.
 - **Not a formatter or style cop:** Whitespace formatting, naming nitpicks, arbitrary file-line limits, and temporary syntax-migration lints are out of scope.
 
@@ -159,7 +159,7 @@ reason = "domain layer must stay pure and I/O-free"
 
 ---
 
-## 5. v1 Rule Catalog (20 Rules)
+## 5. v0.1 Rule Catalog (20 Rules)
 
 ### `ON1xx` — Structural Rot
 | Code | Slug | Default | Specification & Exclusions |
@@ -288,7 +288,7 @@ Run `oneg check --json --max-findings 20` on a deliberately messy Blood fixture 
 | **M3 — Rule Packs** | `rules/{complexity,safety,ownership,effects,arch_safety}.blood` + `index.blood` | All 20 rules pass positive & negative fixture suites; `oneg` passes on itself |
 | **M4 — Real-World Audit** | Run against external Blood repos; calibrate thresholds & eliminate false positives | `< 5%` warn false-positive rate, `< 500ms` scan time, zero parser crashes |
 
-### v1.1 / v2 Roadmap
-- **v1.1 — Compiler-Backed `blood map` Gates:** Opt-in `--with-blood-map` pass gating `cycles`, `shallow`, `one_caller_wrappers`, and `wrapper_ratio` from `blood --json map --smells --deps`.
-- **v1.1 — Safe `--fix` / `--fix --dry-run`:** Mechanical autofixes for `ON302` and `ON304`.
-- **v2 — Extended Checks:** Sub-function sliding-window clone detection, `silent_clone_lookup` (`get` → `get_view`), signed-to-unsigned cast clamping, and unbounded recursion analysis.
+### v0.2 / v0.3 Roadmap
+- **v0.2 — Compiler-Backed `blood map` Gates:** Opt-in `--with-blood-map` pass gating `cycles`, `shallow`, `one_caller_wrappers`, and `wrapper_ratio` from `blood --json map --smells --deps`.
+- **v0.2 — Safe `--fix` / `--fix --dry-run`:** Mechanical autofixes for `ON302` and `ON304`.
+- **v0.3 — Extended Checks:** Sub-function sliding-window clone detection, `silent_clone_lookup` (`get` → `get_view`), signed-to-unsigned cast clamping, and unbounded recursion analysis.
