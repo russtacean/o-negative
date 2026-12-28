@@ -36,7 +36,9 @@ pub fn load_order(p: str) -> str needs { std.sys.Fs } {
     assert findings[0].severity == Severity.Warn
     assert findings[0].hint == "domain layer must stay pure and I/O-free"
     assert findings[0].span.start_line == 3
+    assert findings[0].symbol == "load_order"
     assert findings[1].span.start_line == 4
+    assert findings[1].symbol == "load_order"
 
     let rooted_cfg = make_boundary_config()
     rooted_cfg.root_dir = .Some("/repo")
@@ -45,6 +47,8 @@ pub fn load_order(p: str) -> str needs { std.sys.Fs } {
     assert abs_findings.len() == 2
     assert abs_findings[0].file == "/repo/src/domain/order.blood"
     assert abs_findings[0].code == "ON501"
+    assert abs_findings[0].symbol == "load_order"
+    assert abs_findings[1].symbol == "load_order"
 }
 
 test "ON501 positive: wildcard forbid matches nested package paths" {
@@ -61,8 +65,11 @@ pub fn query() {
     let findings = run_boundaries(move ast, make_boundary_config())
     assert findings.len() == 3
     assert findings[0].hint == "domain layer must stay pure and I/O-free"
+    assert findings[0].symbol == "query"
     assert findings[1].span.start_line == 5
+    assert findings[1].symbol == "query"
     assert findings[2].span.start_line == 6
+    assert findings[2].symbol == "query"
 }
 
 test "ON501 negative: non-matching from glob emits no findings" {
@@ -149,6 +156,70 @@ pub fn closure_shadow(xs: Vec<str>) -> Vec<u64> {
 }
 """
     let ast = parse_file("src/domain/binders.blood", src)
+    let findings = run_boundaries(move ast, make_boundary_config())
+    assert findings.is_empty()
+}
+
+test "ON501 positive: loop generic type args do not suppress forbidden package calls" {
+    let src = """
+namespace domain.loop_check
+
+pub fn run_query() {
+    loop (m: Map<str, sql.Row> = Map.new()) {
+        sql.exec("SELECT 1")
+        break
+    }
+}
+"""
+    let ast = parse_file("src/domain/loop_check.blood", src)
+    let findings = run_boundaries(move ast, make_boundary_config())
+    assert findings.len() == 2
+    assert findings[0].code == "ON501"
+    assert findings[0].symbol == "run_query"
+    assert findings[0].span.start_line == 4
+    assert findings[1].code == "ON501"
+    assert findings[1].symbol == "run_query"
+    assert findings[1].span.start_line == 5
+}
+
+test "ON501 negative: wildcard closure param does not prevent shadowing subsequent param" {
+    let src = """
+namespace domain.binders
+
+pub fn closure_after_wildcard(xs: Vec<(u64, str)>) {
+    xs.for_each { _, sql => sql.len() }
+}
+"""
+    let ast = parse_file("src/domain/binders.blood", src)
+    let findings = run_boundaries(move ast, make_boundary_config())
+    assert findings.is_empty()
+}
+
+test "ON501 positive: flags forbidden package call inside test block" {
+    let src = """
+namespace domain.order
+
+test "domain test touches sql" {
+    sql.exec("SELECT 1")
+}
+"""
+    let ast = parse_file("src/domain/order_tests.blood", src)
+    let findings = run_boundaries(move ast, make_boundary_config())
+    assert findings.len() == 1
+    assert findings[0].code == "ON501"
+    assert findings[0].symbol == "domain test touches sql"
+    assert findings[0].span.start_line == 4
+}
+
+test "ON501 negative: exact forbid does not match sibling prefix path" {
+    let src = """
+namespace domain.order
+
+pub fn sibling_prefix() {
+    std.sys.FsSys.open()
+}
+"""
+    let ast = parse_file("src/domain/order.blood", src)
     let findings = run_boundaries(move ast, make_boundary_config())
     assert findings.is_empty()
 }

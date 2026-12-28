@@ -386,34 +386,27 @@ priv fn check_on503_body(mut ctx: FileContext, item_name: str, body: TokenRange)
     }
 }
 
-priv struct ConcurrencyBody {
-    name: str
-    range: TokenRange
-}
-
-priv fn concurrency_body_range(tokens: Vec<Token>, item: Item) -> Option<ConcurrencyBody> {
-    match item {
-        .Fn(f) => {
-            let .Some(body) = f.body else { return .None }
-            let .Some(range) = inner_body_range(tokens, body) else { return .None }
-            .Some(ConcurrencyBody { name: f.name.clone(), range: range })
-        }
-        .Test(t) => {
-            let .Some(body) = t.body else { return .None }
-            let .Some(range) = inner_body_range(tokens, body) else { return .None }
-            .Some(ConcurrencyBody { name: t.name.clone(), range: range })
-        }
-        _ => .None
-    }
+priv fn check_concurrency_body(mut ctx: FileContext, item_name: str, body: TokenRange) {
+    let .Some(range) = inner_body_range(ctx.ast.tokens, body) else { return }
+    check_on502_body(mut ctx, item_name, range)
+    check_on503_body(mut ctx, item_name, range)
 }
 
 /// Evaluates `ON502` (`blocking_in_lock`) and `ON503` (`blocking_in_defer`) on `ctx`.
 priv fn run_concurrency_rules(mut ctx: FileContext) {
-    let n = ctx.ast.items.len()
-    for i in 0..n {
-        if concurrency_body_range(ctx.ast.tokens, ctx.ast.items[i]) is .Some(body) {
-            check_on502_body(mut ctx, body.name, body.range)
-            check_on503_body(mut ctx, body.name, body.range)
+    for item in ctx.ast.items {
+        match item {
+            .Fn(f) => {
+                if f.body is .Some(body) {
+                    check_concurrency_body(mut ctx, f.name, body)
+                }
+            }
+            .Test(t) => {
+                if t.body is .Some(body) {
+                    check_concurrency_body(mut ctx, t.name, body)
+                }
+            }
+            .Decl(_) => ()
         }
     }
 }

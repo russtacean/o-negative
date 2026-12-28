@@ -127,16 +127,57 @@ priv fn draw_glob_pattern(mut t: std.Tape) -> str {
     out
 }
 
-priv fn draw_glob_path(mut t: std.Tape) -> str {
-    let out = draw_dot_slash_prefix(mut t)
-    let len = t.uint_span(0, 12)
-    let alphabet = "ab/."
+priv fn draw_glob_chars(mut t: std.Tape, alphabet: str, max_len: u64) -> str {
+    let len = t.uint_span(0, max_len)
+    let out: str = ""
     for _ in 0..len {
         let idx = t.pick(alphabet.len())
         let ch: view str = alphabet[idx..(idx + 1)]
         out.push(ch)
     }
     out
+}
+
+priv fn draw_glob_path(mut t: std.Tape) -> str {
+    let out = draw_dot_slash_prefix(mut t)
+    out.push(draw_glob_chars(mut t, "ab/.", 12))
+    out
+}
+
+priv fn draw_glob_slashless_pattern(mut t: std.Tape) -> str {
+    let count = t.uint_span(0, 6)
+    let out: str = ""
+    for _ in 0..count {
+        let piece = match t.pick(6) {
+            0 => "a"
+            1 => "b"
+            2 => "."
+            3 => "*"
+            4 => "?"
+            _ => "**"
+        }
+        out.push(piece)
+    }
+    out
+}
+
+priv fn draw_glob_dir_prefix(mut t: std.Tape) -> str {
+    match t.pick(3) {
+        0 => "src"
+        1 => "a/b"
+        _ => "pkg/sub"
+    }
+}
+
+priv fn glob_pbt_starts_with_doublestar_slash(pat: view str) -> bool {
+    let rest: view str = pat
+    while rest.starts_with("**") {
+        if rest.starts_with("**/") {
+            return true
+        }
+        rest = rest[2..]
+    }
+    false
 }
 
 priv fn draw_glob_case(mut t: std.Tape) -> GlobCase {
@@ -176,7 +217,7 @@ test "glob_matches supports *, **, ?, and basename matching" {
 
 test "pbt: glob_matches matches recursive reference oracle" (seed: u64) {
     verify.compare(
-        verify.TrialOptions { seed: seed, trials: 40, name: "glob_matches_vs_oracle" }
+        verify.TrialOptions { seed: seed, trials: 50, name: "glob_matches_vs_oracle" }
         { mut t => draw_glob_case(mut t) }
         { c => glob_matches(c.pat, c.path) }
         { c => ref_glob_matches(c.pat, c.path) }
@@ -184,11 +225,54 @@ test "pbt: glob_matches matches recursive reference oracle" (seed: u64) {
 }
 
 test "pbt: glob_matches is reflexive on literals and invariant under leading ./" (seed: u64) {
-    verify.property(verify.TrialOptions { seed: seed, trials: 40, name: "glob_matches_properties" }) { mut t =>
+    verify.property(verify.TrialOptions { seed: seed, trials: 50, name: "glob_matches_properties" }) { mut t =>
         let c = draw_glob_case(mut t)
         let direct = glob_matches(c.pat, c.path)
-        let prefixed = glob_matches("././${c.pat}", "././${c.path}")
         let lit = draw_glob_path(mut t)
-        direct == prefixed && glob_matches(lit, lit)
+        glob_matches("./${c.pat}", c.path) == direct
+            && glob_matches(c.pat, "./${c.path}") == direct
+            && glob_matches("././${c.pat}", c.path) == direct
+            && glob_matches("././${c.pat}", "././${c.path}") == direct
+            && glob_matches(lit, lit)
+    }
+}
+
+priv fn draw_glob_single_char(mut t: std.Tape) -> str {
+    let ascii = "ab./0*?_"
+    let idx = t.pick(ascii.len())
+    let ch: view str = ascii[idx..(idx + 1)]
+    ch.to_owned()
+}
+
+test "pbt: glob_matches satisfies wildcard, basename, and slash-scoping laws" (seed: u64) {
+    verify.property(verify.TrialOptions { seed: seed, trials: 50, name: "glob_matches_algebraic_laws" }) { mut t =>
+        let c = draw_glob_case(mut t)
+        let seg = draw_glob_chars(mut t, "ab/.", 10)
+        let star_str = "*"
+        let star_view: view str = star_str[..]
+        let seg_view: view str = seg[..]
+
+        let single_ch = draw_glob_single_char(mut t)
+        let single_ok = glob_matches("?", single_ch) == (single_ch != "/")
+            && glob_matches("dir/?", "dir/$single_ch") == (single_ch != "/")
+
+        let pat_no_slash = draw_glob_slashless_pattern(mut t)
+        let base = draw_glob_chars(mut t, "ab.", 8)
+        let dir = draw_glob_dir_prefix(mut t)
+        let basename_law = !glob_matches(pat_no_slash, base) || glob_matches(pat_no_slash, "$dir/$base")
+
+        let pat_stripped: view str = ref_strip_dot_slash(c.pat)
+        let slash_law = if pat_stripped.contains("/") && !glob_pbt_starts_with_doublestar_slash(pat_stripped) {
+            !glob_matches(c.pat, base)
+        } else {
+            true
+        }
+
+        glob_matches("**", c.path)
+            && glob_dp_match(star_view, seg_view) == !seg.contains("/")
+            && glob_matches("dir/*", "dir/$seg") == !seg.contains("/")
+            && single_ok
+            && basename_law
+            && slash_law
     }
 }

@@ -267,3 +267,45 @@ priv fn shadow_all(
     assert lookup_local_type(lt, "keep") == KnownType.Str
     assert lookup_local_type(lt, "field") == KnownType.Str
 }
+
+test "collect_local_types ignores generic type args in loop binders and catch arms" {
+    let src = """
+namespace sample
+
+priv fn loop_and_catch(keep: str) {
+    loop (m: Map<str, sql.Row> = Map.new(), i: u64 = 0) {
+        let _ = m
+        break
+    }
+    loop (a = x < y, b = 1) {
+        let _ = a
+        let _ = b
+        break
+    }
+    let _ = load() catch { NotFound => 0 }
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "keep") == KnownType.Str
+    assert lt.types.contains("m")
+    assert lt.types.contains("i")
+    assert lt.types.contains("a")
+    assert lt.types.contains("b")
+    assert !lt.types.contains("sql")
+    assert !lt.types.contains("Row")
+    assert !lt.types.contains("Map")
+    assert !lt.types.contains("NotFound")
+}
+
+test "collect_local_types poisons closure params following wildcard underscore" {
+    let src = """
+namespace sample
+
+priv fn closure_after_wildcard(s: str, xs: Vec<(u64, u64)>) {
+    xs.for_each { _, s => s }
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "s") == KnownType.Unknown
+    assert !lt.types.contains("_")
+}

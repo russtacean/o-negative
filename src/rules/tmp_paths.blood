@@ -8,6 +8,12 @@ priv struct FsProvideKind {
     has_mock: bool
 }
 
+@derive(Copy, Eq)
+priv struct FsProvideSpan {
+    range: TokenRange
+    kind: FsProvideKind
+}
+
 priv fn is_host_fs_leaf(leaf: view str) -> bool {
     match leaf {
         "SystemFs" | "Host" | "FsSys" | "Libc" => true
@@ -82,29 +88,49 @@ priv fn should_skip_tmp_literal(tokens: Vec<Token>, idx: u64, body_start: u64, l
     is_tmp_inspection_context(tokens, idx, body_start, limit)
 }
 
-priv fn check_test_tmp_paths(mut ctx: FileContext, t: TestItem) {
-    let .Some(body) = t.body else { return }
-    let host_ranges: Vec<TokenRange> = []
-    let mock_ranges: Vec<TokenRange> = []
-    for block in find_provide_blocks(ctx.ast.tokens, body) {
+priv fn collect_fs_provide_spans(tokens: Vec<Token>, body: TokenRange) -> Vec<FsProvideSpan> {
+    let spans: Vec<FsProvideSpan> = []
+    for block in find_provide_blocks(tokens, body) {
         let .Some(body_range) = block.body_range else { continue }
         let kind = classify_fs_provide_layers(block.layers)
-        if kind.has_host {
-            host_ranges.push(body_range)
-        }
-        if kind.has_mock {
-            mock_ranges.push(body_range)
+        if kind.has_host || kind.has_mock {
+            spans.push(FsProvideSpan { range: body_range, kind: kind })
         }
     }
-    if host_ranges.is_empty() {
+    spans
+}
+
+priv fn is_host_fs_active_at(idx: u64, spans: Vec<FsProvideSpan>) -> bool {
+    let best_width: u64 = 0
+    let best_kind: Option<FsProvideKind> = .None
+    for s in spans {
+        if idx < s.range.start || idx >= s.range.end {
+            continue
+        }
+        let width = s.range.end - s.range.start
+        if best_kind.is_none() || width < best_width {
+            best_width = width
+            best_kind = .Some(s.kind)
+        }
+    }
+    if best_kind is .Some(kind) {
+        return kind.has_host && !kind.has_mock
+    }
+    false
+}
+
+priv fn check_test_tmp_paths(mut ctx: FileContext, t: TestItem) {
+    let .Some(body) = t.body else { return }
+    let fs_spans = collect_fs_provide_spans(ctx.ast.tokens, body)
+    let has_host = fs_spans.any { s => s.kind.has_host && !s.kind.has_mock }
+    if !has_host {
         return
     }
     let limit = clamp_tok_end(ctx.ast.tokens, body.end)
     let i = body.start
     while i < limit {
         if ctx.ast.tokens[i].kind == TokenKind.StrLit
-            && in_any_token_range(i, host_ranges)
-            && !in_any_token_range(i, mock_ranges) {
+            && is_host_fs_active_at(i, fs_spans) {
             let unquoted = unquote_str_lit(ctx.ast.tokens[i].text)
             if !should_skip_tmp_literal(ctx.ast.tokens, i, body.start, limit, unquoted) {
                 let span = ctx.ast.tokens[i].span

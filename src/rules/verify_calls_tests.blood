@@ -4,7 +4,10 @@ priv fn run_verify_calls(src: str, code: str) -> Vec<Finding> {
     let ast = parse_file("sample_tests.blood", src)
     let ctx = new_file_context(move ast)
     run_verify_and_sleep_rules(mut ctx)
-    [f.clone() for f in ctx.findings if f.code == code]
+    for f in ctx.findings {
+        assert f.code == code
+    }
+    ctx.findings
 }
 
 // --- ON205: unasserted_verify_call ---
@@ -213,6 +216,80 @@ test "consumed by verify helpers" {
     assert hits.is_empty()
 }
 
+test "ON205 negative: allows assert containing inline if-else referencing verify result" {
+    let src = """
+namespace sample
+
+test "assert with inline if-else" {
+    let r = verify.simulate(cfg)
+    assert if fast { a } else { b } == r.steps
+    assert if fast { a } else { b } == verify.simulate(cfg).steps
+}
+"""
+    let hits = run_verify_calls(src, "ON205")
+    assert hits.is_empty()
+}
+
+test "ON205 positive: flags if verify call followed by else-if with is pattern" {
+    let src = """
+namespace sample
+
+test "if body not trailing closure" {
+    if verify.simulate(cfg) {
+        do_something()
+    } else if other is .Ok(_) {
+        do_other()
+    }
+}
+"""
+    let hits = run_verify_calls(src, "ON205")
+    assert hits.len() == 1
+    assert hits[0].span.start_line == 4
+    assert hits[0].symbol == "if body not trailing closure"
+}
+
+test "ON205 positive: flags non-is if condition on verify call" {
+    let src = """
+namespace sample
+
+test "if condition without is" {
+    if model.try_explore(opts).steps > 0 {
+        do_something()
+    }
+}
+"""
+    let hits = run_verify_calls(src, "ON205")
+    assert hits.len() == 1
+    assert hits[0].span.start_line == 4
+}
+
+test "ON205 positive: field access with same name does not satisfy bound verify result" {
+    let src = """
+namespace sample
+
+test "field name collision" {
+    let res = verify.simulate(cfg)
+    other.res.assert_ok()
+}
+"""
+    let hits = run_verify_calls(src, "ON205")
+    assert hits.len() == 1
+    assert hits[0].span.start_line == 4
+}
+
+test "ON205 and ON206 negative: ignores verify calls and sleep outside test blocks" {
+    let src = """
+namespace sample
+
+priv fn helper() {
+    verify.simulate(cfg)
+    std.tasks.sleep(10)
+}
+"""
+    let hits = run_verify_calls(src, "ON205")
+    assert hits.is_empty()
+}
+
 // --- ON206: wall_clock_sleep_in_test ---
 
 test "ON206 positive: flags std.tasks.sleep without Tasks.Deterministic" {
@@ -294,4 +371,19 @@ test "mixed deterministic and wall clock sleep" {
     assert hits.len() == 1
     assert hits[0].severity == Severity.Advice
     assert hits[0].span.start_line == 7
+}
+
+test "ON206 negative: allows sleep under Tasks.Deterministic builder call" {
+    let src = """
+namespace sample
+
+test "seeded deterministic sleep" {
+    provide { std.tasks.Tasks.Deterministic.with_seed(1) } {
+        std.tasks.sleep(10)
+    }
+    assert 1 == 1
+}
+"""
+    let hits = run_verify_calls(src, "ON206")
+    assert hits.is_empty()
 }

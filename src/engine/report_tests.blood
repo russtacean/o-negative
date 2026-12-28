@@ -89,6 +89,40 @@ test "format_text_report includes compact lines and truncation footer" {
     assert text.contains("src/parser.blood:142:1: warn[ON101] cognitive_complexity: `parse_expr` has cognitive complexity 24 (max 20)\n")
     assert text.contains("  hint: extract helper\n")
     assert text.contains("... (showing 1 of 5 findings; pass --max-findings 0 to show all)\n")
+
+    // Empty findings with no truncation yields empty output
+    let empty_summary = ReportSummary {
+        files: 1
+        warnings: 0
+        advice: 0
+        suppressed: 0
+        shown: 0
+        truncated: 0
+    }
+    assert format_text_report([], empty_summary) == ""
+
+    // Advice severity, empty hint, and truncated == 0 omit hint line and footer
+    let adv = make_report_test_finding(
+        .ON403
+        "src/t_tests.blood"
+        3
+        2
+        "reads config"
+        "test provides live layer"
+        ""
+    )
+    let adv_summary = ReportSummary {
+        files: 1
+        warnings: 0
+        advice: 1
+        suppressed: 0
+        shown: 1
+        truncated: 0
+    }
+    let adv_text = format_text_report([adv], adv_summary)
+    assert adv_text == "src/t_tests.blood:3:2: advice[ON403] live_layer_in_test: test provides live layer\n"
+    assert !adv_text.contains("  hint:")
+    assert !adv_text.contains("...")
 }
 
 test "format_json_report emits schema_version 1 with escaping and truncation counts" {
@@ -110,8 +144,7 @@ test "format_json_report emits schema_version 1 with escaping and truncation cou
         truncated: 3
     }
     let json = format_json_report([f], summary, false)
-    let raw = std.bytes.of_str(json)
-    let root = std.json.Cursor.new(raw)
+    let root = std.json.Cursor.new(json)
     assert root.field("schema_version")?.as_u64()? == 1
     assert !root.field("ok")?.as_bool()?
 
@@ -138,9 +171,32 @@ test "format_rules_text, format_rules_json, and format_explain_text" {
     assert rt.contains("ON503")
 
     let rj = format_rules_json(rules)
-    assert rj.contains("\"schema_version\": 1")
-    assert rj.contains("\"code\": \"ON101\"")
-    assert rj.contains("\"slug\": \"blocking_in_defer\"")
+    let root = std.json.Cursor.new(rj)
+    assert root.field("schema_version")?.as_u64()? == 1
+    let rules_cur = root.field("rules")?
+    let count: u64 = 0
+    let first_code = ""
+    let first_slug = ""
+    let last_code = ""
+    let last_slug = ""
+    while rules_cur.next_elem()? is .Some(item) {
+        let code = item.field("code")?.as_str()?
+        let slug = item.field("slug")?.as_str()?
+        let grp = item.field("group")?.as_str()?
+        let sev = item.field("default_severity")?.as_str()?
+        let summary = item.field("summary")?.as_str()?
+        assert !code.is_empty() && !slug.is_empty() && !grp.is_empty() && !sev.is_empty() && !summary.is_empty()
+        if count == 0 {
+            first_code = code.clone()
+            first_slug = slug.clone()
+        }
+        last_code = code.clone()
+        last_slug = slug.clone()
+        count += 1
+    }
+    assert count == 19
+    assert first_code == "ON101" && first_slug == "cognitive_complexity"
+    assert last_code == "ON503" && last_slug == "blocking_in_defer"
 
     let .Some(on101) = find_rule("ON101") else {
         assert false

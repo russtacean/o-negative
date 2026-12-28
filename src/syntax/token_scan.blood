@@ -214,32 +214,6 @@ priv fn find_matching_brace_in(tokens: Vec<Token>, open_idx: u64, limit: u64) ->
     find_matching_delim_in(tokens, open_idx, limit, .LBrace, .RBrace)
 }
 
-/// Given the index of `{`, returns the index of the matching `}`, or `tokens.len() - 1` if unclosed.
-priv fn find_matching_brace(tokens: Vec<Token>, open_idx: u64) -> u64 {
-    if tokens.is_empty() {
-        return 0
-    }
-    let last = tokens.len() - 1
-    if open_idx >= last || tokens[open_idx].kind != TokenKind.LBrace {
-        return last
-    }
-    let found = find_matching_brace_in(tokens, open_idx, tokens.len())
-    if found >= tokens.len() { last } else { found }
-}
-
-/// Given the index of `(`, returns the index of the matching `)`, or `tokens.len() - 1` if unclosed.
-priv fn find_matching_paren(tokens: Vec<Token>, open_idx: u64) -> u64 {
-    if tokens.is_empty() {
-        return 0
-    }
-    let last = tokens.len() - 1
-    if open_idx >= last || tokens[open_idx].kind != TokenKind.LParen {
-        return last
-    }
-    let found = find_matching_paren_in(tokens, open_idx, tokens.len())
-    if found >= tokens.len() { last } else { found }
-}
-
 /// Given the index of `(` within `[0, limit)`, returns the matching `)` index or `min(limit, tokens.len())` if unclosed.
 priv fn find_matching_paren_in(tokens: Vec<Token>, open_idx: u64, limit: u64) -> u64 {
     find_matching_delim_in(tokens, open_idx, limit, .LParen, .RParen)
@@ -374,32 +348,28 @@ priv fn skip_generics_in(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
     if depth == 0 { pos } else { start }
 }
 
-priv fn dotted_path_leaf_view(path: str, followed_by_paren: bool) -> view str {
-    let n = path.len()
+/// Returns the zero-alloc provider leaf name for a parsed `provide` layer entry.
+priv fn provide_entry_leaf(entry: ProvideLayerEntry) -> view str {
+    let n = entry.path.len()
     let prev_dot: Option<u64> = .None
     let last_dot: Option<u64> = .None
     for i in 0..n {
-        if path.byte(i) == '.' {
+        if entry.path.byte(i) == '.' {
             prev_dot = last_dot
             last_dot = .Some(i)
         }
     }
     if last_dot is .Some(d) {
-        if followed_by_paren && d + 1 < n && is_ascii_lower(path.byte(d + 1)) {
+        if entry.followed_by_paren && d + 1 < n && is_ascii_lower(entry.path.byte(d + 1)) {
             let seg_start = if prev_dot is .Some(p) { p + 1 } else { 0 }
-            let seg: view str = path[seg_start..d]
+            let seg: view str = entry.path[seg_start..d]
             return seg
         }
-        let tail: view str = path[(d + 1)..n]
+        let tail: view str = entry.path[(d + 1)..n]
         return tail
     }
-    let full: view str = path[0..n]
+    let full: view str = entry.path[0..n]
     full
-}
-
-/// Returns the zero-alloc provider leaf name for a parsed `provide` layer entry.
-priv fn provide_entry_leaf(entry: ProvideLayerEntry) -> view str {
-    dotted_path_leaf_view(entry.path, entry.followed_by_paren)
 }
 
 priv fn skip_provide_chain_tail(tokens: Vec<Token>, mut pos: u64, limit: u64) {

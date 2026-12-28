@@ -177,3 +177,64 @@ test "dot segments" {
     let hits = run_tmp_paths(src)
     assert hits.is_empty()
 }
+
+test "ON204 positive: flags /tmp/ when inner SystemFs overrides outer MemFs or non-FS provide nests under Host" {
+    let src = """
+namespace sample
+
+test "nested fs override" {
+    provide { std.sys.MemFs } {
+        provide { std.sys.SystemFs } {
+            std.sys.write_text("/tmp/nested.txt", "x")
+        }
+    }
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Fixed } {
+            let p = "/tmp/under_clock.txt"
+            assert p.len() > 0
+        }
+    }
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.len() == 2
+    assert hits[0].code == "ON204"
+    assert hits[0].span.start_line == 6
+    assert hits[1].code == "ON204"
+    assert hits[1].span.start_line == 11
+}
+
+test "ON204 positive: flags hash-delimited raw /tmp/ string under Host" {
+    let src = """
+namespace sample
+
+test "hash raw tmp path" {
+    provide { std.sys.Host } {
+        let p = r#"/tmp/hash_raw.txt"#
+        assert p.len() > 0
+    }
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.len() == 1
+    assert hits[0].code == "ON204"
+    assert hits[0].span.start_line == 5
+}
+
+test "ON204 negative: skips LHS equality comparisons and combined Host plus MemFs provide" {
+    let src = """
+namespace sample
+
+test "lhs compare and combined provide" {
+    provide { std.sys.SystemFs } {
+        assert "/tmp/exact" == p
+        assert "/tmp/other" != p
+    }
+    provide { std.sys.Host, std.sys.MemFs } {
+        std.sys.write_text("/tmp/mocked.txt", "ok")
+    }
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.is_empty()
+}

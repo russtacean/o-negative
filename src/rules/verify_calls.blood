@@ -315,32 +315,34 @@ priv fn is_verify_expr_continuation(tokens: Vec<Token>, prev_idx: u64, next_idx:
 
 priv fn find_preceding_verify_kw(tokens: Vec<Token>, start_bound: u64, pos: u64) -> Option<Keyword> {
     let d = DelimDepth {}
+    let fallback: Option<Keyword> = .None
     let k = pos
     while k > start_bound {
         k -= 1
         if delim_depth_is_zero(d) && !is_verify_expr_continuation(tokens, k, k + 1) {
-            return .None
+            return fallback
         }
         let step = step_back_delim(tokens[k].kind, mut d)
         if step == BackStep.Inside {
             continue
         }
         if step == BackStep.UnmatchedLBrace {
-            return .None
+            return fallback
         }
         match tokens[k].kind {
-            .Semi | .Eq => return .None
+            .Semi | .Eq => return fallback
             _ => ()
         }
         if is_prev_dot(tokens, k, start_bound) {
             continue
         }
         match tokens[k].kw {
-            .Assert | .Match | .If => return .Some(tokens[k].kw)
+            .Assert | .Match => return .Some(tokens[k].kw)
+            .If => fallback = .Some(.If)
             _ => ()
         }
     }
-    .None
+    fallback
 }
 
 priv fn has_following_is(tokens: Vec<Token>, after_expr: u64, limit: u64) -> bool {
@@ -454,12 +456,13 @@ priv fn verify_call_is_consumed(
     tokens: Vec<Token>
     body_start: u64
     call_start: u64
+    raw_after: u64
     after: u64
     limit: u64
 ) -> bool {
     if is_nested_in_arg_or_list(tokens, body_start, call_start)
         || chain_has_verify_assert(tokens, after, limit)
-        || preceding_verify_kw_consumes(tokens, body_start, call_start, after, limit) {
+        || preceding_verify_kw_consumes(tokens, body_start, call_start, raw_after, limit) {
         return true
     }
     match find_let_binding(tokens, body_start, call_start, false) {
@@ -478,7 +481,7 @@ priv fn check_test_verify_calls(mut ctx: FileContext, t: TestItem) {
             let close_paren = find_matching_paren_in(ctx.ast.tokens, open_paren, limit)
             let raw_after = if close_paren < limit { close_paren + 1 } else { limit }
             let after = skip_trailing_closure(ctx.ast.tokens, raw_after, limit)
-            if !verify_call_is_consumed(ctx.ast.tokens, body.start, i, after, limit) {
+            if !verify_call_is_consumed(ctx.ast.tokens, body.start, i, raw_after, after, limit) {
                 let label = verify_call_label(ctx.ast.tokens, i)
                 let span = merge_span(ctx.ast.tokens[i].span, tok_span(ctx.ast.tokens, close_paren))
                 emit(

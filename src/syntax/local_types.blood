@@ -289,20 +289,45 @@ priv fn poison_destructuring_let(tokens: Vec<Token>, start: u64, limit: u64, mut
     pos
 }
 
+priv fn is_loop_binder_at(tokens: Vec<Token>, pos: u64, end: u64) -> bool {
+    pos + 1 < end
+        && tokens[pos].kind == TokenKind.Ident
+        && tokens[pos].kw == Keyword.None
+        && (tokens[pos + 1].kind == TokenKind.Colon || tokens[pos + 1].kind == TokenKind.Eq)
+}
+
+priv fn step_loop_binder_depth(k: TokenKind, in_init: bool, mut d: DelimDepth, mut angle: u64) {
+    if in_init {
+        step_delim_depth(k, mut d)
+    } else {
+        step_closure_type_depth(k, mut d, mut angle)
+    }
+}
+
 priv fn poison_loop_binders(tokens: Vec<Token>, start: u64, end: u64, mut types: Map<str, KnownType>) {
     let pos = start
     let d = DelimDepth {}
+    let angle: u64 = 0
     let at_seg = true
+    let in_init = false
     while pos < end {
         let k = tokens[pos].kind
-        if at_seg && k == TokenKind.Ident && tokens[pos].kw == Keyword.None {
-            record_local_type(mut types, tokens[pos].text, .Unknown)
+        if at_seg && is_loop_binder_at(tokens, pos, end) {
+            if tokens[pos].text != "_" {
+                record_local_type(mut types, tokens[pos].text, .Unknown)
+            }
             at_seg = false
         }
-        if k == TokenKind.Comma && delim_depth_is_zero(d) {
+        let at_top = delim_depth_is_zero(d) && angle == 0
+        if at_top && k == TokenKind.Comma {
             at_seg = true
+            in_init = false
+            angle = 0
+        } else if at_top && k == TokenKind.Eq {
+            in_init = true
+            at_seg = false
         } else {
-            step_delim_depth(k, mut d)
+            step_loop_binder_depth(k, in_init, mut d, mut angle)
         }
         pos += 1
     }
@@ -372,7 +397,10 @@ priv fn find_closure_arrow(tokens: Vec<Token>, start: u64, limit: u64) -> Option
         if is_tok_kw(tokens, pos, .Mut) || is_tok_kw(tokens, pos, .Move) {
             pos += 1
         }
-        if pos >= limit || tokens[pos].kind != TokenKind.Ident || tokens[pos].kw != Keyword.None {
+        if pos >= limit
+            || tokens[pos].kind != TokenKind.Ident
+            || tokens[pos].kw != Keyword.None
+            || starts_with_ascii_upper(tokens[pos].text) {
             return .None
         }
         pos += 1
@@ -400,8 +428,10 @@ priv fn poison_closure_params(tokens: Vec<Token>, start: u64, arrow_idx: u64, mu
         if is_tok_kw(tokens, pos, .Mut) || is_tok_kw(tokens, pos, .Move) {
             pos += 1
         }
-        if pos < arrow_idx && tokens[pos].kind == TokenKind.Ident && tokens[pos].text != "_" {
-            record_local_type(mut types, tokens[pos].text, .Unknown)
+        if pos < arrow_idx && tokens[pos].kind == TokenKind.Ident {
+            if tokens[pos].text != "_" {
+                record_local_type(mut types, tokens[pos].text, .Unknown)
+            }
             pos += 1
         }
         if pos < arrow_idx && tokens[pos].kind == TokenKind.Colon {

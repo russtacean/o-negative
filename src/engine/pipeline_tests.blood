@@ -319,8 +319,7 @@ test "pipeline: suppression, per-file-ignores, deny promotion, truncation, and v
     assert emitted[1].severity == Severity.Advice
 
     let json = format_json_report(move emitted, summary, ok)
-    let raw = std.bytes.of_str(json)
-    let root = std.json.Cursor.new(raw)
+    let root = std.json.Cursor.new(json)
 
     assert root.field("schema_version")?.as_u64()? == 1
     assert !root.field("ok")?.as_bool()?
@@ -381,4 +380,118 @@ pub fn clear_only(mut s: str) {
     assert !strict_ok
     assert strict_summary.warnings == 0
     assert strict_summary.advice == 1
+}
+
+priv fn make_pipeline_test_finding(
+    rule: RuleId
+    file: str
+    line: u64
+    col: u64
+    symbol: str
+    message: str
+    hint: str
+) -> Finding {
+    make_finding(
+        rule
+        file
+        Span { start_line: line, start_col: col, end_line: line, end_col: col + 5 }
+        symbol
+        message
+        hint
+    )
+}
+
+test "check_sources evaluates suppressions, config allow/deny, and diff filtering" {
+    let src_a = "namespace demo\n// oneg: allow(ON101)\npub fn a() -> u64 { 1 }\n// oneg: allow(*) -- blanket\npub fn b() -> u64 { 2 }\n"
+    let src_b = "namespace demo\n// oneg: allow(ON102) -- unused\npub fn c() -> u64 { 3 }\n"
+    let ast_a = parse_file("src/a.blood", src_a)
+    let ast_b = parse_file("src/b.blood", src_b)
+
+    let cfg = default_config()
+    let (findings_all, sup_all) = check_sources([ast_a.clone(), ast_b.clone()], cfg, .None)
+    assert sup_all == 0
+    // a.blood has ON201 (missing reason), ON202 (blanket), ON203 (unused ON101)
+    // b.blood has ON203 (unused ON102)
+    assert findings_all.len() == 4
+
+    // Filter with --diff changed_files containing only src/b.blood
+    let changed: Set<str> = Set.new()
+    let _ = changed.insert("src/b.blood")
+    let (findings_diff, _) = check_sources([ast_a.clone(), ast_b.clone()], cfg, .Some(changed))
+    assert findings_diff.len() == 1
+    assert findings_diff[0].file == "src/b.blood"
+    assert findings_diff[0].code == "ON203"
+
+    // Allow ON203 via config
+    let cfg_allow = default_config()
+    cfg_allow.allow.push(.Rule(.ON203))
+    let (findings_allowed, _) = check_sources([ast_a.clone(), ast_b.clone()], cfg_allow, .None)
+    assert findings_allowed.len() == 2
+    for f in findings_allowed {
+        assert f.code != "ON203"
+    }
+
+    // CLI --deny on ON203 overrides cfg.allow on ON203 post-suppression
+    let cfg_cli_override = default_config()
+    cfg_cli_override.allow.push(.Rule(.ON203))
+    cfg_cli_override.cli_deny.push(.Rule(.ON203))
+    let (findings_override, _) = check_sources([ast_a, ast_b], cfg_cli_override, .None)
+    assert findings_override.len() == 4
+    let on203_count: u64 = 0
+    for f in findings_override {
+        if f.code == "ON203" {
+            assert f.severity == Severity.Warn
+            on203_count += 1
+        }
+    }
+    assert on203_count == 2
+}
+
+test "build_report_state caps findings and respects strict mode" {
+    let adv = make_pipeline_test_finding(.ON403, "t.blood", 1, 1, "t", "adv", "hint")
+    let adv2 = make_pipeline_test_finding(.ON206, "t.blood", 5, 1, "t2", "adv2", "hint2")
+
+    let (shown_non_strict, sum1, ok1) = build_report_state([adv.clone(), adv2.clone()], 1, 0, 1, false)
+    assert ok1
+    assert shown_non_strict.len() == 1
+    assert sum1.warnings == 0
+    assert sum1.advice == 2
+    assert sum1.shown == 1
+    assert sum1.truncated == 1
+
+    let (_, _, ok_strict) = build_report_state([adv.clone(), adv2], 1, 0, 1, true)
+    assert !ok_strict
+
+    // cfg.deny promotes Advice -> Warn
+    let cfg_deny = default_config()
+    cfg_deny.deny.push(.Rule(.ON403))
+    let promoted = apply_config_policy(cfg_deny, [adv])
+    assert promoted.len() == 1
+    assert promoted[0].severity == Severity.Warn
+}
+
+test "check_sources_with_cwd matches --diff rooted paths from subdirs and absolute targets" {
+    let src_a = "namespace demo\n// oneg: allow(ON101)\npub fn a() -> u64 { 1 }\n"
+    let src_b = "namespace demo\n// oneg: allow(ON102) -- unused\npub fn c() -> u64 { 3 }\n"
+    let ast_rel_a = parse_file("sub/a.blood", src_a)
+    let ast_rel_b = parse_file("sub/b.blood", src_b)
+    let ast_abs_b = parse_file("/repo/pkg/sub/b.blood", src_b)
+
+    let changed: Set<str> = Set.new()
+    let _ = changed.insert("/repo/pkg/sub/b.blood")
+
+    assert !file_in_changed_set("sub/a.blood", changed, "/repo/pkg")
+    assert file_in_changed_set("sub/b.blood", changed, "/repo/pkg")
+    assert file_in_changed_set("./sub/b.blood", changed, "/repo/pkg")
+    assert file_in_changed_set("/repo/pkg/sub/b.blood", changed, "/repo/pkg")
+
+    let cfg = default_config()
+    let (findings_rel, _) = check_sources_with_cwd([ast_rel_a, ast_rel_b], cfg, .Some(changed.clone()), "/repo/pkg")
+    assert findings_rel.len() == 1
+    assert findings_rel[0].file == "sub/b.blood"
+    assert findings_rel[0].code == "ON203"
+
+    let (findings_abs, _) = check_sources_with_cwd([ast_abs_b], cfg, .Some(changed), "/other/dir")
+    assert findings_abs.len() == 1
+    assert findings_abs[0].file == "/repo/pkg/sub/b.blood"
 }

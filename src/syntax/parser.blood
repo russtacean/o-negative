@@ -29,6 +29,10 @@ priv fn is_fn_clause_kw(tokens: Vec<Token>, pos: u64) -> bool {
     }
 }
 
+priv fn next_after_close(tokens: Vec<Token>, close: u64, close_kind: TokenKind) -> u64 {
+    if close < tokens.len() && tokens[close].kind == close_kind { close + 1 } else { close }
+}
+
 priv fn parse_attr(tokens: Vec<Token>, mut pos: u64) -> Attr {
     let start_span = tok_span(tokens, pos)
     pos += 1
@@ -36,10 +40,10 @@ priv fn parse_attr(tokens: Vec<Token>, mut pos: u64) -> Attr {
     let end_span = if pos > 0 { tok_span(tokens, pos - 1) } else { start_span }
     let args_text: str = ""
     if tok_kind(tokens, pos) == TokenKind.LParen {
-        let close = find_matching_paren(tokens, pos)
+        let close = find_matching_paren_in(tokens, pos, tokens.len())
         args_text = join_tokens(tokens, pos + 1, close)
         end_span = tok_span(tokens, close)
-        pos = advance_past_delim(tokens, pos, tokens.len(), .LParen, .RParen)
+        pos = next_after_close(tokens, close, .RParen)
     }
     Attr {
         name: name
@@ -185,7 +189,7 @@ priv fn parse_params(tokens: Vec<Token>, mut pos: u64) -> Vec<Param> {
     if tok_kind(tokens, pos) != TokenKind.LParen {
         return params
     }
-    let close = find_matching_paren(tokens, pos)
+    let close = find_matching_paren_in(tokens, pos, tokens.len())
     let i = pos + 1
     let seg_start = i
     let depth: u64 = 0
@@ -213,13 +217,13 @@ priv fn parse_params(tokens: Vec<Token>, mut pos: u64) -> Vec<Param> {
     if seg_start < close {
         push_param_segment(tokens, seg_start, close, mut params)
     }
-    pos = advance_past_delim(tokens, pos, tokens.len(), .LParen, .RParen)
+    pos = next_after_close(tokens, close, .RParen)
     params
 }
 
 priv fn parse_path_set_into(tokens: Vec<Token>, mut pos: u64, mut out: Vec<str>) {
     if tok_kind(tokens, pos) == TokenKind.LBrace {
-        let close = find_matching_brace(tokens, pos)
+        let close = find_matching_brace_in(tokens, pos, tokens.len())
         let i = pos + 1
         while i < close {
             if tok_kind(tokens, i) == TokenKind.Ident {
@@ -232,7 +236,7 @@ priv fn parse_path_set_into(tokens: Vec<Token>, mut pos: u64, mut out: Vec<str>)
                 i += 1
             }
         }
-        pos = advance_past_delim(tokens, pos, tokens.len(), .LBrace, .RBrace)
+        pos = next_after_close(tokens, close, .RBrace)
         return
     }
     if tok_kind(tokens, pos) == TokenKind.Ident {

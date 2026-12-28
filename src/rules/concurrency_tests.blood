@@ -3,7 +3,10 @@ namespace oneg
 priv fn run_concurrency(move ast: FileAst, code: str) -> Vec<Finding> {
     let ctx = new_file_context(move ast)
     run_concurrency_rules(mut ctx)
-    [f.clone() for f in ctx.findings if f.code == code]
+    for f in ctx.findings {
+        assert f.code == code
+    }
+    ctx.findings
 }
 
 // =========================================================================
@@ -192,6 +195,46 @@ pub fn good_generic_shared(lock: Shared<State>, m: Mutex<State>, ch: Channel<u64
     assert findings.is_empty()
 }
 
+test "ON502 positive: non-ident receiver, move pipe closure, and return-typed pipe closure" {
+    let src = """
+namespace app
+
+pub fn bad_variants(m: Mutex<State>, ch: Channel<u64>) {
+    m.with { mut v =>
+        get_chan().send(v.count)
+    }
+    m.with(move |mut v| ch.send(1))
+    m.with(|mut v| -> () {
+        ch.send(v.count)
+    })
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON502")
+    assert findings.len() == 3
+    assert findings[0].span.start_line == 5
+    assert findings[1].span.start_line == 7
+    assert findings[2].span.start_line == 9
+}
+
+test "ON502 positive: flags blocking call inside lock in test block" {
+    let src = """
+namespace app
+
+test "lock in test" {
+    m.with { mut v =>
+        std.tasks.sleep(5)
+        let _ = v
+    }
+}
+"""
+    let ast = parse_file("src/app_tests.blood", src)
+    let findings = run_concurrency(move ast, "ON502")
+    assert findings.len() == 1
+    assert findings[0].symbol == "lock in test"
+    assert findings[0].span.start_line == 5
+}
+
 // =========================================================================
 // ON503 — blocking_in_defer
 // =========================================================================
@@ -280,4 +323,31 @@ pub fn good_defer_catch(sock: u64) {
     let ast = parse_file("src/app.blood", src)
     let findings = run_concurrency(move ast, "ON503")
     assert findings.is_empty()
+}
+
+test "ON503 positive: block errdefer and defer inside test block" {
+    let src = """
+namespace app
+
+pub fn bad_errdefer_block(ch: Channel<u64>) {
+    errdefer {
+        ch.send(1)
+    }
+}
+
+test "defer in test" {
+    errdefer {
+        get_chan().recv()
+    }
+}
+"""
+    let ast = parse_file("src/app_tests.blood", src)
+    let findings = run_concurrency(move ast, "ON503")
+    assert findings.len() == 2
+    assert findings[0].symbol == "bad_errdefer_block"
+    assert findings[0].span.start_line == 5
+    assert findings[0].message.contains("errdefer")
+    assert findings[1].symbol == "defer in test"
+    assert findings[1].span.start_line == 11
+    assert findings[1].message.contains("errdefer")
 }

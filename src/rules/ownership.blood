@@ -1,7 +1,6 @@
 namespace oneg
 
 priv struct OwnershipBody {
-    symbol: str
     range: TokenRange
     lt: LocalTypes
 }
@@ -49,7 +48,7 @@ priv fn is_unannotated_slice_start(tokens: Vec<Token>, i: u64) -> bool {
         && tokens[i + 4].kind == TokenKind.LBracket
 }
 
-priv fn check_on301_body(mut ctx: FileContext, body: OwnershipBody) {
+priv fn check_on301_body(mut ctx: FileContext, symbol: str, body: OwnershipBody) {
     let limit = clamp_tok_end(ctx.ast.tokens, body.range.end)
     let i = body.range.start
     while i + 4 < limit {
@@ -77,7 +76,7 @@ priv fn check_on301_body(mut ctx: FileContext, body: OwnershipBody) {
         let span = merge_span(ctx.ast.tokens[i].span, ctx.ast.tokens[close_idx].span)
         let msg = "`$name` slices `$base` without a `: view str` annotation"
         let hint = "add explicit `: view str` (`let $name: view str = $base[...]`) for a zero-alloc borrowed slice"
-        emit(mut ctx, .ON301, span, body.symbol, msg, hint)
+        emit(mut ctx, .ON301, span, symbol, msg, hint)
         i = close_idx + 1
     }
 }
@@ -147,7 +146,7 @@ priv fn should_skip_on302_receiver(
     }
 }
 
-priv fn check_on302_body(mut ctx: FileContext, body: OwnershipBody) {
+priv fn check_on302_body(mut ctx: FileContext, symbol: str, body: OwnershipBody) {
     let limit = clamp_tok_end(ctx.ast.tokens, body.range.end)
     let i = body.range.start
     while i + 2 < limit {
@@ -173,7 +172,7 @@ priv fn check_on302_body(mut ctx: FileContext, body: OwnershipBody) {
             let span = merge_span(ctx.ast.tokens[i].span, ctx.ast.tokens[close].span)
             let msg = "`.$method(...)` borrows its key argument; `.clone()` is unnecessary"
             let hint = "remove `.clone()` and pass the key by borrow to `.$method(...)`"
-            emit(mut ctx, .ON302, span, body.symbol, msg, hint)
+            emit(mut ctx, .ON302, span, symbol, msg, hint)
         }
         i += 1
     }
@@ -190,7 +189,7 @@ priv fn is_qualified_str_clear(tokens: Vec<Token>, i: u64, body_start: u64, limi
         && tokens[i + 5].kind == TokenKind.LParen
 }
 
-priv fn check_on303_body(mut ctx: FileContext, body: OwnershipBody) {
+priv fn check_on303_body(mut ctx: FileContext, symbol: str, body: OwnershipBody) {
     let limit = clamp_tok_end(ctx.ast.tokens, body.range.end)
     let i = body.range.start
     while i + 4 < limit {
@@ -206,7 +205,7 @@ priv fn check_on303_body(mut ctx: FileContext, body: OwnershipBody) {
                 mut ctx
                 .ON303
                 span
-                body.symbol
+                symbol
                 "`std.text.clear(...)` clears a `str`"
                 "std.text.clear demotes Pure tests to uncacheable HostEffectful; use `s = \"\"` or `std.bytes.Bytes` instead"
             )
@@ -232,7 +231,7 @@ priv fn check_on303_body(mut ctx: FileContext, body: OwnershipBody) {
                 mut ctx
                 .ON303
                 span
-                body.symbol
+                symbol
                 msg
                 "std.text.clear demotes Pure tests to uncacheable HostEffectful; use `s = \"\"` or `std.bytes.Bytes` instead"
             )
@@ -270,13 +269,12 @@ priv fn check_body_ownership_rules(
     range: TokenRange
 ) {
     let body = OwnershipBody {
-        symbol: symbol.clone()
         range: range
         lt: collect_local_types(params, ctx.ast.tokens, range)
     }
-    check_on301_body(mut ctx, body)
-    check_on302_body(mut ctx, body)
-    check_on303_body(mut ctx, body)
+    check_on301_body(mut ctx, symbol, body)
+    check_on302_body(mut ctx, symbol, body)
+    check_on303_body(mut ctx, symbol, body)
 }
 
 /// Evaluates zero-RC ownership and bare-visibility rules (ON301-ON304) on `ctx.ast`, appending into `ctx.findings`.
