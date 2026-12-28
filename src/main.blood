@@ -9,15 +9,15 @@ pub struct CliError {
 /// Parsed options for `oneg check`.
 @derive(Eq, Show)
 pub struct CheckOptions {
-    pub paths: Vec<str>
-    pub json: bool
-    pub diff_ref: Option<str>
-    pub max_findings: u64
-    pub strict: bool
-    pub config_path: Option<str>
-    pub max_complexity: Option<u64>
-    pub allow: Vec<str>
-    pub deny: Vec<str>
+    pub paths: Vec<str> = []
+    pub json: bool = false
+    pub diff_ref: Option<str> = .None
+    pub max_findings: u64 = 0
+    pub strict: bool = false
+    pub config_path: Option<str> = .None
+    pub max_complexity: Option<u64> = .None
+    pub allow: Vec<str> = []
+    pub deny: Vec<str> = []
 }
 
 /// Top-level CLI command parsed from command-line arguments.
@@ -33,15 +33,34 @@ pub enum CliCommand {
 priv const ONEG_VERSION: str = "0.1.0"
 
 priv fn help_text() -> str {
-    "oneg - standalone static analysis gate for Blood\n\nUsage:\n  oneg check [PATH...] [FLAGS]\n  oneg rules [--json]\n  oneg explain <CODE|SLUG>\n  oneg --help | --version\n\nCheck flags:\n  --json                  Emit structured JSON (schema_version: 1)\n  --diff <ref>            Only report findings in files changed vs <ref>\n  --max-findings <N>      Cap emitted findings (0 = unlimited)\n  --strict                Exit 1 on advice findings as well as warnings\n  --config <path>         Load explicit oneg.toml config\n  --max-complexity <N>    Override ON101 cognitive complexity threshold\n  --allow <SPEC>          Allow rule code, slug, or group (repeatable)\n  --deny <SPEC>           Promote rule code, slug, or group to warn (repeatable)\n"
+    """
+    oneg - standalone static analysis gate for Blood
+
+    Usage:
+      oneg check [PATH...] [FLAGS]
+      oneg rules [--json]
+      oneg explain <CODE|SLUG>
+      oneg --help | --version
+
+    Check flags:
+      --json                  Emit structured JSON (schema_version: 1)
+      --diff <ref>            Only report findings in files changed vs <ref>
+      --max-findings <N>      Cap emitted findings (0 = unlimited)
+      --strict                Exit 1 on advice findings as well as warnings
+      --config <path>         Load explicit oneg.toml config
+      --max-complexity <N>    Override ON101 cognitive complexity threshold
+      --allow <SPEC>          Allow rule code, slug, or group (repeatable)
+      --deny <SPEC>           Promote rule code, slug, or group to warn (repeatable)
+
+    """
 }
 
 priv fn split_flag_arg(arg: str) -> (str, Option<str>) {
     let eq_pos = arg.find("=") catch {
         NotFound => return (arg.clone(), .None)
     }
-    let flag_part: view str = arg[0..eq_pos]
-    let val_part: view str = arg[(eq_pos + 1)..arg.len()]
+    let flag_part: view str = arg[..eq_pos]
+    let val_part: view str = arg[(eq_pos + 1)..]
     (flag_part.to_owned(), .Some(val_part.to_owned()))
 }
 
@@ -86,51 +105,45 @@ priv fn take_rule_spec_flag(args: Vec<str>, mut idx: u64, flag: str, inline_val:
 
 priv fn apply_check_flag(args: Vec<str>, mut idx: u64, arg: str, mut opts: CheckOptions) fails { CliError } {
     let (flag, inline_val) = split_flag_arg(arg)
-    if flag == "--json" {
-        reject_bool_flag_value("--json", inline_val)?
-        opts.json = true
-    } else if flag == "--strict" {
-        reject_bool_flag_value("--strict", inline_val)?
-        opts.strict = true
-    } else if flag == "--diff" {
-        let val = take_flag_value(args, mut idx, "--diff", inline_val)?
-        if val.is_empty() {
-            fail CliError { message: "flag '--diff' requires a non-empty git ref" }
+    match flag {
+        "--json" => {
+            reject_bool_flag_value("--json", inline_val)?
+            opts.json = true
         }
-        opts.diff_ref = .Some(val)
-    } else if flag == "--max-findings" {
-        let val = take_flag_value(args, mut idx, "--max-findings", inline_val)?
-        opts.max_findings = parse_u64_flag("--max-findings", val)?
-    } else if flag == "--config" {
-        let val = take_flag_value(args, mut idx, "--config", inline_val)?
-        if val.is_empty() {
-            fail CliError { message: "flag '--config' requires a non-empty path" }
+        "--strict" => {
+            reject_bool_flag_value("--strict", inline_val)?
+            opts.strict = true
         }
-        opts.config_path = .Some(val)
-    } else if flag == "--max-complexity" {
-        let val = take_flag_value(args, mut idx, "--max-complexity", inline_val)?
-        opts.max_complexity = .Some(parse_u64_flag("--max-complexity", val)?)
-    } else if flag == "--allow" {
-        opts.allow.push(take_rule_spec_flag(args, mut idx, "--allow", inline_val)?)
-    } else if flag == "--deny" {
-        opts.deny.push(take_rule_spec_flag(args, mut idx, "--deny", inline_val)?)
-    } else {
-        fail CliError { message: "unknown flag '$arg'" }
+        "--diff" => {
+            let val = take_flag_value(args, mut idx, "--diff", inline_val)?
+            if val.is_empty() {
+                fail CliError { message: "flag '--diff' requires a non-empty git ref" }
+            }
+            opts.diff_ref = .Some(val)
+        }
+        "--max-findings" => {
+            let val = take_flag_value(args, mut idx, "--max-findings", inline_val)?
+            opts.max_findings = parse_u64_flag("--max-findings", val)?
+        }
+        "--config" => {
+            let val = take_flag_value(args, mut idx, "--config", inline_val)?
+            if val.is_empty() {
+                fail CliError { message: "flag '--config' requires a non-empty path" }
+            }
+            opts.config_path = .Some(val)
+        }
+        "--max-complexity" => {
+            let val = take_flag_value(args, mut idx, "--max-complexity", inline_val)?
+            opts.max_complexity = .Some(parse_u64_flag("--max-complexity", val)?)
+        }
+        "--allow" => opts.allow.push(take_rule_spec_flag(args, mut idx, "--allow", inline_val)?)
+        "--deny" => opts.deny.push(take_rule_spec_flag(args, mut idx, "--deny", inline_val)?)
+        _ => fail CliError { message: "unknown flag '$arg'" }
     }
 }
 
 priv fn parse_check_args(args: Vec<str>) -> CliCommand fails { CliError } {
-    let opts = CheckOptions {
-        paths: []
-        json: false
-        diff_ref: .None
-        max_findings: 0
-        strict: false
-        config_path: .None
-        max_complexity: .None
-        allow: []
-        deny: []
-    }
+    let opts = CheckOptions {}
     let end_of_flags = false
     let idx: u64 = 1
     while idx < args.len() {
@@ -154,38 +167,28 @@ priv fn parse_check_args(args: Vec<str>) -> CliCommand fails { CliError } {
 
 priv fn parse_rules_args(args: Vec<str>) -> CliCommand fails { CliError } {
     let as_json = false
-    let idx: u64 = 1
-    while idx < args.len() {
+    for idx in 1..args.len() {
         let arg = args[idx]
-        if arg == "--help" || arg == "-h" {
-            return .Help
-        } else if arg == "--json" {
-            as_json = true
-        } else if arg.starts_with("-") {
-            fail CliError { message: "unknown flag '$arg' for 'rules'" }
-        } else {
-            fail CliError { message: "unexpected argument '$arg' for 'rules'" }
+        match arg {
+            "--help" | "-h" => return .Help
+            "--json" => as_json = true
+            _ if arg.starts_with("-") => fail CliError { message: "unknown flag '$arg' for 'rules'" }
+            _ => fail CliError { message: "unexpected argument '$arg' for 'rules'" }
         }
-        idx += 1
     }
     .Rules(as_json)
 }
 
 priv fn parse_explain_args(args: Vec<str>) -> CliCommand fails { CliError } {
     let query: Option<str> = .None
-    let idx: u64 = 1
-    while idx < args.len() {
+    for idx in 1..args.len() {
         let arg = args[idx]
-        if arg == "--help" || arg == "-h" {
-            return .Help
-        } else if arg.starts_with("-") {
-            fail CliError { message: "unknown flag '$arg' for 'explain'" }
-        } else if query.is_none() {
-            query = .Some(arg.clone())
-        } else {
-            fail CliError { message: "unexpected extra argument '$arg' for 'explain'" }
+        match arg {
+            "--help" | "-h" => return .Help
+            _ if arg.starts_with("-") => fail CliError { message: "unknown flag '$arg' for 'explain'" }
+            _ if query.is_none() => query = .Some(arg.clone())
+            _ => fail CliError { message: "unexpected extra argument '$arg' for 'explain'" }
         }
-        idx += 1
     }
     let .Some(q) = query else {
         fail CliError { message: "'explain' requires a rule code or slug (e.g. 'oneg explain ON101')" }
@@ -199,47 +202,23 @@ priv fn parse_cli_args(args: Vec<str>) -> CliCommand fails { CliError } {
         return .Help
     }
     let first = args[0]
-    if first == "--help" || first == "-h" || first == "help" {
-        return .Help
+    match first {
+        "--help" | "-h" | "help" => .Help
+        "--version" | "-V" => .Version
+        "check" => parse_check_args(args)?
+        "rules" => parse_rules_args(args)?
+        "explain" => parse_explain_args(args)?
+        _ if first.starts_with("-") => fail CliError { message: "unknown flag '$first'" }
+        _ => fail CliError { message: "unknown command '$first' (expected 'check', 'rules', or 'explain')" }
     }
-    if first == "--version" || first == "-V" {
-        return .Version
-    }
-    if first == "check" {
-        return parse_check_args(args)?
-    }
-    if first == "rules" {
-        return parse_rules_args(args)?
-    }
-    if first == "explain" {
-        return parse_explain_args(args)?
-    }
-    if first.starts_with("-") {
-        fail CliError { message: "unknown flag '$first'" }
-    }
-    fail CliError { message: "unknown command '$first' (expected 'check', 'rules', or 'explain')" }
 }
 
 priv fn apply_cli_overrides(base: Config, opts: CheckOptions) -> Config {
-    let cfg = Config {
-        thresholds: base.thresholds
-        allow: base.allow.clone()
-        deny: base.deny.clone()
-        cli_deny: base.cli_deny.clone()
-        exclude: base.exclude.clone()
-        per_file_ignores: base.per_file_ignores.clone()
-        boundaries: base.boundaries.clone()
-    }
-    if opts.max_complexity is .Some(n) {
-        cfg.thresholds.cognitive_complexity = n
-    }
-    for spec in opts.allow {
-        cfg.allow.push(spec.clone())
-    }
-    for spec in opts.deny {
-        cfg.deny.push(spec.clone())
-        cfg.cli_deny.push(spec.clone())
-    }
+    let cfg = base.clone()
+    cfg.thresholds.cognitive_complexity = opts.max_complexity ?? cfg.thresholds.cognitive_complexity
+    cfg.allow.append_cloned(opts.allow)
+    cfg.deny.append_cloned(opts.deny)
+    cfg.cli_deny.append_cloned(opts.deny)
     cfg
 }
 
@@ -247,7 +226,7 @@ priv fn apply_config_policy(cfg: Config, findings: Vec<Finding>) -> Vec<Finding>
     let out: Vec<Finding> = []
     for f in findings {
         if is_rule_cli_denied(cfg, f.code, f.slug) {
-            let item = clone_finding(f)
+            let item = f.clone()
             item.severity = .Warn
             out.push(move item)
             continue
@@ -255,7 +234,7 @@ priv fn apply_config_policy(cfg: Config, findings: Vec<Finding>) -> Vec<Finding>
         if is_rule_allowed(cfg, f.file, f.code, f.slug) {
             continue
         }
-        let item = clone_finding(f)
+        let item = f.clone()
         if is_rule_denied(cfg, item.code, item.slug) {
             item.severity = .Warn
         }
@@ -277,12 +256,6 @@ priv fn file_in_changed_set(path: str, changed: Set<str>, cwd: str) -> bool {
         return changed.contains(abs)
     }
     false
-}
-
-priv fn append_findings(mut dst: Vec<Finding>, src: Vec<Finding>) {
-    for f in src {
-        dst.push(clone_finding(f))
-    }
 }
 
 /// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
@@ -307,15 +280,15 @@ priv fn check_sources_with_cwd(
         }
         let sup_res = parse_suppressions(ast)
         let raw_findings: Vec<Finding> = []
-        append_findings(mut raw_findings, sup_res.findings)
-        append_findings(mut raw_findings, check_complexity_rules(ast, cfg))
-        append_findings(mut raw_findings, check_safety_rules(ast))
-        append_findings(mut raw_findings, check_ownership_rules(ast))
-        append_findings(mut raw_findings, check_effect_rules(ast))
-        append_findings(mut raw_findings, check_arch_safety_rules(ast, cfg))
+        raw_findings.append_cloned(sup_res.findings)
+        raw_findings.append_move(check_complexity_rules(ast, cfg))
+        raw_findings.append_move(check_safety_rules(ast))
+        raw_findings.append_move(check_ownership_rules(ast))
+        raw_findings.append_move(check_effect_rules(ast))
+        raw_findings.append_move(check_arch_safety_rules(ast, cfg))
         for df in dup_findings {
             if df.file == ast.path {
-                raw_findings.push(clone_finding(df))
+                raw_findings.push(df.clone())
             }
         }
         let pre_sup = apply_config_policy(cfg, raw_findings)
@@ -323,9 +296,7 @@ priv fn check_sources_with_cwd(
         let final_file_findings = apply_config_policy(cfg, after_sup)
 
         total_suppressed += file_suppressed
-        for f in final_file_findings {
-            all_findings.push(clone_finding(f))
-        }
+        all_findings.append_move(move final_file_findings)
     }
 
     (all_findings, total_suppressed)
@@ -348,10 +319,7 @@ priv fn build_report_state(
     max_findings: u64
     strict: bool
 ) -> (Vec<Finding>, ReportSummary, bool) {
-    let sorted: Vec<Finding> = Vec.with_capacity(all_findings.len())
-    for f in all_findings {
-        sorted.push(clone_finding(f))
-    }
+    let sorted = all_findings.clone()
     sort_findings(mut sorted)
 
     let warnings: u64 = 0
@@ -372,15 +340,12 @@ priv fn build_report_state(
     let total = sorted.len()
     let shown = total
     let truncated: u64 = 0
-    let emitted: Vec<Finding> = []
-    if max_findings > 0 && total > max_findings {
+    let emitted = if max_findings > 0 && total > max_findings {
         shown = max_findings
         truncated = total - max_findings
-        for i in 0..max_findings {
-            emitted.push(clone_finding(sorted[i]))
-        }
+        sorted.slice(0, max_findings)
     } else {
-        emitted = sorted
+        move sorted
     }
 
     let summary = ReportSummary {
@@ -395,7 +360,7 @@ priv fn build_report_state(
 }
 
 priv fn write_stdout(text: str) needs { std.sys.Stdio } fails { CliError } {
-    std.sys.Stdio.write_out(std.bytes.of_str(text)) catch {
+    std.sys.Stdio.write_out(text) catch {
         std.sys.IoError { .. } => fail CliError { message: "failed to write output to stdout" }
     }
 }
