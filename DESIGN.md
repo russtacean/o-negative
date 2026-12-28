@@ -37,23 +37,27 @@ o-negative/
 ├── oneg.toml                     # Self-dogfooding config + purity [[boundaries]]
 ├── src/
 │   ├── main.blood                # CLI: check, rules, explain <CODE>, flags, exit-code mapping
-│   ├── diagnostic.blood          # Finding, Severity, Span, RuleMeta (19-rule registry)
+│   ├── diagnostic.blood          # RuleId, RuleGroup, RuleSpec, Finding, Severity, Span, RuleMeta
+│   ├── *_tests.blood             # cli_tests, diagnostic_tests, verify_tests (property fuzzing)
 │   ├── syntax/
-│   │   ├── token.blood           # TokenKind, Token, Comment, LexResult
-│   │   ├── token_scan.blood      # Shared delimiter, dotted-chain, generic, and char helpers
+│   │   ├── token.blood           # TokenKind, Keyword, Token, TokRange, DelimDepth, Comment, LexResult
+│   │   ├── token_scan.blood      # Shared delimiter, dotted-chain, generic, and provide-block helpers
 │   │   ├── lexer.blood           # Full Blood lexer (tokens, spans, // and /// comments)
 │   │   ├── ast.blood             # FileAst, Item, FnItem, TestItem, DeclItem, Attr, Param
 │   │   ├── parser.blood          # Structural Blood AST parser
-│   │   └── local_types.blood     # Intra-function fail-closed local type tracker
+│   │   ├── local_types.blood     # Intra-function fail-closed local type tracker
+│   │   └── *_tests.blood         # Sibling lexer, parser, and local_types tests
 │   ├── config/
 │   │   ├── config.blood          # Layered oneg.toml loader, extend chain, boundary rules
-│   │   └── glob.blood            # Pure glob matcher
+│   │   ├── glob.blood            # Pure glob matcher
+│   │   └── config_tests.blood    # Layered config, glob, and boundary tests
 │   ├── engine/
 │   │   ├── walk.blood            # .blood file discovery (via walk) + git --diff
 │   │   ├── suppress.blood        # Inline `// oneg: allow(...)` & `allow-file(...)` (ON201–ON203)
 │   │   ├── index.blood           # Cross-file duplicate function index (ON103)
 │   │   ├── pipeline.blood        # End-to-end analysis pipeline, policy filtering, and report state
-│   │   └── report.blood          # Compact terminal + versioned --json + --max-findings cap
+│   │   ├── report.blood          # Compact terminal + versioned --json + --max-findings cap
+│   │   └── *_tests.blood         # Sibling index, pipeline, suppress, and walk tests
 │   └── rules/
 │       ├── complexity.blood      # ON101–ON102
 │       ├── tmp_paths.blood       # ON204
@@ -61,10 +65,8 @@ o-negative/
 │       ├── ownership.blood       # ON301–ON304
 │       ├── effects.blood         # ON401–ON403
 │       ├── boundaries.blood      # ON501
-│       └── concurrency.blood     # ON502–ON503
-└── tests/
-    ├── *_tests.blood             # Unit, integration, and verify property tests
-    └── rules/*_tests.blood       # Per-rule positive & negative fixtures
+│       ├── concurrency.blood     # ON502–ON503
+│       └── *_tests.blood         # Sibling per-rule positive & negative fixtures
 ```
 
 Built as a standalone native binary (`blood build --release -o ~/.local/bin/oneg`) so any Blood workspace can invoke `oneg` without adding it as a package dependency.
