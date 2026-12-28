@@ -425,3 +425,75 @@ test "token_scan shared primitives handle bounds, braces, dotted chains, and Del
     step_delim_depth(.RParen, mut d)
     assert delim_depth_is_zero(d)
 }
+
+priv fn assert_eq_const_match(src: str, want_scrut: str, want_next: u64) {
+    let lexed = lex(src)
+    let got = parse_scrutinee_eq_const_in(lexed.tokens, 0, lexed.tokens.len())
+    if got is .Some((scrut, next)) {
+        assert scrut == want_scrut
+        assert next == want_next
+    } else {
+        assert false
+    }
+}
+
+priv fn assert_eq_const_none(src: str) {
+    let lexed = lex(src)
+    assert parse_scrutinee_eq_const_in(lexed.tokens, 0, lexed.tokens.len()).is_none()
+}
+
+test "parse_scrutinee_eq_const_in matches pure scrutinee comparisons against matchable constants" {
+    assert_eq_const_match("x == \"a\"", "x", 3)
+    assert_eq_const_match("e.key == \"allow\"", "e.key", 5)
+    assert_eq_const_match(r"b == '\n'", "b", 3)
+    assert_eq_const_match("n == -1", "n", 4)
+    assert_eq_const_match("k == TokenKind.LBrace", "k", 5)
+    assert_eq_const_match("k == .Warn", "k", 4)
+    assert_eq_const_match("\"a\" == x", "x", 3)
+    assert_eq_const_match("flag == true", "flag", 3)
+
+    assert_eq_const_match(".Warn == self.kind", "self.kind", 6)
+    assert_eq_const_match("TokenKind.LBrace == k", "k", 5)
+    assert_eq_const_match("-1 == n", "n", 4)
+    assert_eq_const_match("false == flag", "flag", 3)
+
+    let if_short = lex("if k == .Warn { handle() }")
+    if parse_scrutinee_eq_const_in(if_short.tokens, 1, if_short.tokens.len()) is .Some((s, p)) {
+        assert s == "k"
+        assert p == 5
+    } else {
+        assert false
+    }
+
+    let if_qual = lex("if k == TokenKind.LBrace { handle() }")
+    if parse_scrutinee_eq_const_in(if_qual.tokens, 1, if_qual.tokens.len()) is .Some((s, p)) {
+        assert s == "k"
+        assert p == 6
+    } else {
+        assert false
+    }
+}
+
+test "parse_scrutinee_eq_const_in rejects non-constant, non-pure, float, ALL_CAPS, and ctor forms" {
+    assert_eq_const_none("x == local_var")
+    assert_eq_const_none("x == a.field")
+    assert_eq_const_none("x == 3.14")
+    assert_eq_const_none("x == -3.14")
+    assert_eq_const_none("x == std.u64.MAX")
+    assert_eq_const_none("std.u64.MAX == x")
+    assert_eq_const_none("peek() == 'a'")
+    assert_eq_const_none("a.peek() == 'a'")
+    assert_eq_const_none("xs[0] == 1")
+    assert_eq_const_none("x == .Some(1)")
+    assert_eq_const_none("x == Foo { a: 1 }")
+    assert_eq_const_none("x == .Bar { a: 1 }")
+    assert_eq_const_none("x == Mod.Bar { a: 1 }")
+    assert_eq_const_none("x == Mod.Bar(1)")
+    assert_eq_const_none("x == 42.to_u64()")
+    assert_eq_const_none("true == false")
+    assert_eq_const_none("x != 1")
+
+    let cut = lex("x == 1")
+    assert parse_scrutinee_eq_const_in(cut.tokens, 0, 2).is_none()
+    assert parse_scrutinee_eq_const_in(cut.tokens, 5, 10).is_none()
+}

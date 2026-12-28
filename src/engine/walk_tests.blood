@@ -109,6 +109,79 @@ test "discover_blood_files does not skip checkouts under ancestor .blood directo
     }
 }
 
+test "push_safe_walk_excludes prunes safe unanchored and root-matched globs only" {
+    let cfg = default_config()
+    cfg.root_dir = .Some("/repo")
+    cfg.exclude = [
+        "**/gen/**"
+        "vendor/**"
+        "third_party/gen/**"
+        "*.gen.blood"
+        "**/a/b/**"
+        "foo/*/bar/**"
+        "/vendor/**"
+    ]
+
+    let root_opts = walk.Options.new(["/repo"])
+    push_safe_walk_excludes(cfg, ["/repo"], mut root_opts)
+    assert root_opts.excludes.len() == 5
+    assert root_opts.excludes[0].pattern == ".git" && root_opts.excludes[0].dir_only && !root_opts.excludes[0].anchored
+    assert root_opts.excludes[1].pattern == ".blood" && root_opts.excludes[1].dir_only && !root_opts.excludes[1].anchored
+    assert root_opts.excludes[2].pattern == "gen" && root_opts.excludes[2].dir_only && !root_opts.excludes[2].anchored
+    assert root_opts.excludes[3].pattern == "vendor" && root_opts.excludes[3].dir_only && root_opts.excludes[3].anchored
+    assert root_opts.excludes[4].pattern == "third_party/gen" && root_opts.excludes[4].dir_only && root_opts.excludes[4].anchored
+
+    // Walking a subdirectory under a different config root only keeps unanchored subtree prunes
+    let sub_opts = walk.Options.new(["/repo/sub"])
+    push_safe_walk_excludes(cfg, ["/repo/sub"], mut sub_opts)
+    assert sub_opts.excludes.len() == 3
+    assert sub_opts.excludes[2].pattern == "gen" && sub_opts.excludes[2].dir_only && !sub_opts.excludes[2].anchored
+
+    // No config root allows anchored pruning only when walking "."
+    let no_root_cfg = default_config()
+    no_root_cfg.exclude = ["vendor/**"]
+    let dot_opts = walk.Options.new(["."])
+    push_safe_walk_excludes(no_root_cfg, ["."], mut dot_opts)
+    assert dot_opts.excludes.len() == 3
+    assert dot_opts.excludes[2].pattern == "vendor" && dot_opts.excludes[2].anchored
+
+    let rel_opts = walk.Options.new(["ws"])
+    push_safe_walk_excludes(no_root_cfg, ["ws"], mut rel_opts)
+    assert rel_opts.excludes.len() == 2
+}
+
+test "discover_blood_files prunes unanchored and root-anchored dirs without over-pruning subdirs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/src/gen")?
+        std.sys.Fs.make_dir_all("/repo/src/vendor")?
+        std.sys.Fs.make_dir_all("/repo/vendor")?
+        std.sys.Fs.make_dir_all("/repo/sub/vendor")?
+        std.sys.Fs.make_dir_all("/repo/sub/gen")?
+
+        std.sys.write_text("/repo/src/keep.blood", "namespace keep\n")?
+        std.sys.write_text("/repo/src/auto.gen.blood", "namespace auto_gen\n")?
+        std.sys.write_text("/repo/src/gen/skip.blood", "namespace skip_gen\n")?
+        std.sys.write_text("/repo/src/vendor/keep_nested.blood", "namespace keep_nested\n")?
+        std.sys.write_text("/repo/vendor/skip_root.blood", "namespace skip_root\n")?
+        std.sys.write_text("/repo/sub/vendor/keep_sub.blood", "namespace keep_sub\n")?
+        std.sys.write_text("/repo/sub/gen/skip_sub_gen.blood", "namespace skip_sub_gen\n")?
+
+        let cfg = default_config()
+        cfg.root_dir = .Some("/repo")
+        cfg.exclude = ["**/gen/**", "vendor/**", "*.gen.blood"]
+
+        let from_root = discover_blood_files(["/repo"], cfg)?
+        assert from_root.len() == 3
+        assert from_root[0] == "/repo/src/keep.blood"
+        assert from_root[1] == "/repo/src/vendor/keep_nested.blood"
+        assert from_root[2] == "/repo/sub/vendor/keep_sub.blood"
+
+        let from_sub = discover_blood_files(["/repo/sub"], cfg)?
+        assert from_sub.len() == 1
+        assert from_sub[0] == "/repo/sub/vendor/keep_sub.blood"
+    }
+}
+
 test "discover_blood_files returns WalkError naming missing path" {
     provide { std.sys.MemFs } {
         let res = try discover_blood_files(["does/not/exist.blood"], default_config())

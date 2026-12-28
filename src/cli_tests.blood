@@ -19,11 +19,22 @@ priv fn make_cli_test_finding(
     )
 }
 
-priv fn assert_cli_parse_err(args: Vec<str>, expected_substr: str) {
+priv fn parse_usage(args: Vec<str>) -> cli.Usage {
+    try {
+        let _ = parse_cli_args(args)?
+        cli.refuse("expected cli.Usage")
+    } catch {
+        u => u
+    }
+}
+
+priv fn assert_cli_parse_usage_err(args: Vec<str>, expected_substr: str) {
     let res = try parse_cli_args(args)
     assert res.is_err()
-    if res is .Err(e) {
-        assert e.message.contains(expected_substr)
+    if res is .Err(u) {
+        assert u.code == 2
+        assert u.kind is cli.UsageKind.Error { .. }
+        assert u.message.contains(expected_substr)
     }
 }
 
@@ -53,77 +64,117 @@ test "parse_cli_args parses check with all flags" {
         "25"
         "--allow"
         "ON304"
+        "--allow"
+        "ON1xx"
         "--deny"
         "ON403"
+        "--deny"
+        "str_clear_in_pure"
         "src"
         "pkg/foo.blood"
     ]
     let cmd = parse_cli_args(args)?
     match cmd {
         .Check(opts) => {
-            assert opts.format == OutputFormat.Json
+            assert opts.json
             assert opts.diff_ref == .Some("main")
             assert opts.max_findings == 10
             assert opts.strict
             assert opts.config_path == .Some("custom.toml")
             assert opts.max_complexity == .Some(25)
-            assert opts.allow.len() == 1 && opts.allow[0] == RuleSpec.Rule(.ON304)
-            assert opts.deny.len() == 1 && opts.deny[0] == RuleSpec.Rule(.ON403)
+            assert opts.allow.len() == 2 && opts.allow[0] == RuleSpec.Rule(.ON304) && opts.allow[1] == RuleSpec.Group(.ON1xx)
+            assert opts.deny.len() == 2 && opts.deny[0] == RuleSpec.Rule(.ON403) && opts.deny[1] == RuleSpec.Rule(.ON303)
             assert opts.paths.len() == 2 && opts.paths[0] == "src" && opts.paths[1] == "pkg/foo.blood"
         }
         _ => assert false
     }
 }
 
-test "parse_cli_args defaults check path to dot" {
+test "parse_cli_args defaults check options cleanly" {
     let cmd = parse_cli_args(["check"])?
     match cmd {
         .Check(opts) => {
-            assert opts.paths.len() == 1 && opts.paths[0] == "."
-            assert opts.format == OutputFormat.Text
+            assert opts.paths.is_empty()
+            assert !opts.json
             assert !opts.strict
             assert opts.max_findings == 0
+            assert opts.diff_ref is .None
+            assert opts.config_path is .None
+            assert opts.max_complexity is .None
+            assert opts.allow.is_empty()
+            assert opts.deny.is_empty()
         }
         _ => assert false
     }
 }
 
-test "parse_cli_args parses empty, rules, explain, help, and version" {
-    assert parse_cli_args([])? == CliCommand.Help
-
+test "parse_cli_args parses rules and explain subcommands" {
     let r1 = parse_cli_args(["rules"])?
-    assert r1 == CliCommand.Rules(.Text)
+    assert r1 == CliCommand.Rules { json: false }
 
     let r2 = parse_cli_args(["rules", "--json"])?
-    assert r2 == CliCommand.Rules(.Json)
+    assert r2 == CliCommand.Rules { json: true }
 
     let e1 = parse_cli_args(["explain", "ON101"])?
-    assert e1 == CliCommand.Explain("ON101")
-
-    let h1 = parse_cli_args(["--help"])?
-    assert h1 == CliCommand.Help
-
-    let v1 = parse_cli_args(["--version"])?
-    assert v1 == CliCommand.Version
+    assert e1 == CliCommand.Explain { query: "ON101" }
 }
 
-test "parse_cli_args rejects unknown flags, missing or empty values, bad specs, and overflow" {
-    assert_cli_parse_err(["check", "--bogus"], "unknown flag '--bogus'")
-    assert_cli_parse_err(["check", "--max-findings"], "flag '--max-findings' requires a value")
-    assert_cli_parse_err(["explain"], "'explain' requires a rule code or slug")
-    assert_cli_parse_err(["check", "--diff="], "requires a non-empty git ref")
-    assert_cli_parse_err(["check", "--diff", ""], "requires a non-empty git ref")
-    assert_cli_parse_err(["check", "--config="], "requires a non-empty path")
-    assert_cli_parse_err(["check", "--config", ""], "requires a non-empty path")
-    assert_cli_parse_err(["check", "--allow", "ON999"], "invalid rule or group 'ON999' for '--allow'")
-    assert_cli_parse_err(["check", "--deny", "NOPE"], "invalid rule or group 'NOPE' for '--deny'")
-    assert_cli_parse_err(["check", "--max-findings", "99999999999999999999999"], "overflows u64")
-    assert_cli_parse_err(["bogus"], "unknown command 'bogus'")
-    assert_cli_parse_err(["--nope"], "unknown flag '--nope'")
-    assert_cli_parse_err(["rules", "--bogus"], "unknown flag '--bogus' for 'rules'")
-    assert_cli_parse_err(["rules", "extra"], "unexpected argument 'extra' for 'rules'")
-    assert_cli_parse_err(["explain", "--bogus"], "unknown flag '--bogus' for 'explain'")
-    assert_cli_parse_err(["explain", "ON101", "ON102"], "unexpected extra argument 'ON102' for 'explain'")
+test "parse_cli_args returns structured cli.Usage kinds for help, version, completions, and errors" {
+    let u_empty = parse_usage([])
+    assert u_empty.code == 0 && u_empty.kind is cli.UsageKind.Help { level: cli.HelpLevel.Long }
+    assert u_empty.message.contains("Usage: oneg")
+
+    let u_short = parse_usage(["-h"])
+    assert u_short.code == 0 && u_short.kind is cli.UsageKind.Help { level: cli.HelpLevel.Short }
+
+    let u_help = parse_usage(["--help"])
+    assert u_help.code == 0 && u_help.kind is cli.UsageKind.Help { level: cli.HelpLevel.Long }
+
+    let u_check_help = parse_usage(["check", "--help"])
+    assert u_check_help.code == 0 && u_check_help.kind is cli.UsageKind.Help { level: cli.HelpLevel.Long }
+    assert u_check_help.message.contains("Usage: oneg check")
+    assert u_check_help.message.contains("--max-findings")
+
+    let u_ver = parse_usage(["--version"])
+    assert u_ver.code == 0 && u_ver.kind is cli.UsageKind.Version
+    assert u_ver.message == "oneg 0.1.0\n"
+
+    let u_ver_short = parse_usage(["-V"])
+    assert u_ver_short.code == 0 && u_ver_short.kind is cli.UsageKind.Version
+    assert u_ver_short.message == "oneg 0.1.0\n"
+
+    let u_zsh = parse_usage(["--completions", "zsh"])
+    assert u_zsh.code == 0 && u_zsh.kind is cli.UsageKind.Completion { shell: cli.Shell.Zsh }
+    assert !u_zsh.message.is_empty()
+
+    let u_bash = parse_usage(["--completions", "bash"])
+    assert u_bash.code == 0 && u_bash.kind is cli.UsageKind.Completion { shell: cli.Shell.Bash }
+    assert !u_bash.message.is_empty()
+
+    let u_unknown_cmd = parse_usage(["bogus"])
+    assert u_unknown_cmd.code == 2 && u_unknown_cmd.kind is cli.UsageKind.Error { err: cli.ParseError.UnknownSubcommand { .. } }
+
+    let u_unknown_flag = parse_usage(["--nope"])
+    assert u_unknown_flag.code == 2 && u_unknown_flag.kind is cli.UsageKind.Error { err: cli.ParseError.UnknownFlag { .. } }
+}
+
+test "parse_cli_args rejects unknown flags, missing values, bad specs, overflow, and flag values" {
+    assert_cli_parse_usage_err(["check", "--bogus"], "unexpected argument '--bogus' found")
+    assert_cli_parse_usage_err(["check", "--max-findings"], "a value is required for '--max-findings <N>'")
+    assert_cli_parse_usage_err(["explain"], "<CODE|SLUG>")
+    assert_cli_parse_usage_err(["check", "--allow", "ON999"], "invalid value 'ON999' for '--allow <SPEC>'")
+    assert_cli_parse_usage_err(["check", "--deny", "NOPE"], "invalid value 'NOPE' for '--deny <SPEC>'")
+    assert_cli_parse_usage_err(["check", "--max-findings", "99999999999999999999999"], "18446744073709551615")
+    assert_cli_parse_usage_err(["check", "--max-findings=-5"], "invalid value '-5' for '--max-findings <N>'")
+    assert_cli_parse_usage_err(["bogus"], "unrecognized subcommand 'bogus'")
+    assert_cli_parse_usage_err(["--nope"], "unexpected argument '--nope' found")
+    assert_cli_parse_usage_err(["rules", "--bogus"], "unexpected argument '--bogus' found")
+    assert_cli_parse_usage_err(["rules", "extra"], "unexpected argument 'extra' found")
+    assert_cli_parse_usage_err(["explain", "--bogus"], "unexpected argument '--bogus' found")
+    assert_cli_parse_usage_err(["explain", "ON101", "ON102"], "unexpected argument 'ON102' found")
+    assert_cli_parse_usage_err(["check", "--json=true"], "unexpected value 'true' for '--json'")
+    assert_cli_parse_usage_err(["check", "--strict=false"], "unexpected value 'false' for '--strict'")
+    assert_cli_parse_usage_err(["--completions", "tcsh"], "expected bash, zsh or fish")
 }
 
 test "absolutize_dir resolves relative start_dir against cwd for config discovery" {
@@ -143,7 +194,7 @@ test "absolutize_dir resolves relative start_dir against cwd for config discover
     }
 }
 
-test "parse_cli_args supports --flag=value, -- separator, and rejects flag-like values" {
+test "parse_cli_args supports --flag=value and -- separator" {
     let args: Vec<str> = [
         "check"
         "--diff=HEAD~1"
@@ -178,20 +229,6 @@ test "parse_cli_args supports --flag=value, -- separator, and rejects flag-like 
         .Check(opts) => assert opts.config_path == .Some("-custom.toml")
         _ => assert false
     }
-
-    // Inline negative integer reaches parse_u64_flag for a clear integer error
-    let res_neg = try parse_cli_args(["check", "--max-findings=-5"])
-    assert res_neg.is_err()
-    if res_neg is .Err(e) {
-        assert e.message.contains("non-negative integer")
-        assert e.message.contains("-5")
-    }
-
-    // Reject flag-like values and boolean flag values with clear messages
-    assert_cli_parse_err(["check", "--diff", "--json"], "flag '--diff' requires a value, got '--json'")
-    assert_cli_parse_err(["check", "--config", "--strict"], "flag '--config' requires a value, got '--strict'")
-    assert_cli_parse_err(["check", "--json=true"], "flag '--json' does not take a value")
-    assert_cli_parse_err(["check", "--strict=false"], "flag '--strict' does not take a value")
 }
 
 test "CLI --deny takes precedence over config allow and per-file-ignores" {
@@ -205,7 +242,7 @@ allow = ["ON403"]
     let (base_cfg, _) = parse_config_str("oneg.toml", toml_text)?
     let opts = CheckOptions {
         paths: ["."]
-        format: .Text
+        json: false
         diff_ref: .None
         max_findings: 0
         strict: false
@@ -260,7 +297,7 @@ test "run_cli handles empty args, version, help, rules, and explain" {
         while rules_cur.next_elem()? is .Some(_) {
             rule_count += 1
         }
-        assert rule_count == 19
+        assert rule_count == all_rules().len()
         std.sys.Stdio.Capture.clear_stdout()
 
         assert run_cli(["explain", "ON101"])? == 0
@@ -269,6 +306,27 @@ test "run_cli handles empty args, version, help, rules, and explain" {
         std.sys.Stdio.Capture.clear_stdout()
 
         assert_cli_run_err(["explain", "ON999"], "ON999")
+    }
+}
+
+test "run_cli supports check --help and shell completions for zsh and bash" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        assert run_cli(["check", "--help"])? == 0
+        let check_help = std.sys.Stdio.Capture.stdout_text()?
+        assert check_help.contains("Usage: oneg check")
+        assert check_help.contains("--max-findings")
+        assert check_help.contains("--allow")
+        assert check_help.contains("--deny")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["--completions", "zsh"])? == 0
+        let zsh_out = std.sys.Stdio.Capture.stdout_text()?
+        assert !zsh_out.is_empty() && zsh_out.contains("oneg")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["--completions", "bash"])? == 0
+        let bash_out = std.sys.Stdio.Capture.stdout_text()?
+        assert !bash_out.is_empty() && bash_out.contains("oneg")
     }
 }
 
@@ -473,13 +531,28 @@ test "run_cli check handles advice-only findings with and without --strict" {
     }
 }
 
-test "run_cli surfaces errors for bad paths, malformed configs, missing --config, and unknown commands" {
+test "run_cli returns exit 2 with stderr on usage errors and fails CliError on runtime errors" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        assert run_cli(["frobnicate"])? == 2
+        let unknown_cmd_err = std.sys.Stdio.Capture.stderr_text()?
+        assert unknown_cmd_err.contains("unrecognized subcommand 'frobnicate'")
+    }
+
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        assert run_cli(["check", "--bogus"])? == 2
+        let unknown_flag_err = std.sys.Stdio.Capture.stderr_text()?
+        assert unknown_flag_err.contains("unexpected argument '--bogus'")
+    }
+
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("PWD", "/proj")
         std.sys.Fs.make_dir_all("/proj/src")?
         std.sys.write_text("/proj/src/ok.blood", "namespace demo\npub fn ok() -> u64 { 1 }\n")?
 
-        assert_cli_run_err(["frobnicate"], "unknown command 'frobnicate'")
+        assert_cli_run_err(["check", "--diff=", "/proj"], "requires a non-empty git ref")
+        assert_cli_run_err(["check", "--diff", "", "/proj"], "requires a non-empty git ref")
+        assert_cli_run_err(["check", "--config=", "/proj"], "requires a non-empty path")
+        assert_cli_run_err(["check", "--config", "", "/proj"], "requires a non-empty path")
         assert_cli_run_err(["check", "/no/such/path"], "failed to stat target path '/no/such/path'")
         assert_cli_run_err(["check", "--config", "/missing/oneg.toml", "/proj"], "config error in '/missing/oneg.toml'")
 

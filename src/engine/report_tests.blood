@@ -168,6 +168,8 @@ test "format_rules_text, format_rules_json, and format_explain_text" {
     let rt = format_rules_text(rules)
     assert rt.contains("ON101")
     assert rt.contains("cognitive_complexity")
+    assert rt.contains("ON104")
+    assert rt.contains("ON308")
     assert rt.contains("ON503")
 
     let rj = format_rules_json(rules)
@@ -194,7 +196,7 @@ test "format_rules_text, format_rules_json, and format_explain_text" {
         last_slug = slug.clone()
         count += 1
     }
-    assert count == 19
+    assert count == 25
     assert first_code == "ON101" && first_slug == "cognitive_complexity"
     assert last_code == "ON503" && last_slug == "blocking_in_defer"
 

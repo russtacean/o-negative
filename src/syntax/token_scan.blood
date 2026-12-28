@@ -498,3 +498,153 @@ priv fn find_provide_blocks(tokens: Vec<Token>, range: TokenRange) -> Vec<Provid
     }
     blocks
 }
+
+/// Returns true if `s` is UpperCamelCase (starts with ASCII uppercase and has >= 1 ASCII lowercase letter).
+priv fn is_upper_camel_ident(s: str) -> bool {
+    if s.len() < 2 || !is_ascii_upper(s.byte(0)) {
+        return false
+    }
+    for i in 1..s.len() {
+        if is_ascii_lower(s.byte(i)) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns true if `{` at `pos` looks like a struct/record literal (`{}`, `{ .. }`, or `{ field: ... }`).
+priv fn is_struct_lit_brace(tokens: Vec<Token>, pos: u64, end: u64) -> bool {
+    if pos >= end || tokens[pos].kind != TokenKind.LBrace {
+        return false
+    }
+    if pos + 1 < end
+        && (tokens[pos + 1].kind == TokenKind.RBrace || tokens[pos + 1].kind == TokenKind.DotDot) {
+        return true
+    }
+    pos + 2 < end
+        && tokens[pos + 1].kind == TokenKind.Ident
+        && tokens[pos + 2].kind == TokenKind.Colon
+}
+
+/// Returns true if `tokens[pos]` disqualifies a preceding enum variant from being a simple unit constant.
+priv fn is_variant_disqualifying_tail(tokens: Vec<Token>, pos: u64, end: u64) -> bool {
+    if pos >= end {
+        return false
+    }
+    match tokens[pos].kind {
+        .LParen | .LBracket | .Lt | .Dot => true
+        .LBrace => is_struct_lit_brace(tokens, pos, end)
+        _ => false
+    }
+}
+
+/// Parses a pure local/field scrutinee (`ident` or `ident.field1.field2`) at `start` within `[0, limit)`.
+/// Rejects keywords, UpperCamel segments, and calls/indexes/generics (`(`, `[`, `<`, trailing `.`).
+priv fn parse_pure_scrutinee_in(tokens: Vec<Token>, start: u64, limit: u64) -> Option<(str, u64)> {
+    let end = clamp_tok_end(tokens, limit)
+    if start >= end
+        || tokens[start].kind != TokenKind.Ident
+        || tokens[start].kw != Keyword.None
+        || starts_with_ascii_upper(tokens[start].text) {
+        return .None
+    }
+    let out = tokens[start].text.clone()
+    let pos = start + 1
+    while pos + 1 < end
+        && tokens[pos].kind == TokenKind.Dot
+        && tokens[pos + 1].kind == TokenKind.Ident {
+        if starts_with_ascii_upper(tokens[pos + 1].text) {
+            return .None
+        }
+        out.push(".")
+        out.push(tokens[pos + 1].text)
+        pos += 2
+    }
+    if pos < end {
+        match tokens[pos].kind {
+            .LParen | .LBracket | .Lt | .Dot => return .None
+            _ => ()
+        }
+    }
+    .Some((out, pos))
+}
+
+priv fn parse_qualified_const_in(tokens: Vec<Token>, start: u64, end: u64) -> Option<u64> {
+    if tokens[start].kw == Keyword.True || tokens[start].kw == Keyword.False {
+        if start + 1 < end && tokens[start + 1].kind == TokenKind.Dot {
+            return .None
+        }
+        return .Some(start + 1)
+    }
+    if tokens[start].kw != Keyword.None {
+        return .None
+    }
+    let pos = start + 1
+    while pos + 1 < end
+        && tokens[pos].kind == TokenKind.Dot
+        && tokens[pos + 1].kind == TokenKind.Ident {
+        pos += 2
+    }
+    if pos <= start + 1 || !is_upper_camel_ident(tokens[pos - 1].text) {
+        return .None
+    }
+    if is_variant_disqualifying_tail(tokens, pos, end) {
+        return .None
+    }
+    .Some(pos)
+}
+
+/// Parses a Blood `match`-compatible constant at `start` within `[0, limit)`.
+/// Accepts string/char/int literals (including negative ints), `true`/`false`, `.Variant` shorthands,
+/// and qualified UpperCamel unit variants (`Prefix.Variant`); rejects floats, ALL_CAPS constants, and ctors.
+priv fn parse_matchable_const_in(tokens: Vec<Token>, start: u64, limit: u64) -> Option<u64> {
+    let end = clamp_tok_end(tokens, limit)
+    if start >= end {
+        return .None
+    }
+    match tokens[start].kind {
+        .StrLit | .CharLit | .IntLit => {
+            if start + 1 < end && tokens[start + 1].kind == TokenKind.Dot {
+                return .None
+            }
+            .Some(start + 1)
+        }
+        .Minus if start + 1 < end && tokens[start + 1].kind == TokenKind.IntLit => {
+            if start + 2 < end && tokens[start + 2].kind == TokenKind.Dot {
+                return .None
+            }
+            .Some(start + 2)
+        }
+        .Dot if start + 1 < end
+            && tokens[start + 1].kind == TokenKind.Ident
+            && starts_with_ascii_upper(tokens[start + 1].text) => {
+            if is_variant_disqualifying_tail(tokens, start + 2, end) {
+                return .None
+            }
+            .Some(start + 2)
+        }
+        .Ident => parse_qualified_const_in(tokens, start, end)
+        _ => .None
+    }
+}
+
+/// Parses `<pure_scrutinee> == <matchable_const>` or `<matchable_const> == <pure_scrutinee>`
+/// starting at `start` within `[0, limit)`, returning `(scrutinee_text, next_pos)`.
+priv fn parse_scrutinee_eq_const_in(tokens: Vec<Token>, start: u64, limit: u64) -> Option<(str, u64)> {
+    let end = clamp_tok_end(tokens, limit)
+    if parse_pure_scrutinee_in(tokens, start, end) is .Some((scrut, p1)) {
+        if p1 < end && tokens[p1].kind == TokenKind.EqEq {
+            if parse_matchable_const_in(tokens, p1 + 1, end) is .Some(p2) {
+                return .Some((scrut, p2))
+            }
+        }
+    }
+    if parse_matchable_const_in(tokens, start, end) is .Some(p1) {
+        if p1 < end && tokens[p1].kind == TokenKind.EqEq {
+            if parse_pure_scrutinee_in(tokens, p1 + 1, end) is .Some((scrut, p2)) {
+                return .Some((scrut, p2))
+            }
+        }
+    }
+    .None
+}

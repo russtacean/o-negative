@@ -40,8 +40,102 @@ priv fn add_if_valid_blood_file(
     }
 }
 
+priv fn is_walk_glob_meta(b: u8) -> bool {
+    b == '/' || b == '*' || b == '?' || b == '[' || b == ']'
+        || b == '{' || b == '}' || b == '!' || b == '\\'
+}
+
+priv fn is_safe_walk_segment(seg: view str) -> bool {
+    if seg.is_empty() || seg == "." || seg == ".." {
+        return false
+    }
+    for i in 0..seg.len() {
+        if is_walk_glob_meta(seg.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_safe_walk_prefix(prefix: view str) -> bool {
+    if prefix.is_empty() || prefix.starts_with("/") || prefix.ends_with("/") {
+        return false
+    }
+    let start: u64 = 0
+    for i in 0..prefix.len() {
+        if prefix.byte(i) == '/' {
+            let seg: view str = prefix[start..i]
+            if !is_safe_walk_segment(seg) {
+                return false
+            }
+            start = i + 1
+        }
+    }
+    let last: view str = prefix[start..]
+    is_safe_walk_segment(last)
+}
+
+priv fn unanchored_subtree_dir(pat: str) -> Option<str> {
+    let clean: view str = strip_dot_slash(pat)
+    if clean.len() <= 6 || !clean.starts_with("**/") || !clean.ends_with("/**") {
+        return .None
+    }
+    let mid: view str = clean[3..(clean.len() - 3)]
+    if !is_safe_walk_segment(mid) {
+        return .None
+    }
+    .Some(mid.to_owned())
+}
+
+priv fn anchored_subtree_prefix(pat: str) -> Option<str> {
+    let clean: view str = strip_dot_slash(pat)
+    if clean.len() <= 3 || !clean.ends_with("/**") {
+        return .None
+    }
+    let prefix: view str = clean[..(clean.len() - 3)]
+    if !is_safe_walk_prefix(prefix) {
+        return .None
+    }
+    .Some(prefix.to_owned())
+}
+
+priv fn walk_root_matches_config_root(cfg: Config, dir_roots: Vec<str>) -> bool {
+    if dir_roots.len() != 1 {
+        return false
+    }
+    let walk_root = std.path.normalize(dir_roots[0])
+    match cfg.root_dir {
+        .Some(cfg_root) => {
+            let norm_cfg = std.path.normalize(cfg_root)
+            if norm_cfg.is_empty() {
+                walk_root == "."
+            } else {
+                walk_root == norm_cfg
+            }
+        }
+        .None => walk_root == "."
+    }
+}
+
+/// Appends `.git/`, `.blood/`, and guaranteed-safe directory excludes from `cfg.exclude`
+/// onto `opts.excludes` so `walk` prunes excluded subtrees before descending.
+priv fn push_safe_walk_excludes(cfg: Config, dir_roots: Vec<str>, mut opts: walk.Options) {
+    opts.excludes.push(walk.Glob.parse(".git/"))
+    opts.excludes.push(walk.Glob.parse(".blood/"))
+    let can_prune_anchored = walk_root_matches_config_root(cfg, dir_roots)
+    for pat in cfg.exclude {
+        if unanchored_subtree_dir(pat) is .Some(dir) {
+            opts.excludes.push(walk.Glob.parse("$dir/"))
+        } else if can_prune_anchored {
+            if anchored_subtree_prefix(pat) is .Some(prefix) {
+                opts.excludes.push(walk.Glob.parse("/$prefix/"))
+            }
+        }
+    }
+}
+
 /// Discovers all `.blood` files under `paths` (supporting both files and directories),
-/// pruning `.git` and `.blood` subtrees and skipping files matching `cfg.exclude`.
+/// pruning `.git`, `.blood`, and safe excluded subtrees and skipping files matching `cfg.exclude`.
 /// Returns sorted normalized paths.
 priv fn discover_blood_files(paths: Vec<str>, cfg: Config) -> Vec<str> needs { std.sys.Fs } fails { WalkError } {
     let dir_roots: Vec<str> = []
@@ -68,8 +162,7 @@ priv fn discover_blood_files(paths: Vec<str>, cfg: Config) -> Vec<str> needs { s
     if !dir_roots.is_empty() {
         let opts = walk.Options.new(dir_roots)
         opts.enter_git = false
-        opts.excludes.push(walk.Glob.parse(".git/"))
-        opts.excludes.push(walk.Glob.parse(".blood/"))
+        push_safe_walk_excludes(cfg, dir_roots, mut opts)
         let w = walk.Walk.new(opts)
         while w.next() is .Some(entry) {
             if entry.kind == std.sys.FileKind.File {
