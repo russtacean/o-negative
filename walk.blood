@@ -62,14 +62,24 @@ priv fn discover_blood_files(paths: Vec<str>, cfg: Config) -> Vec<str> needs { s
     files
 }
 
-priv fn parse_git_file_list(stdout: str, mut out: Set<str>) {
+priv fn parse_git_file_list_rooted(stdout: str, root: str, mut out: Set<str>) {
+    let norm_root = root.trim()
     for line in stdout.lines() {
         let trimmed = line.trim()
         if !trimmed.is_empty() {
-            let norm = std.path.normalize(trimmed)
+            let joined = if norm_root.is_empty() {
+                trimmed
+            } else {
+                std.path.join(norm_root, trimmed)
+            }
+            let norm = std.path.normalize(joined)
             let _ = out.insert(move norm)
         }
     }
+}
+
+priv fn parse_git_file_list(stdout: str, mut out: Set<str>) {
+    parse_git_file_list_rooted(stdout, "", mut out)
 }
 
 priv fn run_git_stdout(args: Vec<str>, desc: str) -> str needs { std.sys.Process } fails { CliError } {
@@ -90,17 +100,20 @@ priv fn run_git_stdout(args: Vec<str>, desc: str) -> str needs { std.sys.Process
     out.stdout
 }
 
-/// Returns the set of normalized file paths changed relative to `git_ref`
+/// Returns the set of normalized absolute file paths changed relative to `git_ref`
 /// (including tracked diffs and untracked non-ignored working-tree files).
 priv fn git_changed_files(git_ref: str) -> Set<str> needs { std.sys.Process } fails { CliError } {
-    let diff_args: Vec<str> = ["diff", "--name-only", git_ref.clone()]
+    let root_args: Vec<str> = ["rev-parse", "--show-toplevel"]
+    let repo_root = run_git_stdout(root_args, "git rev-parse --show-toplevel")?.trim()
+
+    let diff_args: Vec<str> = ["-c", "core.quotepath=false", "diff", "--name-only", git_ref.clone()]
     let diff_stdout = run_git_stdout(diff_args, "git diff --name-only $git_ref")?
 
-    let untracked_args: Vec<str> = ["ls-files", "--others", "--exclude-standard"]
-    let untracked_stdout = run_git_stdout(untracked_args, "git ls-files --others --exclude-standard")?
+    let untracked_args: Vec<str> = ["-c", "core.quotepath=false", "ls-files", "--full-name", "--others", "--exclude-standard"]
+    let untracked_stdout = run_git_stdout(untracked_args, "git ls-files --full-name --others --exclude-standard")?
 
     let changed: Set<str> = Set.new()
-    parse_git_file_list(diff_stdout, mut changed)
-    parse_git_file_list(untracked_stdout, mut changed)
+    parse_git_file_list_rooted(diff_stdout, repo_root, mut changed)
+    parse_git_file_list_rooted(untracked_stdout, repo_root, mut changed)
     changed
 }

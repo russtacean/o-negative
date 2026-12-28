@@ -34,6 +34,22 @@ test "parse_git_file_list deduplicates across repeated calls" {
     assert out.contains("src/c.blood")
 }
 
+test "parse_git_file_list_rooted joins paths with repo root and normalizes" {
+    let out: Set<str> = Set.new()
+    let raw = "src/a.blood\n./pkg/sub/../b.blood\r\n  \n"
+    parse_git_file_list_rooted(raw, "/repo/root/\n", mut out)
+
+    assert out.len() == 2
+    assert out.contains("/repo/root/src/a.blood")
+    assert out.contains("/repo/root/pkg/b.blood")
+
+    // Empty root falls back to normalized relative paths
+    let rel_out: Set<str> = Set.new()
+    parse_git_file_list_rooted("src//c.blood\n", "  ", mut rel_out)
+    assert rel_out.len() == 1
+    assert rel_out.contains("src/c.blood")
+}
+
 test "discover_blood_files handles direct file paths and ignores non-blood files" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("repo/src")?

@@ -36,6 +36,7 @@ pub struct Config {
     pub thresholds: Thresholds
     pub allow: Vec<str>
     pub deny: Vec<str>
+    pub cli_deny: Vec<str> = []
     pub exclude: Vec<str>
     pub per_file_ignores: Vec<PerFileIgnore>
     pub boundaries: Vec<BoundaryRule>
@@ -69,6 +70,7 @@ priv fn default_config() -> Config {
         }
         allow: []
         deny: []
+        cli_deny: []
         exclude: []
         per_file_ignores: []
         boundaries: []
@@ -317,6 +319,7 @@ priv fn apply_layer(base: Config, layer: RawLayer) -> Config {
         thresholds: base.thresholds
         allow: base.allow.clone()
         deny: base.deny.clone()
+        cli_deny: base.cli_deny.clone()
         exclude: base.exclude.clone()
         per_file_ignores: base.per_file_ignores.clone()
         boundaries: base.boundaries.clone()
@@ -407,6 +410,20 @@ priv fn load_config_file(path: str) -> Config needs { std.sys.Fs } fails { Confi
     load_config_file_rec(path, mut visited, 0)?
 }
 
+priv fn try_load_user_config(user_home: Option<str>) -> Option<Config> needs { std.sys.Fs } fails { ConfigError } {
+    let .Some(home) = user_home else {
+        return .None
+    }
+    if home.is_empty() {
+        return .None
+    }
+    let user_cfg = std.path.normalize(std.path.join(home, ".config/oneg/oneg.toml"))
+    if fs_path_exists(user_cfg)? {
+        return .Some(load_config_file(user_cfg)?)
+    }
+    .None
+}
+
 /// Discovers the nearest `oneg.toml` (or `.oneg.toml`) walking upward from `start_dir`,
 /// stopping after checking a directory containing `workspace.blood` or `.git`, with user-home fallback.
 priv fn discover_config(start_dir: str, user_home: Option<str>) -> Config needs { std.sys.Fs } fails { ConfigError } {
@@ -436,11 +453,8 @@ priv fn discover_config(start_dir: str, user_home: Option<str>) -> Config needs 
         }
         cur = next
     }
-    if user_home is .Some(home) {
-        let user_cfg = std.path.normalize(std.path.join(home, ".config/oneg/oneg.toml"))
-        if fs_path_exists(user_cfg)? {
-            return load_config_file(user_cfg)?
-        }
+    if try_load_user_config(user_home)? is .Some(cfg) {
+        return cfg
     }
     default_config()
 }
@@ -573,6 +587,16 @@ priv fn is_rule_allowed(cfg: Config, file_path: str, code: str, slug: str) -> bo
 /// Returns true if a finding `(code, slug)` is promoted to warn via `cfg.deny`.
 priv fn is_rule_denied(cfg: Config, code: str, slug: str) -> bool {
     for spec in cfg.deny {
+        if matches_rule_spec(code, slug, spec) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns true if a finding `(code, slug)` is explicitly denied via CLI `--deny`.
+priv fn is_rule_cli_denied(cfg: Config, code: str, slug: str) -> bool {
+    for spec in cfg.cli_deny {
         if matches_rule_spec(code, slug, spec) {
             return true
         }

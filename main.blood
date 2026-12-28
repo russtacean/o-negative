@@ -36,12 +36,37 @@ priv fn help_text() -> str {
     "oneg - standalone static analysis gate for Blood\n\nUsage:\n  oneg check [PATH...] [FLAGS]\n  oneg rules [--json]\n  oneg explain <CODE|SLUG>\n  oneg --help | --version\n\nCheck flags:\n  --json                  Emit structured JSON (schema_version: 1)\n  --diff <ref>            Only report findings in files changed vs <ref>\n  --max-findings <N>      Cap emitted findings (0 = unlimited)\n  --strict                Exit 1 on advice findings as well as warnings\n  --config <path>         Load explicit oneg.toml config\n  --max-complexity <N>    Override ON101 cognitive complexity threshold\n  --allow <SPEC>          Allow rule code, slug, or group (repeatable)\n  --deny <SPEC>           Promote rule code, slug, or group to warn (repeatable)\n"
 }
 
-priv fn take_flag_value(args: Vec<str>, mut idx: u64, flag: str) -> str fails { CliError } {
+priv fn split_flag_arg(arg: str) -> (str, Option<str>) {
+    let eq_pos = arg.find("=") catch {
+        NotFound => return (arg.clone(), .None)
+    }
+    let flag_part: view str = arg[0..eq_pos]
+    let val_part: view str = arg[(eq_pos + 1)..arg.len()]
+    (flag_part.to_owned(), .Some(val_part.to_owned()))
+}
+
+priv fn reject_bool_flag_value(flag: str, inline_val: Option<str>) fails { CliError } {
+    if inline_val is .Some(_) {
+        fail CliError { message: "flag '$flag' does not take a value" }
+    }
+}
+
+priv fn take_flag_value(args: Vec<str>, mut idx: u64, flag: str, inline_val: Option<str>) -> str fails { CliError } {
+    if inline_val is .Some(val) {
+        if val.starts_with("-") {
+            fail CliError { message: "flag '$flag' requires a value, got '$val'" }
+        }
+        return val.clone()
+    }
     if idx + 1 >= args.len() {
         fail CliError { message: "flag '$flag' requires a value" }
     }
+    let next = args[idx + 1]
+    if next.starts_with("-") {
+        fail CliError { message: "flag '$flag' requires a value, got '$next'" }
+    }
     idx += 1
-    args[idx].clone()
+    next.clone()
 }
 
 priv fn parse_u64_flag(flag: str, raw: str) -> u64 fails { CliError } {
@@ -51,8 +76,8 @@ priv fn parse_u64_flag(flag: str, raw: str) -> u64 fails { CliError } {
     }
 }
 
-priv fn take_rule_spec_flag(args: Vec<str>, mut idx: u64, flag: str) -> str fails { CliError } {
-    let spec = take_flag_value(args, mut idx, flag)?
+priv fn take_rule_spec_flag(args: Vec<str>, mut idx: u64, flag: str, inline_val: Option<str>) -> str fails { CliError } {
+    let spec = take_flag_value(args, mut idx, flag, inline_val)?
     if !is_valid_rule_or_group(spec) {
         fail CliError { message: "invalid rule or group '$spec' for '$flag'" }
     }
@@ -60,32 +85,35 @@ priv fn take_rule_spec_flag(args: Vec<str>, mut idx: u64, flag: str) -> str fail
 }
 
 priv fn apply_check_flag(args: Vec<str>, mut idx: u64, arg: str, mut opts: CheckOptions) fails { CliError } {
-    if arg == "--json" {
+    let (flag, inline_val) = split_flag_arg(arg)
+    if flag == "--json" {
+        reject_bool_flag_value("--json", inline_val)?
         opts.json = true
-    } else if arg == "--strict" {
+    } else if flag == "--strict" {
+        reject_bool_flag_value("--strict", inline_val)?
         opts.strict = true
-    } else if arg == "--diff" {
-        let val = take_flag_value(args, mut idx, "--diff")?
+    } else if flag == "--diff" {
+        let val = take_flag_value(args, mut idx, "--diff", inline_val)?
         if val.is_empty() {
             fail CliError { message: "flag '--diff' requires a non-empty git ref" }
         }
         opts.diff_ref = .Some(val)
-    } else if arg == "--max-findings" {
-        let val = take_flag_value(args, mut idx, "--max-findings")?
+    } else if flag == "--max-findings" {
+        let val = take_flag_value(args, mut idx, "--max-findings", inline_val)?
         opts.max_findings = parse_u64_flag("--max-findings", val)?
-    } else if arg == "--config" {
-        let val = take_flag_value(args, mut idx, "--config")?
+    } else if flag == "--config" {
+        let val = take_flag_value(args, mut idx, "--config", inline_val)?
         if val.is_empty() {
             fail CliError { message: "flag '--config' requires a non-empty path" }
         }
         opts.config_path = .Some(val)
-    } else if arg == "--max-complexity" {
-        let val = take_flag_value(args, mut idx, "--max-complexity")?
+    } else if flag == "--max-complexity" {
+        let val = take_flag_value(args, mut idx, "--max-complexity", inline_val)?
         opts.max_complexity = .Some(parse_u64_flag("--max-complexity", val)?)
-    } else if arg == "--allow" {
-        opts.allow.push(take_rule_spec_flag(args, mut idx, "--allow")?)
-    } else if arg == "--deny" {
-        opts.deny.push(take_rule_spec_flag(args, mut idx, "--deny")?)
+    } else if flag == "--allow" {
+        opts.allow.push(take_rule_spec_flag(args, mut idx, "--allow", inline_val)?)
+    } else if flag == "--deny" {
+        opts.deny.push(take_rule_spec_flag(args, mut idx, "--deny", inline_val)?)
     } else {
         fail CliError { message: "unknown flag '$arg'" }
     }
@@ -103,12 +131,15 @@ priv fn parse_check_args(args: Vec<str>) -> CliCommand fails { CliError } {
         allow: []
         deny: []
     }
+    let end_of_flags = false
     let idx: u64 = 1
     while idx < args.len() {
         let arg = args[idx]
-        if arg == "--help" || arg == "-h" {
+        if !end_of_flags && arg == "--" {
+            end_of_flags = true
+        } else if !end_of_flags && (arg == "--help" || arg == "-h") {
             return .Help
-        } else if arg.starts_with("-") {
+        } else if !end_of_flags && arg.starts_with("-") {
             apply_check_flag(args, mut idx, arg, mut opts)?
         } else {
             opts.paths.push(arg.clone())
@@ -194,6 +225,7 @@ priv fn apply_cli_overrides(base: Config, opts: CheckOptions) -> Config {
         thresholds: base.thresholds
         allow: base.allow.clone()
         deny: base.deny.clone()
+        cli_deny: base.cli_deny.clone()
         exclude: base.exclude.clone()
         per_file_ignores: base.per_file_ignores.clone()
         boundaries: base.boundaries.clone()
@@ -206,6 +238,7 @@ priv fn apply_cli_overrides(base: Config, opts: CheckOptions) -> Config {
     }
     for spec in opts.deny {
         cfg.deny.push(spec.clone())
+        cfg.cli_deny.push(spec.clone())
     }
     cfg
 }
@@ -213,6 +246,12 @@ priv fn apply_cli_overrides(base: Config, opts: CheckOptions) -> Config {
 priv fn apply_config_policy(cfg: Config, findings: Vec<Finding>) -> Vec<Finding> {
     let out: Vec<Finding> = []
     for f in findings {
+        if is_rule_cli_denied(cfg, f.code, f.slug) {
+            let item = clone_finding(f)
+            item.severity = .Warn
+            out.push(move item)
+            continue
+        }
         if is_rule_allowed(cfg, f.file, f.code, f.slug) {
             continue
         }
@@ -225,12 +264,19 @@ priv fn apply_config_policy(cfg: Config, findings: Vec<Finding>) -> Vec<Finding>
     out
 }
 
-priv fn file_in_changed_set(path: str, changed: Set<str>) -> bool {
+priv fn file_in_changed_set(path: str, changed: Set<str>, cwd: str) -> bool {
     if changed.contains(path) {
         return true
     }
     let norm = std.path.normalize(path)
-    changed.contains(norm)
+    if changed.contains(norm) {
+        return true
+    }
+    if !cwd.is_empty() && !path.starts_with("/") {
+        let abs = std.path.normalize(std.path.join(cwd, path))
+        return changed.contains(abs)
+    }
+    false
 }
 
 priv fn append_findings(mut dst: Vec<Finding>, src: Vec<Finding>) {
@@ -240,17 +286,25 @@ priv fn append_findings(mut dst: Vec<Finding>, src: Vec<Finding>) {
 }
 
 /// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
-/// `--diff` file filtering on parsed `FileAst`s. Pure and directly unit-testable.
-priv fn check_sources(
+/// `--diff` file filtering (resolving relative paths against `cwd`) on parsed `FileAst`s.
+priv fn check_sources_with_cwd(
     asts: Vec<FileAst>
     cfg: Config
     changed_files: Option<Set<str>>
+    cwd: str
 ) -> (Vec<Finding>, u64) {
     let all_findings: Vec<Finding> = []
     let total_suppressed: u64 = 0
     let dup_findings = check_duplicate_functions(asts, cfg)
 
     for ast in asts {
+        let include_file = match changed_files {
+            .None => true
+            .Some(changed) => file_in_changed_set(ast.path, changed, cwd)
+        }
+        if !include_file {
+            continue
+        }
         let sup_res = parse_suppressions(ast)
         let raw_findings: Vec<Finding> = []
         append_findings(mut raw_findings, sup_res.findings)
@@ -268,19 +322,23 @@ priv fn check_sources(
         let (after_sup, file_suppressed) = apply_suppressions(ast.path, sup_res.suppressions, pre_sup)
         let final_file_findings = apply_config_policy(cfg, after_sup)
 
-        let include_file = match changed_files {
-            .None => true
-            .Some(changed) => file_in_changed_set(ast.path, changed)
-        }
-        if include_file {
-            total_suppressed += file_suppressed
-            for f in final_file_findings {
-                all_findings.push(clone_finding(f))
-            }
+        total_suppressed += file_suppressed
+        for f in final_file_findings {
+            all_findings.push(clone_finding(f))
         }
     }
 
     (all_findings, total_suppressed)
+}
+
+/// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
+/// `--diff` file filtering on parsed `FileAst`s. Pure and directly unit-testable.
+priv fn check_sources(
+    asts: Vec<FileAst>
+    cfg: Config
+    changed_files: Option<Set<str>>
+) -> (Vec<Finding>, u64) {
+    check_sources_with_cwd(asts, cfg, changed_files, "")
 }
 
 priv fn build_report_state(
@@ -361,13 +419,25 @@ priv fn resolve_start_dir(paths: Vec<str>) -> str needs { std.sys.Fs } {
     first.clone()
 }
 
+priv fn absolutize_dir(dir: str, cwd: Option<str>) -> str {
+    if dir.starts_with("/") {
+        return std.path.normalize(dir)
+    }
+    if cwd is .Some(base) {
+        if !base.is_empty() {
+            return std.path.normalize(std.path.join(base, dir))
+        }
+    }
+    std.path.normalize(dir)
+}
+
 priv fn load_effective_config(opts: CheckOptions) -> Config needs { std.sys.Fs, std.sys.Env } fails { CliError } {
     let base = if opts.config_path is .Some(cfg_path) {
         load_config_file(cfg_path) catch {
             ConfigError { path, message } => fail CliError { message: "config error in '$path': $message" }
         }
     } else {
-        let start_dir = resolve_start_dir(opts.paths)
+        let start_dir = absolutize_dir(resolve_start_dir(opts.paths), std.sys.Env.var("PWD"))
         let home = std.sys.Env.var("HOME")
         discover_config(start_dir, home) catch {
             ConfigError { path, message } => fail CliError { message: "config error in '$path': $message" }
@@ -397,7 +467,8 @@ priv fn run_check_command(opts: CheckOptions) -> u8 needs { std.sys.Fs, std.sys.
         asts.push(parse_file(file_path, src))
     }
 
-    let (all_findings, suppressed_count) = check_sources(asts, cfg, changed_files)
+    let cwd = std.sys.Env.var("PWD") ?? ""
+    let (all_findings, suppressed_count) = check_sources_with_cwd(asts, cfg, changed_files, cwd)
     let (emitted, summary, ok) = build_report_state(all_findings, files.len(), suppressed_count, opts.max_findings, opts.strict)
 
     let output = if opts.json {

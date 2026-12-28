@@ -292,3 +292,118 @@ test "discover_blood_files finds blood files and skips .git, .blood, and exclude
         assert single[0] == "proj/src/a.blood"
     }
 }
+
+test "absolutize_dir resolves relative start_dir against cwd for config discovery" {
+    assert absolutize_dir(".", .Some("/repo/pkg/sub")) == "/repo/pkg/sub"
+    assert absolutize_dir("src", .Some("/repo")) == "/repo/src"
+    assert absolutize_dir("/abs/dir", .Some("/repo")) == "/abs/dir"
+    assert absolutize_dir("src/sub", .None) == "src/sub"
+    assert absolutize_dir("src/sub", .Some("")) == "src/sub"
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/pkg/src")?
+        std.sys.write_text("/repo/oneg.toml", "[thresholds]\ncognitive_complexity = 14\n")?
+
+        let start_from_rel = absolutize_dir("src", .Some("/repo/pkg"))
+        let cfg = discover_config(start_from_rel, .None)?
+        assert cfg.thresholds.cognitive_complexity == 14
+    }
+}
+
+test "check_sources_with_cwd matches --diff rooted paths from subdirs and absolute targets" {
+    let src_a = "namespace demo\n// oneg: allow(ON101)\npub fn a() -> u64 { 1 }\n"
+    let src_b = "namespace demo\n// oneg: allow(ON102) -- unused\npub fn c() -> u64 { 3 }\n"
+    let ast_rel_a = parse_file("sub/a.blood", src_a)
+    let ast_rel_b = parse_file("sub/b.blood", src_b)
+    let ast_abs_b = parse_file("/repo/pkg/sub/b.blood", src_b)
+
+    let changed: Set<str> = Set.new()
+    let _ = changed.insert("/repo/pkg/sub/b.blood")
+
+    assert !file_in_changed_set("sub/a.blood", changed, "/repo/pkg")
+    assert file_in_changed_set("sub/b.blood", changed, "/repo/pkg")
+    assert file_in_changed_set("./sub/b.blood", changed, "/repo/pkg")
+    assert file_in_changed_set("/repo/pkg/sub/b.blood", changed, "/repo/pkg")
+
+    let cfg = default_config()
+    let (findings_rel, _) = check_sources_with_cwd([ast_rel_a, ast_rel_b], cfg, .Some(changed.clone()), "/repo/pkg")
+    assert findings_rel.len() == 1
+    assert findings_rel[0].file == "sub/b.blood"
+    assert findings_rel[0].code == "ON203"
+
+    let (findings_abs, _) = check_sources_with_cwd([ast_abs_b], cfg, .Some(changed), "/other/dir")
+    assert findings_abs.len() == 1
+    assert findings_abs[0].file == "/repo/pkg/sub/b.blood"
+}
+
+test "parse_cli_args supports --flag=value, -- separator, and rejects flag-like values" {
+    let args: Vec<str> = [
+        "check"
+        "--diff=HEAD~1"
+        "--max-findings=7"
+        "--config=ci/oneg.toml"
+        "--max-complexity=18"
+        "--allow=ON304"
+        "--deny=ON403"
+        "--"
+        "--literal-file.blood"
+        "-dash.blood"
+    ]
+    let cmd = parse_cli_args(args)?
+    match cmd {
+        .Check(opts) => {
+            assert opts.diff_ref == .Some("HEAD~1")
+            assert opts.max_findings == 7
+            assert opts.config_path == .Some("ci/oneg.toml")
+            assert opts.max_complexity == .Some(18)
+            assert opts.allow.len() == 1 && opts.allow[0] == "ON304"
+            assert opts.deny.len() == 1 && opts.deny[0] == "ON403"
+            assert opts.paths.len() == 2
+            assert opts.paths[0] == "--literal-file.blood"
+            assert opts.paths[1] == "-dash.blood"
+        }
+        _ => assert false
+    }
+
+    // Reject `--diff --json` (value starting with `-`)
+    let res_diff_flag = try parse_cli_args(["check", "--diff", "--json"])
+    assert res_diff_flag.is_err()
+
+    // Reject `--config --strict`
+    let res_cfg_flag = try parse_cli_args(["check", "--config", "--strict"])
+    assert res_cfg_flag.is_err()
+
+    // Reject `--json=true` (boolean flag given a value)
+    let res_bool_val = try parse_cli_args(["check", "--json=true"])
+    assert res_bool_val.is_err()
+}
+
+test "CLI --deny takes precedence over config allow and per-file-ignores" {
+    let toml_text = """
+[rules]
+allow = ["ON403"]
+
+[per-file-ignores]
+"*_tests.blood" = ["ON207"]
+"""
+    let (base_cfg, _) = parse_config_str("oneg.toml", toml_text, default_config())?
+    let opts = CheckOptions {
+        paths: ["."]
+        json: false
+        diff_ref: .None
+        max_findings: 0
+        strict: false
+        config_path: .None
+        max_complexity: .None
+        allow: []
+        deny: ["ON403", "ON207"]
+    }
+    let eff_cfg = apply_cli_overrides(base_cfg, opts)
+
+    let f_allow = make_cli_test_finding("ON403", "live_layer_in_test", .Advice, "src/foo_tests.blood", 1, 1, "t1", "m1", "h1")
+    let f_pfi = make_cli_test_finding("ON207", "wall_clock_sleep_in_test", .Advice, "src/foo_tests.blood", 2, 1, "t2", "m2", "h2")
+    let kept = apply_config_policy(eff_cfg, [f_allow, f_pfi])
+    assert kept.len() == 2
+    assert kept[0].code == "ON403" && kept[0].severity == Severity.Warn
+    assert kept[1].code == "ON207" && kept[1].severity == Severity.Warn
+}

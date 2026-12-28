@@ -241,6 +241,12 @@ test "discover_config stops at .git and falls back to user home config" {
         // Without user home, returns built-in defaults
         let cfg_def = discover_config("/work/repo/src", .None)?
         assert cfg_def.thresholds.nesting_depth == 5
+
+        // Empty HOME="" must never probe relative ".config/oneg/oneg.toml"
+        std.sys.Fs.make_dir_all(".config/oneg")?
+        std.sys.write_text(".config/oneg/oneg.toml", "[thresholds]\nnesting_depth = 99\n")?
+        let cfg_empty_home = discover_config("/work/repo/src", .Some(""))?
+        assert cfg_empty_home.thresholds.nesting_depth == 5
     }
 }
 
