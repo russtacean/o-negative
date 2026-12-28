@@ -62,7 +62,17 @@ priv fn discover_blood_files(paths: Vec<str>, cfg: Config) -> Vec<str> needs { s
     files
 }
 
-priv fn run_git_lines(args: Vec<str>, desc: str) -> Vec<str> needs { std.sys.Process } fails { CliError } {
+priv fn parse_git_file_list(stdout: str, mut out: Set<str>) {
+    for line in stdout.lines() {
+        let trimmed = line.trim()
+        if !trimmed.is_empty() {
+            let norm = std.path.normalize(trimmed)
+            let _ = out.insert(move norm)
+        }
+    }
+}
+
+priv fn run_git_stdout(args: Vec<str>, desc: str) -> str needs { std.sys.Process } fails { CliError } {
     let cmd = std.sys.command("git")
     for a in args {
         cmd.args.push(a.clone())
@@ -77,32 +87,20 @@ priv fn run_git_lines(args: Vec<str>, desc: str) -> Vec<str> needs { std.sys.Pro
             fail CliError { message: "`$desc` failed: $detail" }
         }
     }
-    out.stdout.lines()
+    out.stdout
 }
 
 /// Returns the set of normalized file paths changed relative to `git_ref`
 /// (including tracked diffs and untracked non-ignored working-tree files).
 priv fn git_changed_files(git_ref: str) -> Set<str> needs { std.sys.Process } fails { CliError } {
     let diff_args: Vec<str> = ["diff", "--name-only", git_ref.clone()]
-    let diff_lines = run_git_lines(diff_args, "git diff --name-only $git_ref")?
+    let diff_stdout = run_git_stdout(diff_args, "git diff --name-only $git_ref")?
 
     let untracked_args: Vec<str> = ["ls-files", "--others", "--exclude-standard"]
-    let untracked_lines = run_git_lines(untracked_args, "git ls-files --others --exclude-standard")?
+    let untracked_stdout = run_git_stdout(untracked_args, "git ls-files --others --exclude-standard")?
 
     let changed: Set<str> = Set.new()
-    for line in diff_lines {
-        let trimmed = line.trim()
-        if !trimmed.is_empty() {
-            let norm = std.path.normalize(trimmed)
-            let _ = changed.insert(move norm)
-        }
-    }
-    for line in untracked_lines {
-        let trimmed = line.trim()
-        if !trimmed.is_empty() {
-            let norm = std.path.normalize(trimmed)
-            let _ = changed.insert(move norm)
-        }
-    }
+    parse_git_file_list(diff_stdout, mut changed)
+    parse_git_file_list(untracked_stdout, mut changed)
     changed
 }

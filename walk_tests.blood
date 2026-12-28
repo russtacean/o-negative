@@ -1,0 +1,85 @@
+namespace oneg
+
+test "parse_git_file_list handles empty and whitespace-only output" {
+    let out: Set<str> = Set.new()
+    parse_git_file_list("", mut out)
+    assert out.len() == 0
+
+    parse_git_file_list("   \n\t\r\n\n  \r\n", mut out)
+    assert out.len() == 0
+}
+
+test "parse_git_file_list handles LF, CRLF, blank lines, and path normalization" {
+    let out: Set<str> = Set.new()
+    let raw = "./src/a.blood\n\n  \t  \r\nsrc//b.blood\r\n  pkg/sub/../c.blood  \r\n"
+    parse_git_file_list(raw, mut out)
+
+    assert out.len() == 3
+    assert out.contains("src/a.blood")
+    assert out.contains("src/b.blood")
+    assert out.contains("pkg/c.blood")
+}
+
+test "parse_git_file_list deduplicates across repeated calls" {
+    let out: Set<str> = Set.new()
+    let diff_out = "./src/a.blood\nsrc/b.blood\nsrc//a.blood\n"
+    let untracked_out = "src/b.blood\r\n./src/c.blood\r\n"
+
+    parse_git_file_list(diff_out, mut out)
+    parse_git_file_list(untracked_out, mut out)
+
+    assert out.len() == 3
+    assert out.contains("src/a.blood")
+    assert out.contains("src/b.blood")
+    assert out.contains("src/c.blood")
+}
+
+test "discover_blood_files handles direct file paths and ignores non-blood files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("repo/src")?
+        std.sys.write_text("repo/src/main.blood", "namespace app\n")?
+        std.sys.write_text("repo/src/notes.txt", "plain text\n")?
+
+        let cfg = default_config()
+        let direct = discover_blood_files(["repo/src/main.blood", "repo/src/notes.txt"], cfg)?
+        assert direct.len() == 1
+        assert direct[0] == "repo/src/main.blood"
+    }
+}
+
+test "discover_blood_files recurses directories, skips .git and .blood, respects exclude, and sorts" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("ws/src/nested")?
+        std.sys.Fs.make_dir_all("ws/.git/hooks")?
+        std.sys.Fs.make_dir_all("ws/.blood/cache")?
+        std.sys.Fs.make_dir_all("ws/generated")?
+
+        std.sys.write_text("ws/src/z.blood", "namespace z\n")?
+        std.sys.write_text("ws/src/a.blood", "namespace a\n")?
+        std.sys.write_text("ws/src/nested/m.blood", "namespace m\n")?
+        std.sys.write_text("ws/src/readme.md", "# docs\n")?
+        std.sys.write_text("ws/.git/hooks/pre.blood", "namespace git_hook\n")?
+        std.sys.write_text("ws/.blood/cache/dep.blood", "namespace dep\n")?
+        std.sys.write_text("ws/generated/auto.blood", "namespace gen\n")?
+
+        let cfg = default_config()
+        cfg.exclude.push("**/generated/**")
+
+        let found = discover_blood_files(["ws"], cfg)?
+        assert found.len() == 3
+        assert found[0] == "ws/src/a.blood"
+        assert found[1] == "ws/src/nested/m.blood"
+        assert found[2] == "ws/src/z.blood"
+    }
+}
+
+@tag("integration")
+test "git_changed_files succeeds on current git repo" {
+    provide { std.sys.Host } {
+        let changed = git_changed_files("HEAD")?
+        // In a valid git repo, the call succeeds; any returned path must be non-empty.
+        for p in changed.items_view() {
+            assert !p.is_empty()
+        }
+    }
+}
