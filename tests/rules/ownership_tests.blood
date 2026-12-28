@@ -2,7 +2,9 @@ namespace oneg
 
 priv fn run_ownership(src: str) -> Vec<Finding> {
     let ast = parse_file("fixture.blood", src)
-    check_ownership_rules(ast)
+    let ctx = new_file_ctx(ast, default_config())
+    run_ownership_rules(mut ctx)
+    ctx.findings
 }
 
 priv fn filter_code(move findings: Vec<Finding>, code: str) -> Vec<Finding> {

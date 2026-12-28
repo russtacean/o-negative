@@ -1,5 +1,12 @@
 namespace oneg
 
+priv fn run_effects(path: str, src: str) -> Vec<Finding> {
+    let ast = parse_file(path, src)
+    let ctx = new_file_ctx(ast, default_config())
+    run_effect_rules(mut ctx)
+    ctx.findings
+}
+
 // --- ON401: broad_host_effect ---
 
 test "ON401 flags non-main function needing std.sys.Host" {
@@ -10,8 +17,7 @@ pub fn load_config(p: str) -> str needs { std.sys.Host } fails { std.sys.IoError
     std.sys.Fs.read_text(p)?
 }
 """
-    let ast = parse_file("src/config.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/config.blood", src)
     assert findings.len() == 1
     assert findings[0].code == "ON401"
     assert findings[0].slug == "broad_host_effect"
@@ -34,8 +40,7 @@ priv fn run_main() needs { std.sys.Host } {
     ()
 }
 """
-    let ast = parse_file("src/helper.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/helper.blood", src)
     assert findings.len() == 2
     assert findings[0].code == "ON401"
     assert findings[0].symbol == "helper"
@@ -51,8 +56,7 @@ priv fn std_helper() needs { sys.Host } {
     ()
 }
 """
-    let std_ast = parse_file("src/std_helper.blood", std_src)
-    let std_findings = check_effect_rules(std_ast)
+    let std_findings = run_effects("src/std_helper.blood", std_src)
     assert std_findings.len() == 1
     assert std_findings[0].code == "ON401"
     assert std_findings[0].symbol == "std_helper"
@@ -66,8 +70,7 @@ pub fn connect() needs { Host } {
     ()
 }
 """
-    let ast = parse_file("src/ssh.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/ssh.blood", src)
     assert findings.is_empty()
 }
 
@@ -83,8 +86,7 @@ pub fn App.main() -> u8 needs { Host } {
     0
 }
 """
-    let ast = parse_file("src/main.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/main.blood", src)
     assert findings.is_empty()
 }
 
@@ -96,8 +98,7 @@ pub fn sync_data(p: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio
     std.sys.Fs.read_text(p)?
 }
 """
-    let ast = parse_file("src/sync.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/sync.blood", src)
     assert findings.is_empty()
 }
 
@@ -111,8 +112,7 @@ pub fn greet() needs { std.os.Libc } fails { std.os.Errno } {
     std.os.print("hi")?
 }
 """
-    let ast = parse_file("src/greet.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/greet.blood", src)
     assert findings.len() == 1
     assert findings[0].code == "ON402"
     assert findings[0].slug == "raw_libc_effect"
@@ -131,8 +131,7 @@ priv fn raw_write() needs { std.sys.Fs, Libc } {
     ()
 }
 """
-    let ast = parse_file("src/raw.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/raw.blood", src)
     assert findings.len() == 1
     assert findings[0].code == "ON402"
     assert findings[0].severity == Severity.Advice
@@ -148,8 +147,7 @@ pub fn wrap() needs { Libc } {
     ()
 }
 """
-    let ast = parse_file("src/mylib.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/mylib.blood", src)
     assert findings.is_empty()
 }
 
@@ -172,8 +170,7 @@ pub fn exported_entry() needs { Libc } {
     ()
 }
 """
-    let ast = parse_file("src/ffi.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/ffi.blood", src)
     assert findings.is_empty()
 }
 
@@ -185,8 +182,7 @@ pub fn greet() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.
     std.sys.Stdio.write_out("hi")?
 }
 """
-    let ast = parse_file("src/greet_ok.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/greet_ok.blood", src)
     assert findings.is_empty()
 }
 
@@ -202,8 +198,7 @@ test "reads config" {
     }
 }
 """
-    let ast = parse_file("src/app_tests.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/app_tests.blood", src)
     assert findings.len() == 1
     assert findings[0].code == "ON403"
     assert findings[0].slug == "live_layer_in_test"
@@ -227,8 +222,7 @@ test "live layers" {
     }
 }
 """
-    let ast = parse_file("src/live_tests.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/live_tests.blood", src)
     assert findings.len() == 3
     assert findings[0].code == "ON403"
     assert findings[0].severity == Severity.Advice
@@ -250,8 +244,7 @@ test "deterministic unit test" {
     }
 }
 """
-    let ast = parse_file("src/unit_tests.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/unit_tests.blood", src)
     assert findings.is_empty()
 }
 
@@ -276,8 +269,7 @@ test "body mention is not a provide layer" {
     }
 }
 """
-    let ast = parse_file("src/integration_tests.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/integration_tests.blood", src)
     assert findings.is_empty()
 }
 
@@ -291,7 +283,6 @@ extern service SysRaw {
     fn raw_read(fd: i32) -> i32 needs { std.os.Libc }
 }
 """
-    let ast = parse_file("src/ffi.blood", src)
-    let findings = check_effect_rules(ast)
+    let findings = run_effects("src/ffi.blood", src)
     assert findings.is_empty()
 }

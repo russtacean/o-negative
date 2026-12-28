@@ -11,13 +11,19 @@ priv fn make_boundary_config() -> Config {
 }
 
 priv fn findings_with_code(findings: Vec<Finding>, code: str) -> Vec<Finding> {
-    let out: Vec<Finding> = []
-    for f in findings {
-        if f.code == code {
-            out.push(f.clone())
-        }
-    }
-    out
+    [f.clone() for f in findings if f.code == code]
+}
+
+priv fn run_boundary(ast: FileAst, cfg: Config) -> Vec<Finding> {
+    let ctx = new_file_ctx(ast, cfg)
+    run_boundary_rules(mut ctx)
+    findings_with_code(ctx.findings, "ON501")
+}
+
+priv fn run_concurrency(ast: FileAst, code: str) -> Vec<Finding> {
+    let ctx = new_file_ctx(ast, default_config())
+    run_concurrency_rules(mut ctx)
+    findings_with_code(ctx.findings, code)
 }
 
 // =========================================================================
@@ -33,7 +39,7 @@ pub fn load_order(p: str) -> str needs { std.sys.Fs } {
 }
 """
     let ast = parse_file("src/domain/order.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, make_boundary_config()), "ON501")
+    let findings = run_boundary(ast, make_boundary_config())
     assert findings.len() == 2
     assert findings[0].slug == "boundary_violation"
     assert findings[0].severity == Severity.Warn
@@ -53,7 +59,7 @@ pub fn query() {
 }
 """
     let ast = parse_file("src/domain/repo.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, make_boundary_config()), "ON501")
+    let findings = run_boundary(ast, make_boundary_config())
     assert findings.len() == 3
     assert findings[0].hint == "domain layer must stay pure and I/O-free"
     assert findings[1].span.start_line == 5
@@ -70,7 +76,7 @@ pub fn load_order(p: str) -> str needs { std.sys.Fs } {
 }
 """
     let ast = parse_file("src/infra/store.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, make_boundary_config()), "ON501")
+    let findings = run_boundary(ast, make_boundary_config())
     assert findings.is_empty()
 }
 
@@ -89,7 +95,7 @@ pub fn compute(x: u64) -> u64 {
 }
 """
     let ast = parse_file("src/domain/pure.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, cfg), "ON501")
+    let findings = run_boundary(ast, cfg)
     assert findings.is_empty()
 }
 
@@ -107,7 +113,7 @@ pub fn local_shadow() -> u64 {
 }
 """
     let ast = parse_file("src/domain/parser.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, make_boundary_config()), "ON501")
+    let findings = run_boundary(ast, make_boundary_config())
     assert findings.is_empty()
 }
 
@@ -127,7 +133,7 @@ pub fn bad_lock(shared: Shared<State>, p: str) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    let findings = run_concurrency(ast, "ON502")
     assert findings.len() == 2
     assert findings[0].slug == "blocking_in_lock"
     assert findings[0].severity == Severity.Warn
@@ -151,7 +157,7 @@ pub fn bad_mutex(m: Mutex<u64>, ch: Channel<u64>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    let findings = run_concurrency(ast, "ON502")
     assert findings.len() == 3
     assert findings[0].span.start_line == 5
     assert findings[1].span.start_line == 8
@@ -171,7 +177,7 @@ pub fn good_lock(m: Mutex<u64>, shared: Shared<State>) -> u64 {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    let findings = run_concurrency(ast, "ON502")
     assert findings.is_empty()
 }
 
@@ -186,7 +192,7 @@ pub fn good_snapshot(shared: Shared<State>, ch: Channel<u64>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    let findings = run_concurrency(ast, "ON502")
     assert findings.is_empty()
 }
 
@@ -204,7 +210,7 @@ pub fn bad_typed_with(m: Mutex<State>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    let findings = run_concurrency(ast, "ON502")
     assert findings.len() == 2
     assert findings[0].span.start_line == 5
     assert findings[1].span.start_line == 8
@@ -223,7 +229,7 @@ pub fn good_lock_type(m: Mutex<State>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    let findings = run_concurrency(ast, "ON502")
     assert findings.is_empty()
 }
 
@@ -244,7 +250,7 @@ pub fn bad_generic_shared(lock: Shared<State>, ch: Channel<u64>, p: str) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    let findings = run_concurrency(ast, "ON502")
     assert findings.len() == 3
     assert findings[0].span.start_line == 5
     assert findings[1].span.start_line == 9
@@ -263,7 +269,7 @@ pub fn bad_pipe_with(m: Mutex<State>, ch: Channel<u64>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    let findings = run_concurrency(ast, "ON502")
     assert findings.len() == 2
     assert findings[0].span.start_line == 5
     assert findings[1].span.start_line == 7
@@ -293,7 +299,7 @@ pub fn good_generic_shared(lock: Shared<State>, m: Mutex<State>, ch: Channel<u64
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    let findings = run_concurrency(ast, "ON502")
     assert findings.is_empty()
 }
 
@@ -311,7 +317,7 @@ pub fn bad_defer(ch: Channel<u64>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON503")
+    let findings = run_concurrency(ast, "ON503")
     assert findings.len() == 2
     assert findings[0].slug == "blocking_in_defer"
     assert findings[0].severity == Severity.Warn
@@ -332,7 +338,7 @@ pub fn bad_net_defer(sock: u64) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON503")
+    let findings = run_concurrency(ast, "ON503")
     assert findings.len() == 2
     assert findings[0].span.start_line == 5
     assert findings[1].span.start_line == 6
@@ -349,7 +355,7 @@ pub fn good_defer(move fd: Fd, ch: Channel<u64>, sock: u64) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON503")
+    let findings = run_concurrency(ast, "ON503")
     assert findings.is_empty()
 }
 
@@ -366,7 +372,7 @@ pub fn good_try_defer(ch: Channel<u64>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON503")
+    let findings = run_concurrency(ast, "ON503")
     assert findings.is_empty()
 }
 
@@ -383,6 +389,6 @@ pub fn good_defer_catch(sock: u64) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON503")
+    let findings = run_concurrency(ast, "ON503")
     assert findings.is_empty()
 }

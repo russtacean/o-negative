@@ -7,15 +7,15 @@ priv struct FnLocation {
     span: Span
 }
 
-/// Returns true if `text` is a Blood keyword preserved verbatim in fingerprints.
-priv fn is_blood_keyword(text: str) -> bool {
-    text == "if" || text == "else" || text == "match" || text == "for"
-        || text == "in" || text == "while" || text == "loop" || text == "break"
-        || text == "continue" || text == "return" || text == "let" || text == "mut"
-        || text == "move" || text == "try" || text == "catch" || text == "fail"
-        || text == "defer" || text == "errdefer" || text == "provide" || text == "is"
-        || text == "true" || text == "false" || text == "assert" || text == "scope"
-        || text == "fork" || text == "all" || text == "race"
+/// Returns true if `kw` is a Blood expression keyword preserved verbatim in fingerprints.
+priv fn is_fingerprint_keyword(kw: Keyword) -> bool {
+    match kw {
+        .If | .Else | .Match | .For | .In | .While | .Loop | .Break
+        | .Continue | .Return | .Let | .Mut | .Move | .Try | .Catch | .Fail
+        | .Defer | .Errdefer | .Provide | .Is | .True | .False | .Assert
+        | .Scope | .Fork | .All | .Race => true
+        _ => false
+    }
 }
 
 /// Returns the half-open `[start, end)` token range inside a function body, excluding outer `{` and `}`.
@@ -38,15 +38,19 @@ priv fn body_inner_range(tokens: Vec<Token>, f: FnItem) -> (u64, u64) {
 
 /// Returns true if `text` is a primitive type name preserved verbatim in fingerprints.
 priv fn is_primitive_type(text: str) -> bool {
-    text == "u8" || text == "u16" || text == "u32" || text == "u64"
-        || text == "i8" || text == "i16" || text == "i32" || text == "i64"
-        || text == "f32" || text == "f64" || text == "bool" || text == "str"
-        || text == "view"
+    match text {
+        "u8" | "u16" | "u32" | "u64"
+        | "i8" | "i16" | "i32" | "i64"
+        | "f32" | "f64" | "bool" | "str" | "view" => true
+        _ => false
+    }
 }
 
 priv fn is_type_arg_stop(kind: TokenKind) -> bool {
-    kind == TokenKind.Eq || kind == TokenKind.EqEq
-        || kind == TokenKind.AmpAmp || kind == TokenKind.PipePipe
+    match kind {
+        .Eq | .EqEq | .AmpAmp | .PipePipe => true
+        _ => false
+    }
 }
 
 /// Returns true if `tokens[i]` is a free-function call target (`f(...)` or `f<...>(...)`).
@@ -54,12 +58,10 @@ priv fn is_fn_call_target(tokens: Vec<Token>, i: u64, end: u64) -> bool {
     if i + 1 >= end {
         return false
     }
-    let next_k = tokens[i + 1].kind
-    if next_k == TokenKind.LParen {
-        return true
-    }
-    if next_k != TokenKind.Lt {
-        return false
+    match tokens[i + 1].kind {
+        .LParen => return true
+        .Lt => ()
+        _ => return false
     }
     let after = skip_generics_in(tokens, i + 1, end)
     if after == i + 1 || after >= end || tokens[after].kind != TokenKind.LParen {
@@ -83,20 +85,20 @@ priv fn is_struct_field_name(tokens: Vec<Token>, i: u64, start: u64, end: u64, b
         if prev.kind == TokenKind.LParen {
             return false
         }
-        if prev.kind == TokenKind.Ident
-            && (prev.text == "let" || prev.text == "mut" || prev.text == "for") {
-            return false
+        match prev.kw {
+            .Let | .Mut | .For => return false
+            _ => ()
         }
     }
     true
 }
 
 priv fn should_preserve_ident(tokens: Vec<Token>, i: u64, start: u64, end: u64, brace_depth: u64) -> bool {
-    let text = tokens[i].text
+    let tok = tokens[i]
     if is_prev_dot(tokens, i, start) {
         return true
     }
-    if is_blood_keyword(text) || starts_with_ascii_upper(text) || is_primitive_type(text) {
+    if is_fingerprint_keyword(tok.kw) || starts_with_ascii_upper(tok.text) || is_primitive_type(tok.text) {
         return true
     }
     if is_fn_call_target(tokens, i, end) {
@@ -149,43 +151,43 @@ priv struct FpBracketFrame {
     after_semi: bool
 }
 
-priv struct FpState {
-    id_map: Map<str, u64>
-    next_id: u64
-    paren_depth: u64
-    brace_stack: Vec<FpBraceFrame>
-    bracket_stack: Vec<FpBracketFrame>
-    pending_match: bool
-    pending_match_paren: u64
-    pending_match_bracket: u64
-    pending_match_brace: u64
+@derive(Copy, Eq)
+priv struct FpDepth {
+    paren: u64
+    bracket: u64
+    brace: u64
 }
 
-priv fn init_fp_state() -> FpState {
-    FpState {
-        id_map: Map.new()
-        next_id: 0
-        paren_depth: 0
-        brace_stack: []
-        bracket_stack: []
-        pending_match: false
-        pending_match_paren: 0
-        pending_match_bracket: 0
-        pending_match_brace: 0
+priv struct FpState {
+    id_map: Map<str, u64> = Map.new()
+    next_id: u64 = 0
+    paren_depth: u64 = 0
+    brace_stack: Vec<FpBraceFrame> = []
+    bracket_stack: Vec<FpBracketFrame> = []
+    pending_match: Option<FpDepth> = .None
+}
+
+priv fn fp_current_depth(st: FpState) -> FpDepth {
+    FpDepth {
+        paren: st.paren_depth
+        bracket: st.bracket_stack.len()
+        brace: st.brace_stack.len()
     }
 }
 
 priv fn is_punct_token(kind: TokenKind) -> bool {
-    kind == TokenKind.Comma || kind == TokenKind.Dot
-        || kind == TokenKind.Colon || kind == TokenKind.Semi
-        || kind == TokenKind.LParen || kind == TokenKind.RParen
-        || kind == TokenKind.LBrace || kind == TokenKind.RBrace
-        || kind == TokenKind.LBracket || kind == TokenKind.RBracket
+    match kind {
+        .Comma | .Dot | .Colon | .Semi | .LParen | .RParen
+        | .LBrace | .RBrace | .LBracket | .RBracket => true
+        _ => false
+    }
 }
 
 priv fn is_literal_token(kind: TokenKind) -> bool {
-    kind == TokenKind.IntLit || kind == TokenKind.FloatLit
-        || kind == TokenKind.StrLit || kind == TokenKind.CharLit
+    match kind {
+        .IntLit | .FloatLit | .StrLit | .CharLit => true
+        _ => false
+    }
 }
 
 priv fn is_export_or_c_fn(attrs: Vec<Attr>) -> bool {
@@ -205,25 +207,18 @@ priv fn body_line_span(tokens: Vec<Token>, start: u64, end: u64) -> u64 {
 }
 
 priv fn is_logic_op_or_kw(tok: Token) -> bool {
-    let k = tok.kind
-    if k == TokenKind.Eq || k == TokenKind.AssignOp
-        || k == TokenKind.EqEq || k == TokenKind.BangEq
-        || k == TokenKind.Lt || k == TokenKind.LtEq
-        || k == TokenKind.Gt || k == TokenKind.GtEq
-        || k == TokenKind.AmpAmp || k == TokenKind.PipePipe
-        || k == TokenKind.Plus || k == TokenKind.Minus
-        || k == TokenKind.Star || k == TokenKind.Slash
-        || k == TokenKind.Percent || k == TokenKind.QuestionQuestion {
-        return true
+    match tok.kind {
+        .Eq | .AssignOp | .EqEq | .BangEq | .Lt | .LtEq | .Gt | .GtEq
+        | .AmpAmp | .PipePipe | .Plus | .Minus | .Star | .Slash
+        | .Percent | .QuestionQuestion => return true
+        .Ident => ()
+        _ => return false
     }
-    if k != TokenKind.Ident {
-        return false
+    match tok.kw {
+        .Let | .If | .Else | .Match | .For | .While | .Loop | .Return
+        | .Try | .Catch | .Fail | .Defer | .Errdefer | .Provide | .Assert => true
+        _ => false
     }
-    let t = tok.text
-    t == "let" || t == "if" || t == "else" || t == "match"
-        || t == "for" || t == "while" || t == "loop" || t == "return"
-        || t == "try" || t == "catch" || t == "fail" || t == "defer"
-        || t == "errdefer" || t == "provide" || t == "assert"
 }
 
 /// Returns true if `tokens[start..end]` is a single constant/palette struct literal with no logic.
@@ -257,15 +252,18 @@ priv fn has_enough_semantic_tokens(tokens: Vec<Token>, start: u64, end: u64) -> 
     let brace_depth: u64 = 0
     for i in start..end {
         let k = tokens[i].kind
-        if k == TokenKind.LBrace {
-            brace_depth += 1
-            continue
-        }
-        if k == TokenKind.RBrace {
-            if brace_depth > 0 {
-                brace_depth -= 1
+        match k {
+            .LBrace => {
+                brace_depth += 1
+                continue
             }
-            continue
+            .RBrace => {
+                if brace_depth > 0 {
+                    brace_depth -= 1
+                }
+                continue
+            }
+            _ => ()
         }
         if is_punct_token(k) {
             continue
@@ -311,24 +309,21 @@ priv fn fp_in_array_repeat_len(st: FpState) -> bool {
 }
 
 priv fn fp_is_binary_op(kind: TokenKind) -> bool {
-    kind == TokenKind.AmpAmp || kind == TokenKind.PipePipe
-        || kind == TokenKind.EqEq || kind == TokenKind.BangEq
-        || kind == TokenKind.Lt || kind == TokenKind.LtEq
-        || kind == TokenKind.Gt || kind == TokenKind.GtEq
-        || kind == TokenKind.Plus || kind == TokenKind.Minus
-        || kind == TokenKind.Star || kind == TokenKind.Slash
-        || kind == TokenKind.Percent || kind == TokenKind.Amp
-        || kind == TokenKind.Pipe || kind == TokenKind.Caret
-        || kind == TokenKind.Shl || kind == TokenKind.Shr
-        || kind == TokenKind.QuestionQuestion || kind == TokenKind.Dot
+    match kind {
+        .AmpAmp | .PipePipe | .EqEq | .BangEq | .Lt | .LtEq | .Gt | .GtEq
+        | .Plus | .Minus | .Star | .Slash | .Percent | .Amp | .Pipe | .Caret
+        | .Shl | .Shr | .QuestionQuestion | .Dot => true
+        _ => false
+    }
 }
 
 priv fn fp_is_arm_continuation(prev: Token, cur: Token) -> bool {
     if prev.kind == TokenKind.FatArrow || cur.kind == TokenKind.RBrace {
         return true
     }
-    if cur.kind == TokenKind.Ident && (cur.text == "else" || cur.text == "catch") {
-        return true
+    match cur.kw {
+        .Else | .Catch => return true
+        _ => ()
     }
     fp_is_binary_op(prev.kind) || fp_is_binary_op(cur.kind)
 }
@@ -337,11 +332,11 @@ priv fn fp_is_scrutinee_brace(tokens: Vec<Token>, i: u64, start: u64, end: u64) 
     if i <= start || tokens[i - 1].kind != TokenKind.Ident {
         return false
     }
-    let prev_text = tokens[i - 1].text
-    if prev_text == "try" || prev_text == "provide" {
-        return true
+    match tokens[i - 1].kw {
+        .Try | .Provide => return true
+        _ => ()
     }
-    if starts_with_ascii_upper(prev_text) {
+    if starts_with_ascii_upper(tokens[i - 1].text) {
         let close = find_matching_brace(tokens, i)
         if close + 1 < end && tokens[close + 1].kind == TokenKind.LBrace {
             return true
@@ -381,13 +376,11 @@ priv fn fp_maybe_reset_match_arm(tokens: Vec<Token>, i: u64, start: u64, mut st:
 }
 
 priv fn fp_handle_lbrace(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: FpState) {
-    let is_match_open = st.pending_match
-        && st.paren_depth == st.pending_match_paren
-        && st.bracket_stack.len() == st.pending_match_bracket
-        && st.brace_stack.len() == st.pending_match_brace
+    let is_match_open = st.pending_match is .Some(pm)
+        && pm == fp_current_depth(st)
         && !fp_is_scrutinee_brace(tokens, i, start, end)
     if is_match_open {
-        st.pending_match = false
+        st.pending_match = .None
         st.brace_stack.push(FpBraceFrame {
             kind: .MatchPattern
             paren_depth: st.paren_depth
@@ -409,8 +402,8 @@ priv fn fp_handle_rbrace(mut st: FpState) {
             NotFound => FpBraceFrame { kind: .Normal, paren_depth: 0, bracket_depth: 0 }
         }
     }
-    if st.pending_match && st.brace_stack.len() < st.pending_match_brace {
-        st.pending_match = false
+    if st.pending_match is .Some(pm) && st.brace_stack.len() < pm.brace {
+        st.pending_match = .None
     }
 }
 
@@ -420,8 +413,8 @@ priv fn fp_handle_rbracket(mut st: FpState) {
             NotFound => FpBracketFrame { brace_depth: 0, after_semi: false }
         }
     }
-    if st.pending_match && st.bracket_stack.len() < st.pending_match_bracket {
-        st.pending_match = false
+    if st.pending_match is .Some(pm) && st.bracket_stack.len() < pm.bracket {
+        st.pending_match = .None
     }
 }
 
@@ -466,23 +459,19 @@ priv fn fp_handle_comma(mut st: FpState) {
 }
 
 priv fn fp_handle_ident(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: FpState, mut out: std.bytes.Bytes) {
-    let text = tokens[i].text
-    if !is_prev_dot(tokens, i, start) && text == "match" {
-        st.pending_match = true
-        st.pending_match_paren = st.paren_depth
-        st.pending_match_bracket = st.bracket_stack.len()
-        st.pending_match_brace = st.brace_stack.len()
+    if !is_prev_dot(tokens, i, start) && tokens[i].kw == Keyword.Match {
+        st.pending_match = .Some(fp_current_depth(st))
     }
     let preserve = should_preserve_ident(tokens, i, start, end, st.brace_stack.len())
-    push_normalized_ident(mut out, text, preserve, mut st.id_map, mut st.next_id)
+    push_normalized_ident(mut out, tokens[i].text, preserve, mut st.id_map, mut st.next_id)
 }
 
 priv fn fp_handle_rparen(mut st: FpState) {
     if st.paren_depth > 0 {
         st.paren_depth -= 1
     }
-    if st.pending_match && st.paren_depth < st.pending_match_paren {
-        st.pending_match = false
+    if st.pending_match is .Some(pm) && st.paren_depth < pm.paren {
+        st.pending_match = .None
     }
 }
 
@@ -547,7 +536,7 @@ priv fn fp_emit_token(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: 
 /// Builds a canonical normalized token fingerprint for `tokens[start..end]`.
 priv fn fingerprint_body(tokens: Vec<Token>, start: u64, end: u64) -> str {
     let out = std.bytes.Bytes.with_capacity((end - start) * 4)
-    let st = init_fp_state()
+    let st = FpState {}
     for i in start..end {
         fp_maybe_reset_match_arm(tokens, i, start, mut st)
         if i > start {
@@ -599,16 +588,15 @@ priv fn emit_duplicate_group(locs: Vec<FnLocation>, mut findings: Vec<Finding>) 
         let other_file = locs[other_idx].file
         let other_sym = locs[other_idx].symbol
         let other_line = locs[other_idx].span.start_line
-        findings.push(Finding {
-            code: "ON103"
-            slug: "duplicate_function_body"
-            severity: .Warn
-            file: locs[idx].file.clone()
-            span: locs[idx].span
-            symbol: dup_sym.clone()
-            message: "`$dup_sym` duplicates the body of `$other_sym` at $other_file:$other_line"
-            hint: "extract the shared logic from `$dup_sym` and `$other_sym` into a parameterized helper function"
-        })
+        emit_finding(
+            mut findings
+            .ON103
+            locs[idx].file
+            locs[idx].span
+            dup_sym
+            "`$dup_sym` duplicates the body of `$other_sym` at $other_file:$other_line"
+            "extract the shared logic from `$dup_sym` and `$other_sym` into a parameterized helper function"
+        )
     }
 }
 

@@ -15,66 +15,45 @@ priv fn path_matches_forbid(path: str, forbid: str) -> bool {
     path.starts_with(dotted)
 }
 
+/// Returns true if `line` falls within `span`'s inclusive line range.
+priv fn span_contains_line(span: Span, line: u64) -> bool {
+    line >= span.start_line && line <= span.end_line
+}
+
 /// Finds the enclosing function, test, or declaration name for `line`, or falls back to `fallback`.
 priv fn enclosing_symbol_for_line(ast: FileAst, line: u64, fallback: str) -> str {
     let decl_fallback: Option<str> = .None
     for item in ast.items {
         match item {
-            .Fn(f) => {
-                if line >= f.span.start_line && line <= f.span.end_line && !f.name.is_empty() {
-                    return f.name.clone()
-                }
+            .Fn(f) if span_contains_line(f.span, line) && !f.name.is_empty() => return f.name.clone()
+            .Test(t) if span_contains_line(t.span, line) && !t.name.is_empty() => return t.name.clone()
+            .Decl(d) if span_contains_line(d.span, line) && !d.name.is_empty() => {
+                decl_fallback = .Some(d.name.clone())
             }
-            .Test(t) => {
-                if line >= t.span.start_line && line <= t.span.end_line && !t.name.is_empty() {
-                    return t.name.clone()
-                }
-            }
-            .Decl(d) => {
-                if line >= d.span.start_line && line <= d.span.end_line && !d.name.is_empty() {
-                    decl_fallback = .Some(d.name.clone())
-                }
-            }
+            _ => ()
         }
     }
-    if decl_fallback is .Some(name) {
-        return name
-    }
-    fallback.clone()
+    decl_fallback ?? fallback.clone()
 }
 
 /// Collects all `[[boundaries]]` rules whose `from_pattern` matches `path`.
 priv fn active_boundary_rules(boundaries: Vec<BoundaryRule>, path: str) -> Vec<BoundaryRule> {
-    let active: Vec<BoundaryRule> = []
-    for rule in boundaries {
-        if glob_matches(rule.from_pattern, path) {
-            active.push(rule.clone())
-        }
-    }
-    active
+    [rule.clone() for rule in boundaries if glob_matches(rule.from_pattern, path)]
 }
 
 /// Emits `ON501` findings for each active boundary rule violated by `path`.
 priv fn report_boundary_violations(
-    ast: FileAst
+    mut ctx: FileCtx
     active_rules: Vec<BoundaryRule>
     path: str
     span: Span
-    mut out: Vec<Finding>
 ) {
     for rule in active_rules {
         for forbid in rule.forbid {
             if path_matches_forbid(path, forbid) {
-                out.push(Finding {
-                    code: "ON501"
-                    slug: "boundary_violation"
-                    severity: .Warn
-                    file: ast.path.clone()
-                    span: span
-                    symbol: enclosing_symbol_for_line(ast, span.start_line, path)
-                    message: "reference to `$path` violates architectural boundary for `${rule.from_pattern}` (forbids `$forbid`)"
-                    hint: rule.reason.clone()
-                })
+                let symbol = enclosing_symbol_for_line(ctx.ast, span.start_line, path)
+                let msg = "reference to `$path` violates architectural boundary for `${rule.from_pattern}` (forbids `$forbid`)"
+                emit(mut ctx, .ON501, span, symbol, msg, rule.reason)
                 break
             }
         }
@@ -93,31 +72,35 @@ priv fn collect_let_binding_names(tokens: Vec<Token>, pos: u64, limit: u64, mut 
     if next >= limit {
         return
     }
-    if is_kw(tokens, next, "mut") && next + 1 < limit && tokens[next + 1].kind == TokenKind.Ident {
+    if is_tok_kw(tokens, next, .Mut) && next + 1 < limit && tokens[next + 1].kind == TokenKind.Ident {
         let _ = locals.insert(tokens[next + 1].text.clone())
         return
     }
-    if tokens[next].kind == TokenKind.Ident {
-        let _ = locals.insert(tokens[next].text.clone())
-        return
-    }
-    if tokens[next].kind == TokenKind.LParen {
-        let stop = find_matching_paren_in(tokens, next, limit)
-        let k = next + 1
-        while k < stop {
-            if tokens[k].kind == TokenKind.Ident && !is_kw(tokens, k, "mut") && !is_kw(tokens, k, "move") {
-                let _ = locals.insert(tokens[k].text.clone())
-            }
-            k += 1
+    match tokens[next].kind {
+        .Ident => {
+            let _ = locals.insert(tokens[next].text.clone())
         }
-        return
-    }
-    if tokens[next].kind == TokenKind.Dot
-        && next + 3 < limit
-        && tokens[next + 1].kind == TokenKind.Ident
-        && tokens[next + 2].kind == TokenKind.LParen
-        && tokens[next + 3].kind == TokenKind.Ident {
-        let _ = locals.insert(tokens[next + 3].text.clone())
+        .LParen => {
+            let stop = find_matching_paren_in(tokens, next, limit)
+            let k = next + 1
+            while k < stop {
+                if tokens[k].kind == TokenKind.Ident
+                    && !is_tok_kw(tokens, k, .Mut)
+                    && !is_tok_kw(tokens, k, .Move) {
+                    let _ = locals.insert(tokens[k].text.clone())
+                }
+                k += 1
+            }
+        }
+        .Dot => {
+            if next + 3 < limit
+                && tokens[next + 1].kind == TokenKind.Ident
+                && tokens[next + 2].kind == TokenKind.LParen
+                && tokens[next + 3].kind == TokenKind.Ident {
+                let _ = locals.insert(tokens[next + 3].text.clone())
+            }
+        }
+        _ => ()
     }
 }
 
@@ -132,7 +115,7 @@ priv fn collect_body_locals(params: Vec<Param>, tokens: Vec<Token>, body_start: 
     let limit = if body_end > tokens.len() { tokens.len() } else { body_end }
     let i = body_start
     while i < limit {
-        if is_kw(tokens, i, "let") {
+        if is_tok_kw(tokens, i, .Let) {
             collect_let_binding_names(tokens, i, limit, mut locals)
         }
         i += 1
@@ -145,25 +128,21 @@ priv fn collect_body_scopes(ast: FileAst) -> Vec<BodyScope> {
     let scopes: Vec<BodyScope> = []
     for item in ast.items {
         match item {
-            .Fn(f) => {
-                if f.has_body && f.body_tok_end > f.body_tok_start {
-                    scopes.push(BodyScope {
-                        start: f.body_tok_start
-                        end: f.body_tok_end
-                        locals: collect_body_locals(f.params, ast.tokens, f.body_tok_start, f.body_tok_end)
-                    })
-                }
+            .Fn(f) if f.has_body && f.body_tok_end > f.body_tok_start => {
+                scopes.push(BodyScope {
+                    start: f.body_tok_start
+                    end: f.body_tok_end
+                    locals: collect_body_locals(f.params, ast.tokens, f.body_tok_start, f.body_tok_end)
+                })
             }
-            .Test(t) => {
-                if t.body_tok_end > t.body_tok_start {
-                    scopes.push(BodyScope {
-                        start: t.body_tok_start
-                        end: t.body_tok_end
-                        locals: collect_body_locals(t.params, ast.tokens, t.body_tok_start, t.body_tok_end)
-                    })
-                }
+            .Test(t) if t.body_tok_end > t.body_tok_start => {
+                scopes.push(BodyScope {
+                    start: t.body_tok_start
+                    end: t.body_tok_end
+                    locals: collect_body_locals(t.params, ast.tokens, t.body_tok_start, t.body_tok_end)
+                })
             }
-            .Decl(_) => ()
+            _ => ()
         }
     }
     scopes
@@ -171,45 +150,38 @@ priv fn collect_body_scopes(ast: FileAst) -> Vec<BodyScope> {
 
 /// Returns true if `root` is a bound parameter or `let` local in the body enclosing `pos`.
 priv fn is_bound_local_at(scopes: Vec<BodyScope>, pos: u64, root: str) -> bool {
-    for scope in scopes {
-        if pos >= scope.start && pos < scope.end {
-            return scope.locals.contains(root)
-        }
-    }
-    false
+    scopes.any { scope => pos >= scope.start && pos < scope.end && scope.locals.contains(root) }
 }
 
 /// Checks `ON501` (`boundary_violation`) against all matching `[[boundaries]]` rules.
-priv fn check_boundary_rules(ast: FileAst, cfg: Config, mut out: Vec<Finding>) {
-    let active_rules = active_boundary_rules(cfg.boundaries, ast.path)
+priv fn run_boundary_rules(mut ctx: FileCtx) {
+    let active_rules = active_boundary_rules(ctx.cfg.boundaries, ctx.ast.path)
     if active_rules.is_empty() {
         return
     }
 
-    let scopes = collect_body_scopes(ast)
-    let tokens = ast.tokens
-    let n = tokens.len()
+    let scopes = collect_body_scopes(ctx.ast)
+    let n = ctx.ast.tokens.len()
     let pos: u64 = 0
-    while pos < n && tokens[pos].kind != TokenKind.Eof {
-        if is_kw(tokens, pos, "namespace") {
-            let (_, next_pos) = read_dotted_path_in(tokens, pos + 1, n)
+    while pos < n && ctx.ast.tokens[pos].kind != TokenKind.Eof {
+        if is_tok_kw(ctx.ast.tokens, pos, .Namespace) {
+            let (_, next_pos) = read_dotted_path_in(ctx.ast.tokens, pos + 1, n)
             pos = next_pos
             continue
         }
 
-        if !is_prev_dot(tokens, pos, 0)
-            && tokens[pos].kind == TokenKind.Ident
-            && tok_kind(tokens, pos + 1) == TokenKind.Dot
-            && tok_kind(tokens, pos + 2) == TokenKind.Ident {
+        if !is_prev_dot(ctx.ast.tokens, pos, 0)
+            && ctx.ast.tokens[pos].kind == TokenKind.Ident
+            && tok_kind(ctx.ast.tokens, pos + 1) == TokenKind.Dot
+            && tok_kind(ctx.ast.tokens, pos + 2) == TokenKind.Ident {
             let chain_start = pos
-            let root = tokens[pos].text
-            let start_span = tokens[pos].span
-            let (path, next_pos) = read_dotted_path_in(tokens, pos, n)
+            let start_span = ctx.ast.tokens[pos].span
+            let (path, next_pos) = read_dotted_path_in(ctx.ast.tokens, pos, n)
             pos = next_pos
-            if !is_bound_local_at(scopes, chain_start, root) {
-                let end_span = tokens[next_pos - 1].span
+            if !is_bound_local_at(scopes, chain_start, ctx.ast.tokens[chain_start].text) {
+                let end_span = ctx.ast.tokens[next_pos - 1].span
                 let span = merge_span(start_span, end_span)
-                report_boundary_violations(ast, active_rules, path, span, mut out)
+                report_boundary_violations(mut ctx, active_rules, path, span)
             }
             continue
         }

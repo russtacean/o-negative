@@ -27,65 +27,44 @@ priv enum RecKind {
     Companion
 }
 
-priv struct BodyMetrics {
-    complexity: u64
-    nesting: u64
-    max_depth: u64
-    deepest_line: u64
-    hotspot_score: u64
-    hotspot_depth: u64
-    hotspot_line: u64
-    hotspot_kind: str
-    pending_cf: bool
-    pending_paren_depth: u64
-    pending_bracket_depth: u64
-    pending_block_depth: u64
-    pending_line: u64
-    paren_depth: u64
-    bracket_depth: u64
-    in_assert: bool
-    assert_paren_depth: u64
-    assert_bracket_depth: u64
-    assert_block_depth: u64
-    in_let_stmt: bool
-    let_paren_depth: u64
-    let_bracket_depth: u64
-    let_block_depth: u64
-    last_bool_op: BoolOp
-    seen_recursion: bool
-    block_stack: Vec<BlockKind>
-    bool_stack: Vec<ParenBool>
+@derive(Copy, Eq)
+priv struct DepthMark {
+    paren: u64
+    bracket: u64
+    block: u64
 }
 
-priv fn init_metrics() -> BodyMetrics {
-    BodyMetrics {
-        complexity: 0
-        nesting: 0
-        max_depth: 0
-        deepest_line: 0
-        hotspot_score: 0
-        hotspot_depth: 0
-        hotspot_line: 0
-        hotspot_kind: ""
-        pending_cf: false
-        pending_paren_depth: 0
-        pending_bracket_depth: 0
-        pending_block_depth: 0
-        pending_line: 0
-        paren_depth: 0
-        bracket_depth: 0
-        in_assert: false
-        assert_paren_depth: 0
-        assert_bracket_depth: 0
-        assert_block_depth: 0
-        in_let_stmt: false
-        let_paren_depth: 0
-        let_bracket_depth: 0
-        let_block_depth: 0
-        last_bool_op: .None
-        seen_recursion: false
-        block_stack: []
-        bool_stack: []
+@derive(Copy, Eq)
+priv struct PendingCf {
+    depth: DepthMark
+    line: u64
+}
+
+priv struct BodyMetrics {
+    complexity: u64 = 0
+    nesting: u64 = 0
+    max_depth: u64 = 0
+    deepest_line: u64 = 0
+    hotspot_score: u64 = 0
+    hotspot_depth: u64 = 0
+    hotspot_line: u64 = 0
+    hotspot_kind: str = ""
+    pending_cf: Option<PendingCf> = .None
+    paren_depth: u64 = 0
+    bracket_depth: u64 = 0
+    assert_depth: Option<DepthMark> = .None
+    let_depth: Option<DepthMark> = .None
+    last_bool_op: BoolOp = .None
+    seen_recursion: bool = false
+    block_stack: Vec<BlockKind> = []
+    bool_stack: Vec<ParenBool> = []
+}
+
+priv fn current_depth(m: BodyMetrics) -> DepthMark {
+    DepthMark {
+        paren: m.paren_depth
+        bracket: m.bracket_depth
+        block: m.block_stack.len()
     }
 }
 
@@ -110,20 +89,18 @@ priv fn parse_rec_target(fn_name: str, is_member: bool) -> (RecKind, str, str) {
     (.Free, "", fn_name.clone())
 }
 
-priv fn is_cf_keyword(text: str) -> bool {
-    text == "if" || text == "match" || text == "for"
-        || text == "while" || text == "loop" || text == "catch"
+priv fn is_cf_keyword(kw: Keyword) -> bool {
+    match kw {
+        .If | .Match | .For | .While | .Loop | .Catch => true
+        _ => false
+    }
 }
 
-priv fn is_bool_reset_kw(text: str) -> bool {
-    text == "let" || text == "return" || text == "assert"
-        || text == "fail" || text == "break" || text == "continue"
-        || text == "defer" || text == "errdefer"
-}
-
-priv fn is_bool_reset_tok(kind: TokenKind) -> bool {
-    kind == TokenKind.Semi || kind == TokenKind.Comma
-        || kind == TokenKind.Eq || kind == TokenKind.AssignOp
+priv fn is_bool_reset_kw(kw: Keyword) -> bool {
+    match kw {
+        .Let | .Return | .Assert | .Fail | .Break | .Continue | .Defer | .Errdefer => true
+        _ => false
+    }
 }
 
 priv fn record_hotspot(mut m: BodyMetrics, delta: u64, line: u64, kind: str) {
@@ -136,25 +113,21 @@ priv fn record_hotspot(mut m: BodyMetrics, delta: u64, line: u64, kind: str) {
 }
 
 priv fn is_condition_continuation(kind: TokenKind) -> bool {
-    kind == TokenKind.EqEq
-        || kind == TokenKind.BangEq
-        || kind == TokenKind.Dot
-        || kind == TokenKind.AmpAmp
-        || kind == TokenKind.PipePipe
-        || kind == TokenKind.LBrace
-        || kind == TokenKind.RParen
-        || kind == TokenKind.Comma
+    match kind {
+        .EqEq | .BangEq | .Dot | .AmpAmp | .PipePipe | .LBrace | .RParen | .Comma => true
+        _ => false
+    }
 }
 
 priv fn is_condition_embedded_brace(tokens: Vec<Token>, i: u64, start: u64, end: u64) -> bool {
     if i <= start || tokens[i - 1].kind != TokenKind.Ident {
         return false
     }
-    let prev_text = tokens[i - 1].text
-    if prev_text == "try" || prev_text == "provide" {
-        return true
+    match tokens[i - 1].kw {
+        .Try | .Provide => return true
+        _ => ()
     }
-    if starts_with_ascii_upper(prev_text) {
+    if starts_with_ascii_upper(tokens[i - 1].text) {
         let close = find_matching_brace(tokens, i)
         if close + 1 < end && is_condition_continuation(tokens[close + 1].kind) {
             return true
@@ -168,82 +141,67 @@ priv fn is_call_lparen(tokens: Vec<Token>, i: u64, start: u64) -> bool {
         return false
     }
     let prev = tokens[i - 1]
-    if prev.kind == TokenKind.RBracket || prev.kind == TokenKind.Gt {
-        return true
+    match prev.kind {
+        .RBracket | .Gt => return true
+        .Ident => ()
+        _ => return false
     }
-    if prev.kind != TokenKind.Ident {
-        return false
+    match prev.kw {
+        .Else | .Is | .In | .Mut | .Move => false
+        kw => !is_cf_keyword(kw) && !is_bool_reset_kw(kw)
     }
-    let text = prev.text
-    !is_cf_keyword(text) && !is_bool_reset_kw(text)
-        && text != "else" && text != "is" && text != "in"
-        && text != "mut" && text != "move"
 }
 
 priv fn is_binary_continuation_op(kind: TokenKind) -> bool {
-    kind == TokenKind.AmpAmp || kind == TokenKind.PipePipe
-        || kind == TokenKind.EqEq || kind == TokenKind.BangEq
-        || kind == TokenKind.Lt || kind == TokenKind.LtEq
-        || kind == TokenKind.Gt || kind == TokenKind.GtEq
-        || kind == TokenKind.Plus || kind == TokenKind.Minus
-        || kind == TokenKind.Star || kind == TokenKind.Slash
-        || kind == TokenKind.Percent || kind == TokenKind.Amp
-        || kind == TokenKind.Pipe || kind == TokenKind.Caret
-        || kind == TokenKind.Shl || kind == TokenKind.Shr
-        || kind == TokenKind.QuestionQuestion || kind == TokenKind.Dot
-        || kind == TokenKind.Comma
+    match kind {
+        .AmpAmp | .PipePipe | .EqEq | .BangEq | .Lt | .LtEq | .Gt | .GtEq
+        | .Plus | .Minus | .Star | .Slash | .Percent | .Amp | .Pipe | .Caret
+        | .Shl | .Shr | .QuestionQuestion | .Dot | .Comma => true
+        _ => false
+    }
 }
 
 priv fn is_stmt_continuation_tok(tok: Token) -> bool {
-    if is_binary_continuation_op(tok.kind) || tok.kind == TokenKind.Eq {
-        return true
-    }
-    tok.kind == TokenKind.Ident && tok.text == "is"
+    is_binary_continuation_op(tok.kind)
+        || tok.kind == TokenKind.Eq
+        || tok.kw == Keyword.Is
 }
 
 priv fn update_stmt_flags_for_newline(tokens: Vec<Token>, i: u64, start: u64, mut m: BodyMetrics) {
     if i <= start || tokens[i].span.start_line <= tokens[i - 1].span.end_line {
         return
     }
-    let cont = is_stmt_continuation_tok(tokens[i - 1]) || is_stmt_continuation_tok(tokens[i])
-    if m.in_assert
-        && !cont
-        && m.paren_depth == m.assert_paren_depth
-        && m.bracket_depth == m.assert_bracket_depth
-        && m.block_stack.len() == m.assert_block_depth {
-        m.in_assert = false
+    if is_stmt_continuation_tok(tokens[i - 1]) || is_stmt_continuation_tok(tokens[i]) {
+        return
     }
-    let next_is_else = tokens[i].kind == TokenKind.Ident && tokens[i].text == "else"
-    if m.in_let_stmt
-        && !cont
-        && !next_is_else
-        && m.paren_depth == m.let_paren_depth
-        && m.bracket_depth == m.let_bracket_depth
-        && m.block_stack.len() == m.let_block_depth {
-        m.in_let_stmt = false
+    let cur = current_depth(m)
+    if m.assert_depth is .Some(d) && d == cur {
+        m.assert_depth = .None
+    }
+    if tokens[i].kw != Keyword.Else {
+        if m.let_depth is .Some(d) && d == cur {
+            m.let_depth = .None
+        }
     }
 }
 
 priv fn handle_lbrace(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut m: BodyMetrics) {
     m.last_bool_op = .None
-    if m.pending_cf
-        && m.paren_depth == m.pending_paren_depth
-        && m.bracket_depth == m.pending_bracket_depth
-        && m.block_stack.len() == m.pending_block_depth {
-        if is_condition_embedded_brace(tokens, i, start, end) {
-            m.block_stack.push(.Neutral)
-            return
-        }
-        m.block_stack.push(.ControlFlow)
-        m.nesting += 1
-        if m.nesting > m.max_depth {
-            m.max_depth = m.nesting
-            m.deepest_line = m.pending_line
-        }
-        m.pending_cf = false
+    let .Some(pending) = m.pending_cf else {
+        m.block_stack.push(.Neutral)
         return
     }
-    m.block_stack.push(.Neutral)
+    if pending.depth != current_depth(m) || is_condition_embedded_brace(tokens, i, start, end) {
+        m.block_stack.push(.Neutral)
+        return
+    }
+    m.block_stack.push(.ControlFlow)
+    m.nesting += 1
+    if m.nesting > m.max_depth {
+        m.max_depth = m.nesting
+        m.deepest_line = pending.line
+    }
+    m.pending_cf = .None
 }
 
 priv fn handle_rbrace(mut m: BodyMetrics) {
@@ -256,14 +214,15 @@ priv fn handle_rbrace(mut m: BodyMetrics) {
             m.nesting -= 1
         }
     }
-    if m.pending_cf && m.block_stack.len() < m.pending_block_depth {
-        m.pending_cf = false
+    let depth = m.block_stack.len()
+    if m.pending_cf is .Some(p) && depth < p.depth.block {
+        m.pending_cf = .None
     }
-    if m.in_assert && m.block_stack.len() < m.assert_block_depth {
-        m.in_assert = false
+    if m.assert_depth is .Some(d) && depth < d.block {
+        m.assert_depth = .None
     }
-    if m.in_let_stmt && m.block_stack.len() < m.let_block_depth {
-        m.in_let_stmt = false
+    if m.let_depth is .Some(d) && depth < d.block {
+        m.let_depth = .None
     }
 }
 
@@ -271,8 +230,8 @@ priv fn handle_rbracket(mut m: BodyMetrics) {
     if m.bracket_depth > 0 {
         m.bracket_depth -= 1
     }
-    if m.pending_cf && m.bracket_depth < m.pending_bracket_depth {
-        m.pending_cf = false
+    if m.pending_cf is .Some(p) && m.bracket_depth < p.depth.bracket {
+        m.pending_cf = .None
     }
 }
 
@@ -325,19 +284,13 @@ priv fn check_recursion_call(
 }
 
 priv fn handle_else_ident(tokens: Vec<Token>, mut i: u64, end: u64, line: u64, mut m: BodyMetrics) {
-    let is_let_else = m.in_let_stmt
-        && m.block_stack.len() == m.let_block_depth
-        && m.paren_depth == m.let_paren_depth
-        && m.bracket_depth == m.let_bracket_depth
-    m.in_let_stmt = false
+    let cur = current_depth(m)
+    let is_let_else = m.let_depth is .Some(d) && d == cur
+    m.let_depth = .None
     m.last_bool_op = .None
     m.complexity += 1
-    m.pending_cf = true
-    m.pending_paren_depth = m.paren_depth
-    m.pending_bracket_depth = m.bracket_depth
-    m.pending_block_depth = m.block_stack.len()
-    m.pending_line = line
-    if i + 1 < end && tokens[i + 1].kind == TokenKind.Ident && tokens[i + 1].text == "if" {
+    m.pending_cf = .Some(PendingCf { depth: cur, line: line })
+    if i + 1 < end && is_tok_kw(tokens, i + 1, .If) {
         record_hotspot(mut m, 1, line, "else if")
         i += 2
         return
@@ -348,20 +301,19 @@ priv fn handle_else_ident(tokens: Vec<Token>, mut i: u64, end: u64, line: u64, m
     i += 1
 }
 
-priv fn handle_cf_ident(text: str, line: u64, mut m: BodyMetrics) {
+priv fn handle_cf_ident(kw: Keyword, text: str, line: u64, mut m: BodyMetrics) {
     m.last_bool_op = .None
-    if text == "if" && m.in_let_stmt && m.block_stack.len() == m.let_block_depth {
-        m.in_let_stmt = false
+    if kw == Keyword.If {
+        if m.let_depth is .Some(d) && m.block_stack.len() == d.block {
+            m.let_depth = .None
+        }
     }
     let delta = 1 + m.nesting
     m.complexity += delta
     record_hotspot(mut m, delta, line, text)
-    if !(m.bracket_depth > 0 && (text == "for" || text == "if")) {
-        m.pending_cf = true
-        m.pending_paren_depth = m.paren_depth
-        m.pending_bracket_depth = m.bracket_depth
-        m.pending_block_depth = m.block_stack.len()
-        m.pending_line = line
+    let in_comp = m.bracket_depth > 0 && (kw == Keyword.For || kw == Keyword.If)
+    if !in_comp {
+        m.pending_cf = .Some(PendingCf { depth: current_depth(m), line: line })
     }
 }
 
@@ -375,47 +327,38 @@ priv fn handle_ident(
     rec_name: str
     mut m: BodyMetrics
 ) {
-    let text = tokens[i].text
-    let line = tokens[i].span.start_line
-    let has_dot = is_prev_dot(tokens, i, start)
-
-    if !has_dot && text == "else" {
-        handle_else_ident(tokens, mut i, end, line, mut m)
-        return
+    let tok = tokens[i]
+    if !is_prev_dot(tokens, i, start) {
+        match tok.kw {
+            .Else => {
+                handle_else_ident(tokens, mut i, end, tok.span.start_line, mut m)
+                return
+            }
+            .If | .Match | .For | .While | .Loop | .Catch => {
+                handle_cf_ident(tok.kw, tok.text, tok.span.start_line, mut m)
+                i += 1
+                return
+            }
+            .Assert => {
+                m.last_bool_op = .None
+                m.assert_depth = .Some(current_depth(m))
+                i += 1
+                return
+            }
+            .Let => {
+                m.last_bool_op = .None
+                m.let_depth = .Some(current_depth(m))
+                i += 1
+                return
+            }
+            .Return | .Fail | .Break | .Continue | .Defer | .Errdefer => {
+                m.last_bool_op = .None
+                i += 1
+                return
+            }
+            _ => ()
+        }
     }
-
-    if !has_dot && is_cf_keyword(text) {
-        handle_cf_ident(text, line, mut m)
-        i += 1
-        return
-    }
-
-    if !has_dot && text == "assert" {
-        m.last_bool_op = .None
-        m.in_assert = true
-        m.assert_paren_depth = m.paren_depth
-        m.assert_bracket_depth = m.bracket_depth
-        m.assert_block_depth = m.block_stack.len()
-        i += 1
-        return
-    }
-
-    if !has_dot && text == "let" {
-        m.last_bool_op = .None
-        m.in_let_stmt = true
-        m.let_paren_depth = m.paren_depth
-        m.let_bracket_depth = m.bracket_depth
-        m.let_block_depth = m.block_stack.len()
-        i += 1
-        return
-    }
-
-    if !has_dot && is_bool_reset_kw(text) {
-        m.last_bool_op = .None
-        i += 1
-        return
-    }
-
     check_recursion_call(tokens, i, start, end, rec_kind, rec_owner, rec_name, mut m)
     i += 1
 }
@@ -434,8 +377,8 @@ priv fn handle_rparen(mut m: BodyMetrics) {
     if m.paren_depth > 0 {
         m.paren_depth -= 1
     }
-    if m.pending_cf && m.paren_depth < m.pending_paren_depth {
-        m.pending_cf = false
+    if m.pending_cf is .Some(p) && m.paren_depth < p.depth.paren {
+        m.pending_cf = .None
     }
     let popped = m.bool_stack.pop() catch {
         NotFound => ParenBool.Group
@@ -446,7 +389,7 @@ priv fn handle_rparen(mut m: BodyMetrics) {
 }
 
 priv fn handle_bool_op(op: BoolOp, mut m: BodyMetrics) {
-    if m.in_assert {
+    if m.assert_depth.is_some() {
         return
     }
     if m.last_bool_op != op {
@@ -456,41 +399,33 @@ priv fn handle_bool_op(op: BoolOp, mut m: BodyMetrics) {
 }
 
 priv fn handle_non_ident_token(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut m: BodyMetrics) {
-    let kind = tokens[i].kind
-    if kind == TokenKind.LBrace {
-        handle_lbrace(tokens, i, start, end, mut m)
-    } else if kind == TokenKind.RBrace {
-        handle_rbrace(mut m)
-    } else if kind == TokenKind.LParen {
-        handle_lparen(tokens, i, start, mut m)
-    } else if kind == TokenKind.RParen {
-        handle_rparen(mut m)
-    } else if kind == TokenKind.LBracket {
-        m.bracket_depth += 1
-    } else if kind == TokenKind.RBracket {
-        handle_rbracket(mut m)
-    } else if kind == TokenKind.AmpAmp {
-        handle_bool_op(.And, mut m)
-    } else if kind == TokenKind.PipePipe {
-        handle_bool_op(.Or, mut m)
-    } else if kind == TokenKind.FatArrow {
-        if m.paren_depth == m.pending_paren_depth
-            && m.bracket_depth == m.pending_bracket_depth
-            && m.block_stack.len() == m.pending_block_depth {
-            m.pending_cf = false
+    match tokens[i].kind {
+        .LBrace => handle_lbrace(tokens, i, start, end, mut m)
+        .RBrace => handle_rbrace(mut m)
+        .LParen => handle_lparen(tokens, i, start, mut m)
+        .RParen => handle_rparen(mut m)
+        .LBracket => m.bracket_depth += 1
+        .RBracket => handle_rbracket(mut m)
+        .AmpAmp => handle_bool_op(.And, mut m)
+        .PipePipe => handle_bool_op(.Or, mut m)
+        .FatArrow => {
+            if m.pending_cf is .Some(p) && p.depth == current_depth(m) {
+                m.pending_cf = .None
+            }
+            m.last_bool_op = .None
         }
-        m.last_bool_op = .None
-    } else if is_bool_reset_tok(kind) {
-        m.last_bool_op = .None
-        if kind == TokenKind.Semi {
-            m.in_assert = false
-            m.in_let_stmt = false
+        .Semi => {
+            m.last_bool_op = .None
+            m.assert_depth = .None
+            m.let_depth = .None
         }
+        .Comma | .Eq | .AssignOp => m.last_bool_op = .None
+        _ => ()
     }
 }
 
 priv fn analyze_body(tokens: Vec<Token>, body_start: u64, body_end: u64, fn_name: str, is_member: bool) -> BodyMetrics {
-    let m = init_metrics()
+    let m = BodyMetrics {}
     if body_end <= body_start + 1 || body_start >= tokens.len() {
         return m
     }
@@ -517,71 +452,70 @@ priv fn analyze_body(tokens: Vec<Token>, body_start: u64, body_end: u64, fn_name
 }
 
 priv fn emit_complexity_findings(
-    file: str
+    mut ctx: FileCtx
     symbol: str
     span: Span
     m: BodyMetrics
-    cfg: Config
-    mut findings: Vec<Finding>
 ) {
-    let max_cc = cfg.thresholds.cognitive_complexity
+    let max_cc = ctx.cfg.thresholds.cognitive_complexity
     if m.complexity > max_cc {
         let hint = if m.hotspot_line > 0 && !m.hotspot_kind.is_empty() {
             "flatten nested branches with `let ... else` guard clauses or extract the `${m.hotspot_kind}` branch at line ${m.hotspot_line} into a helper"
         } else {
             "flatten nested branches with `let ... else` guard clauses or extract complex logic into a helper"
         }
-        findings.push(Finding {
-            code: "ON101"
-            slug: "cognitive_complexity"
-            severity: .Warn
-            file: file.clone()
-            span: span
-            symbol: symbol.clone()
-            message: "`$symbol` has cognitive complexity ${m.complexity} (max $max_cc)"
-            hint: hint
-        })
+        emit(
+            mut ctx
+            .ON101
+            span
+            symbol
+            "`$symbol` has cognitive complexity ${m.complexity} (max $max_cc)"
+            hint
+        )
     }
 
-    let max_nest = cfg.thresholds.nesting_depth
+    let max_nest = ctx.cfg.thresholds.nesting_depth
     if m.max_depth > max_nest {
         let hint = if m.deepest_line > 0 {
             "flatten nested blocks at line ${m.deepest_line} with early returns, `let ... else` guard clauses, or helper functions"
         } else {
             "flatten nested blocks with early returns, `let ... else` guard clauses, or helper functions"
         }
-        findings.push(Finding {
-            code: "ON102"
-            slug: "deep_nesting"
-            severity: .Warn
-            file: file.clone()
-            span: span
-            symbol: symbol.clone()
-            message: "`$symbol` has nesting depth ${m.max_depth} (max $max_nest)"
-            hint: hint
-        })
+        emit(
+            mut ctx
+            .ON102
+            span
+            symbol
+            "`$symbol` has nesting depth ${m.max_depth} (max $max_nest)"
+            hint
+        )
     }
 }
 
-/// Evaluates `ON101` (cognitive complexity) and `ON102` (deep nesting) across all functions and tests in `ast`.
-priv fn check_complexity_rules(ast: FileAst, cfg: Config) -> Vec<Finding> {
-    let findings: Vec<Finding> = []
-    for item in ast.items {
+/// Evaluates `ON101` (cognitive complexity) and `ON102` (deep nesting) across all functions and tests in `ctx.ast`.
+priv fn run_complexity_rules(mut ctx: FileCtx) {
+    for item in ctx.ast.items {
         match item {
             .Fn(f) => {
                 if f.has_body {
-                    let m = analyze_body(ast.tokens, f.body_tok_start, f.body_tok_end, f.name, f.is_member)
-                    emit_complexity_findings(ast.path, f.name, f.span, m, cfg, mut findings)
+                    let m = analyze_body(ctx.ast.tokens, f.body_tok_start, f.body_tok_end, f.name, f.is_member)
+                    emit_complexity_findings(mut ctx, f.name, f.span, m)
                 }
             }
             .Test(t) => {
                 if t.body_tok_end > t.body_tok_start {
-                    let m = analyze_body(ast.tokens, t.body_tok_start, t.body_tok_end, "", false)
-                    emit_complexity_findings(ast.path, t.name, t.span, m, cfg, mut findings)
+                    let m = analyze_body(ctx.ast.tokens, t.body_tok_start, t.body_tok_end, "", false)
+                    emit_complexity_findings(mut ctx, t.name, t.span, m)
                 }
             }
             .Decl(_) => ()
         }
     }
-    findings
+}
+
+/// Temporary wrapper delegating to `run_complexity_rules` until `pipeline.blood` uses `FileCtx` directly.
+priv fn check_complexity_rules(ast: FileAst, cfg: Config) -> Vec<Finding> {
+    let ctx = new_file_ctx(ast, cfg)
+    run_complexity_rules(mut ctx)
+    ctx.findings
 }

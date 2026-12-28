@@ -9,17 +9,23 @@ priv struct FsProvideKind {
 }
 
 priv fn is_host_fs_leaf(leaf: str) -> bool {
-    leaf == "SystemFs" || leaf == "Host" || leaf == "FsSys" || leaf == "Libc"
+    match leaf {
+        "SystemFs" | "Host" | "FsSys" | "Libc" => true
+        _ => false
+    }
 }
 
 priv fn is_mock_fs_leaf(leaf: str) -> bool {
-    leaf == "MemFs" || leaf == "SimFs" || leaf == "DenyAllFs" || leaf == "Empty"
+    match leaf {
+        "MemFs" | "SimFs" | "DenyAllFs" | "Empty" => true
+        _ => false
+    }
 }
 
-priv fn classify_fs_provide_header(tokens: Vec<Token>, header_open: u64, header_close: u64) -> FsProvideKind {
+priv fn classify_fs_provide_layers(layers: Vec<ProvideLayerEntry>) -> FsProvideKind {
     let has_host = false
     let has_mock = false
-    for entry in parse_provide_header_layers(tokens, header_open, header_close) {
+    for entry in layers {
         let leaf = dotted_path_leaf(entry.path, entry.followed_by_paren)
         if is_host_fs_leaf(leaf) {
             has_host = true
@@ -31,57 +37,18 @@ priv fn classify_fs_provide_header(tokens: Vec<Token>, header_open: u64, header_
     FsProvideKind { has_host: has_host, has_mock: has_mock }
 }
 
-priv fn record_fs_provide_block(
-    tokens: Vec<Token>
-    provide_idx: u64
-    limit: u64
-    mut host_ranges: Vec<TokRange>
-    mut mock_ranges: Vec<TokRange>
-) {
-    let prov_close = find_matching_brace(tokens, provide_idx + 1)
-    let body_open = prov_close + 1
-    if body_open >= limit || tokens[body_open].kind != TokenKind.LBrace {
-        return
-    }
-    let kind = classify_fs_provide_header(tokens, provide_idx + 1, prov_close)
-    let body_close = find_matching_brace(tokens, body_open)
-    let body_range = TokRange { start: body_open + 1, end: body_close }
-    if kind.has_host {
-        host_ranges.push(body_range)
-    }
-    if kind.has_mock {
-        mock_ranges.push(body_range)
-    }
-}
-
-priv fn collect_fs_provide_ranges(
-    tokens: Vec<Token>
-    start: u64
-    end: u64
-    mut host_ranges: Vec<TokRange>
-    mut mock_ranges: Vec<TokRange>
-) {
-    let limit = if end < tokens.len() { end } else { tokens.len() }
-    let i = start
-    while i + 1 < limit {
-        if is_kw(tokens, i, "provide")
-            && !is_prev_dot(tokens, i, start)
-            && tokens[i + 1].kind == TokenKind.LBrace {
-            record_fs_provide_block(tokens, i, limit, mut host_ranges, mut mock_ranges)
-        }
-        i += 1
-    }
-}
-
 priv fn is_dot_segment_tmp_fixture(unquoted: str) -> bool {
-    unquoted == "/tmp/."
-        || unquoted == "/tmp/.."
-        || unquoted.contains("/../")
-        || unquoted.contains("/./")
+    match unquoted {
+        "/tmp/." | "/tmp/.." => true
+        _ => unquoted.contains("/../") || unquoted.contains("/./")
+    }
 }
 
 priv fn is_eq_compare_tok(kind: TokenKind) -> bool {
-    kind == TokenKind.EqEq || kind == TokenKind.BangEq
+    match kind {
+        .EqEq | .BangEq => true
+        _ => false
+    }
 }
 
 priv fn is_tmp_inspection_context(tokens: Vec<Token>, idx: u64, body_start: u64, limit: u64) -> bool {
@@ -96,13 +63,13 @@ priv fn is_tmp_inspection_context(tokens: Vec<Token>, idx: u64, body_start: u64,
         || tokens[idx - 2].kind != TokenKind.Ident {
         return false
     }
-    let callee = tokens[idx - 2].text
-    if callee == "io_of" {
-        return true
+    match tokens[idx - 2].text {
+        "io_of" => true
+        "starts_with" | "ends_with" | "contains" => {
+            idx >= body_start + 3 && tokens[idx - 3].kind == TokenKind.Dot
+        }
+        _ => false
     }
-    idx >= body_start + 3
-        && tokens[idx - 3].kind == TokenKind.Dot
-        && (callee == "starts_with" || callee == "ends_with" || callee == "contains")
 }
 
 priv fn should_skip_tmp_literal(tokens: Vec<Token>, idx: u64, body_start: u64, limit: u64, unquoted: str) -> bool {
@@ -115,42 +82,52 @@ priv fn should_skip_tmp_literal(tokens: Vec<Token>, idx: u64, body_start: u64, l
     is_tmp_inspection_context(tokens, idx, body_start, limit)
 }
 
-priv fn check_test_tmp_paths(file: str, tokens: Vec<Token>, t: TestItem, mut out: Vec<Finding>) {
+priv fn check_test_tmp_paths(mut ctx: FileCtx, t: TestItem) {
     let host_ranges: Vec<TokRange> = []
     let mock_ranges: Vec<TokRange> = []
-    collect_fs_provide_ranges(tokens, t.body_tok_start, t.body_tok_end, mut host_ranges, mut mock_ranges)
+    for block in find_provide_blocks(ctx.ast.tokens, t.body_tok_start, t.body_tok_end) {
+        let .Some(body_range) = block.body_range else { continue }
+        let kind = classify_fs_provide_layers(block.layers)
+        if kind.has_host {
+            host_ranges.push(body_range)
+        }
+        if kind.has_mock {
+            mock_ranges.push(body_range)
+        }
+    }
     if host_ranges.is_empty() {
         return
     }
-    let limit = if t.body_tok_end < tokens.len() { t.body_tok_end } else { tokens.len() }
+    let tok_len = ctx.ast.tokens.len()
+    let limit = if t.body_tok_end < tok_len { t.body_tok_end } else { tok_len }
     let i = t.body_tok_start
     while i < limit {
-        if tokens[i].kind == TokenKind.StrLit
+        if ctx.ast.tokens[i].kind == TokenKind.StrLit
             && in_any_tok_range(i, host_ranges)
             && !in_any_tok_range(i, mock_ranges) {
-            let unquoted = unquote_str_lit(tokens[i].text)
-            if !should_skip_tmp_literal(tokens, i, t.body_tok_start, t.body_tok_end, unquoted) {
-                out.push(Finding {
-                    code: "ON204"
-                    slug: "hardcoded_tmp_path"
-                    severity: .Warn
-                    file: file.clone()
-                    span: tokens[i].span
-                    symbol: t.name.clone()
-                    message: "test `${t.name}` uses hardcoded `/tmp/` path literal `$unquoted`"
-                    hint: "use `std.r#test.TempDir.with_prefix(...)` with `defer std.r#test.TempDir.close_quiet(move dir)`"
-                })
+            let unquoted = unquote_str_lit(ctx.ast.tokens[i].text)
+            if !should_skip_tmp_literal(ctx.ast.tokens, i, t.body_tok_start, t.body_tok_end, unquoted) {
+                let span = ctx.ast.tokens[i].span
+                emit(
+                    mut ctx
+                    .ON204
+                    span
+                    t.name
+                    "test `${t.name}` uses hardcoded `/tmp/` path literal `$unquoted`"
+                    "use `std.r#test.TempDir.with_prefix(...)` with `defer std.r#test.TempDir.close_quiet(move dir)`"
+                )
             }
         }
         i += 1
     }
 }
 
-/// Evaluates ON204 (`hardcoded_tmp_path`) across tests in a parsed file.
-priv fn check_tmp_path_rules(ast: FileAst, mut out: Vec<Finding>) {
-    for item in ast.items {
-        if item is .Test(t) {
-            check_test_tmp_paths(ast.path, ast.tokens, t, mut out)
+/// Evaluates ON204 (`hardcoded_tmp_path`) across tests in `ctx.ast`.
+priv fn run_tmp_path_rules(mut ctx: FileCtx) {
+    let n = ctx.ast.items.len()
+    for idx in 0..n {
+        if ctx.ast.items[idx] is .Test(t) {
+            check_test_tmp_paths(mut ctx, t)
         }
     }
 }
