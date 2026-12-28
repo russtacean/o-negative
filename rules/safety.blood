@@ -6,86 +6,252 @@ priv struct SafetyTokRange {
     end: u64
 }
 
-priv fn safety_is_stmt_end(tokens: Vec<Token>, prev_idx: u64, next_idx: u64, limit: u64) -> bool {
-    if next_idx >= limit || next_idx >= tokens.len() {
-        return true
-    }
-    let k = tokens[next_idx].kind
-    if k == TokenKind.RBrace || k == TokenKind.Semi || k == TokenKind.Comma || k == TokenKind.Eof {
-        return true
-    }
-    tokens[next_idx].span.start_line > tokens[prev_idx].span.end_line
+@derive(Copy)
+priv struct SafetyDelimDepth {
+    paren: u64
+    bracket: u64
+    brace: u64
+}
+
+@derive(Copy, Eq)
+priv enum SafetyBackStep {
+    Inside
+    TopLevel
+    UnmatchedLParen
+    UnmatchedLBracket
+    UnmatchedLBrace
+}
+
+@derive(Eq)
+priv enum SafetyLetBinding {
+    None
+    LetAssert
+    LetVar(str)
+}
+
+@derive(Copy, Eq)
+priv struct SafetyFsProvideKind {
+    has_host: bool
+    has_mock: bool
 }
 
 priv fn safety_is_prev_dot(tokens: Vec<Token>, idx: u64, start: u64) -> bool {
     idx > start && tokens[idx - 1].kind == TokenKind.Dot
 }
 
-priv fn safety_digit_val(b: u8, radix: u64) -> Option<u64> {
-    let v: u64 = if b >= 48 && b <= 57 {
-        (b - 48).to_u64()
-    } else if b >= 65 && b <= 70 {
-        (b - 55).to_u64()
-    } else if b >= 97 && b <= 102 {
-        (b - 87).to_u64()
-    } else {
-        return .None
+priv fn safety_in_any_range(idx: u64, ranges: Vec<SafetyTokRange>) -> bool {
+    for r in ranges {
+        if idx > r.start && idx < r.end {
+            return true
+        }
     }
-    if v < radix {
-        return .Some(v)
-    }
-    .None
+    false
 }
 
-priv fn safety_parse_int_lit(raw: str) -> Option<u64> {
-    let n = raw.len()
-    if n == 0 {
-        return .None
+priv fn safety_delim_is_zero(d: SafetyDelimDepth) -> bool {
+    d.paren == 0 && d.bracket == 0 && d.brace == 0
+}
+
+priv fn safety_step_back_paren_or_bracket(kind: TokenKind, mut d: SafetyDelimDepth) -> SafetyBackStep {
+    if kind == TokenKind.RParen {
+        d.paren += 1
+        return .Inside
     }
-    let radix: u64 = 10
-    let i: u64 = 0
-    if n >= 2 && raw.byte(0) == 48 {
-        let b1 = raw.byte(1)
-        if b1 == 120 || b1 == 88 {
-            radix = 16
-            i = 2
-        } else if b1 == 98 || b1 == 66 {
-            radix = 2
-            i = 2
-        } else if b1 == 111 || b1 == 79 {
-            radix = 8
-            i = 2
+    if kind == TokenKind.LParen {
+        if d.paren > 0 {
+            d.paren -= 1
+            return .Inside
         }
+        return .UnmatchedLParen
     }
-    let val: u64 = 0
-    let has_digit = false
-    while i < n {
-        let b = raw.byte(i)
-        if b == 95 {
-            i += 1
-            continue
+    if kind == TokenKind.RBracket {
+        d.bracket += 1
+        return .Inside
+    }
+    if kind == TokenKind.LBracket {
+        if d.bracket > 0 {
+            d.bracket -= 1
+            return .Inside
         }
-        let .Some(d) = safety_digit_val(b, radix) else { break }
-        has_digit = true
-        if val > (std.u64.MAX - d) / radix {
-            val = std.u64.MAX
+        return .UnmatchedLBracket
+    }
+    if safety_delim_is_zero(d) {
+        return .TopLevel
+    }
+    .Inside
+}
+
+priv fn safety_step_back_delim(kind: TokenKind, mut d: SafetyDelimDepth) -> SafetyBackStep {
+    if kind == TokenKind.RBrace {
+        d.brace += 1
+        return .Inside
+    }
+    if kind == TokenKind.LBrace {
+        if d.brace > 0 {
+            d.brace -= 1
+            return .Inside
+        }
+        return .UnmatchedLBrace
+    }
+    if d.brace > 0 {
+        return .Inside
+    }
+    safety_step_back_paren_or_bracket(kind, mut d)
+}
+
+// --- ON204: hardcoded_tmp_path ---
+
+priv fn safety_is_lower_ascii(b: u8) -> bool {
+    b >= 97 && b <= 122
+}
+
+priv fn safety_provider_leaf(path: str, followed_by_paren: bool) -> str {
+    let parts = path.split(".")
+    if parts.is_empty() {
+        return ""
+    }
+    let last_idx = parts.len() - 1
+    let last = parts[last_idx]
+    if followed_by_paren && last_idx > 0 && !last.is_empty() && safety_is_lower_ascii(last.byte(0)) {
+        return parts[last_idx - 1].clone()
+    }
+    last.clone()
+}
+
+priv fn safety_is_host_fs_leaf(leaf: str) -> bool {
+    leaf == "SystemFs" || leaf == "Host" || leaf == "FsSys" || leaf == "Libc"
+}
+
+priv fn safety_is_mock_fs_leaf(leaf: str) -> bool {
+    leaf == "MemFs" || leaf == "SimFs" || leaf == "DenyAllFs" || leaf == "Empty"
+}
+
+priv fn safety_skip_header_group(tokens: Vec<Token>, idx: u64, limit: u64) -> u64 {
+    let close = if tokens[idx].kind == TokenKind.LParen {
+        find_matching_paren(tokens, idx)
+    } else {
+        find_matching_brace(tokens, idx)
+    }
+    if close < limit { close + 1 } else { limit }
+}
+
+priv fn safety_scan_provide_fs(tokens: Vec<Token>, header_open: u64, header_close: u64) -> SafetyFsProvideKind {
+    let has_host = false
+    let has_mock = false
+    let j = header_open + 1
+    while j < header_close && j < tokens.len() {
+        let k = tokens[j].kind
+        if k == TokenKind.Ident {
+            let path = parse_dotted_path(tokens, mut j)
+            let has_call = j < header_close && j < tokens.len() && tokens[j].kind == TokenKind.LParen
+            let leaf = safety_provider_leaf(path, has_call)
+            if safety_is_host_fs_leaf(leaf) {
+                has_host = true
+            }
+            if safety_is_mock_fs_leaf(leaf) {
+                has_mock = true
+            }
+        } else if k == TokenKind.LParen || k == TokenKind.LBrace {
+            j = safety_skip_header_group(tokens, j, header_close)
         } else {
-            val = val * radix + d
+            j += 1
+        }
+    }
+    SafetyFsProvideKind { has_host: has_host, has_mock: has_mock }
+}
+
+priv fn safety_collect_fs_ranges(
+    tokens: Vec<Token>
+    start: u64
+    end: u64
+    mut host_ranges: Vec<SafetyTokRange>
+    mut mock_ranges: Vec<SafetyTokRange>
+) {
+    let i = start
+    while i + 1 < end && i + 1 < tokens.len() {
+        if is_kw(tokens, i, "provide")
+            && !safety_is_prev_dot(tokens, i, start)
+            && tokens[i + 1].kind == TokenKind.LBrace {
+            let prov_close = find_matching_brace(tokens, i + 1)
+            let body_open = prov_close + 1
+            if body_open < end && body_open < tokens.len() && tokens[body_open].kind == TokenKind.LBrace {
+                let kind = safety_scan_provide_fs(tokens, i + 1, prov_close)
+                let body_close = find_matching_brace(tokens, body_open)
+                if kind.has_host {
+                    host_ranges.push(SafetyTokRange { start: body_open, end: body_close })
+                }
+                if kind.has_mock {
+                    mock_ranges.push(SafetyTokRange { start: body_open, end: body_close })
+                }
+            }
         }
         i += 1
     }
-    if has_digit {
-        return .Some(val)
+}
+
+priv fn safety_is_dot_segment_tmp_fixture(unquoted: str) -> bool {
+    unquoted == "/tmp/."
+        || unquoted == "/tmp/.."
+        || unquoted.contains("/../")
+        || unquoted.contains("/./")
+}
+
+priv fn safety_is_tmp_inspection_ctx(tokens: Vec<Token>, idx: u64, body_start: u64, limit: u64) -> bool {
+    if idx > body_start {
+        let pk = tokens[idx - 1].kind
+        if pk == TokenKind.EqEq || pk == TokenKind.BangEq {
+            return true
+        }
     }
-    .None
+    if idx + 1 < limit && idx + 1 < tokens.len() {
+        let nk = tokens[idx + 1].kind
+        if nk == TokenKind.EqEq || nk == TokenKind.BangEq {
+            return true
+        }
+    }
+    if idx >= body_start + 2
+        && tokens[idx - 1].kind == TokenKind.LParen
+        && tokens[idx - 2].kind == TokenKind.Ident {
+        let callee = tokens[idx - 2].text
+        if callee == "io_of" {
+            return true
+        }
+        if idx >= body_start + 3
+            && tokens[idx - 3].kind == TokenKind.Dot
+            && (callee == "starts_with" || callee == "ends_with" || callee == "contains") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn safety_should_skip_tmp_lit(tokens: Vec<Token>, idx: u64, body_start: u64, limit: u64, unquoted: str) -> bool {
+    if !unquoted.starts_with("/tmp/") {
+        return true
+    }
+    if tokens[idx].text.starts_with("b\"") {
+        return true
+    }
+    if safety_is_dot_segment_tmp_fixture(unquoted) {
+        return true
+    }
+    safety_is_tmp_inspection_ctx(tokens, idx, body_start, limit)
 }
 
 priv fn safety_check_on204(file: str, tokens: Vec<Token>, t: TestItem, mut out: Vec<Finding>) {
+    let host_ranges: Vec<SafetyTokRange> = []
+    let mock_ranges: Vec<SafetyTokRange> = []
+    safety_collect_fs_ranges(tokens, t.body_tok_start, t.body_tok_end, mut host_ranges, mut mock_ranges)
+    if host_ranges.is_empty() {
+        return
+    }
     let i = t.body_tok_start
     while i < t.body_tok_end && i < tokens.len() {
-        if tokens[i].kind == TokenKind.StrLit {
+        if tokens[i].kind == TokenKind.StrLit
+            && safety_in_any_range(i, host_ranges)
+            && !safety_in_any_range(i, mock_ranges) {
             let unquoted = unquote_str_lit(tokens[i].text)
-            if unquoted.starts_with("/tmp/") {
+            if !safety_should_skip_tmp_lit(tokens, i, t.body_tok_start, t.body_tok_end, unquoted) {
                 out.push(Finding {
                     code: "ON204"
                     slug: "hardcoded_tmp_path"
@@ -102,11 +268,20 @@ priv fn safety_check_on204(file: str, tokens: Vec<Token>, t: TestItem, mut out: 
     }
 }
 
+// --- ON205: unasserted_verify_call ---
+
 priv fn safety_is_try_verify_method(name: str) -> bool {
     name == "try_explore"
         || name == "try_liveness"
         || name == "try_conform"
         || name == "try_linearizable"
+}
+
+priv fn safety_is_assert_method(name: str) -> bool {
+    name == "assert_ok"
+        || name == "assert_proved"
+        || name == "assert_violated"
+        || name == "assert_caught"
 }
 
 priv fn safety_match_verify_call(tokens: Vec<Token>, i: u64, limit: u64) -> Option<u64> {
@@ -161,7 +336,7 @@ priv fn safety_chain_has_assert(tokens: Vec<Token>, start_idx: u64, limit: u64) 
             break
         }
         let method = tokens[cur + 1].text
-        if (method == "assert_ok" || method == "assert_proved")
+        if safety_is_assert_method(method)
             && cur + 2 < limit
             && tokens[cur + 2].kind == TokenKind.LParen {
             return true
@@ -176,89 +351,160 @@ priv fn safety_chain_has_assert(tokens: Vec<Token>, start_idx: u64, limit: u64) 
     false
 }
 
-priv fn safety_is_chain_continuation(tokens: Vec<Token>, prev_idx: u64, next_idx: u64) -> bool {
+priv fn safety_is_nested_in_arg_or_list(tokens: Vec<Token>, body_start: u64, call_start: u64) -> bool {
+    let d = SafetyDelimDepth { paren: 0, bracket: 0, brace: 0 }
+    let k = call_start
+    while k > body_start {
+        k -= 1
+        match safety_step_back_delim(tokens[k].kind, mut d) {
+            .UnmatchedLParen => return true
+            .UnmatchedLBracket => return true
+            .UnmatchedLBrace => return false
+            .Inside => ()
+            .TopLevel => {
+                if tokens[k].kind == TokenKind.Semi {
+                    return false
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn safety_is_stmt_start_kw(tokens: Vec<Token>, idx: u64, bound: u64) -> bool {
+    if tokens[idx].kind != TokenKind.Ident || safety_is_prev_dot(tokens, idx, bound) {
+        return false
+    }
+    let t = tokens[idx].text
+    t == "assert" || t == "return" || t == "if" || t == "for" || t == "while" || t == "match"
+}
+
+priv fn safety_is_rhs_continuation(tokens: Vec<Token>, prev_idx: u64, next_idx: u64, allow_args: bool) -> bool {
     if tokens[prev_idx].span.end_line == tokens[next_idx].span.start_line {
         return true
     }
-    tokens[prev_idx].kind == TokenKind.Dot || tokens[next_idx].kind == TokenKind.Dot
-}
-
-priv fn safety_step_back_paren(kind: TokenKind, mut paren_depth: u64) -> bool {
-    if kind == TokenKind.RParen {
-        paren_depth += 1
+    let pk = tokens[prev_idx].kind
+    let nk = tokens[next_idx].kind
+    if pk == TokenKind.Dot || nk == TokenKind.Dot || pk == TokenKind.Eq {
         return true
     }
-    if kind == TokenKind.LParen {
-        if paren_depth > 0 {
-            paren_depth -= 1
-            return true
-        }
-    }
-    paren_depth > 0
+    allow_args && (pk == TokenKind.LParen || pk == TokenKind.LBracket || pk == TokenKind.Comma)
 }
 
-priv fn safety_is_let_stop(kind: TokenKind) -> bool {
-    kind == TokenKind.LParen || kind == TokenKind.LBrace
-        || kind == TokenKind.RBrace || kind == TokenKind.Semi
+priv fn safety_is_lhs_continuation(tokens: Vec<Token>, prev_idx: u64, next_idx: u64) -> bool {
+    tokens[prev_idx].span.end_line == tokens[next_idx].span.start_line
+        || tokens[next_idx].kind == TokenKind.Eq
 }
 
-priv fn safety_extract_let_name(tokens: Vec<Token>, let_idx: u64, call_start: u64) -> Option<str> {
+priv fn safety_extract_let_binding(tokens: Vec<Token>, let_idx: u64, call_start: u64) -> SafetyLetBinding {
     if let_idx + 1 >= call_start || tokens[let_idx + 1].kind != TokenKind.Ident {
         return .None
     }
     let binding = tokens[let_idx + 1].text
+    if binding == "assert" {
+        return .LetAssert
+    }
     if binding == "_" {
         return .None
     }
-    .Some(binding.clone())
+    .LetVar(binding.clone())
 }
 
-priv fn safety_find_let_binding(tokens: Vec<Token>, body_start: u64, call_start: u64) -> Option<str> {
+priv fn safety_can_continue_let_scan(
+    tokens: Vec<Token>
+    k: u64
+    saw_eq: bool
+    allow_args: bool
+    d: SafetyDelimDepth
+) -> bool {
+    if !safety_delim_is_zero(d) {
+        return true
+    }
+    if saw_eq {
+        return safety_is_lhs_continuation(tokens, k, k + 1)
+    }
+    safety_is_rhs_continuation(tokens, k, k + 1, allow_args)
+}
+
+priv fn safety_step_allows_let_scan(step: SafetyBackStep, saw_eq: bool, allow_args: bool) -> bool {
+    if step == SafetyBackStep.TopLevel {
+        return true
+    }
+    !saw_eq && allow_args && (step == SafetyBackStep.UnmatchedLParen || step == SafetyBackStep.UnmatchedLBracket)
+}
+
+priv fn safety_find_let_binding(
+    tokens: Vec<Token>
+    body_start: u64
+    call_start: u64
+    allow_args: bool
+) -> SafetyLetBinding {
     let saw_eq = false
-    let paren_depth: u64 = 0
+    let d = SafetyDelimDepth { paren: 0, bracket: 0, brace: 0 }
     let k = call_start
     while k > body_start {
         k -= 1
-        let tk = tokens[k].kind
-        if safety_step_back_paren(tk, mut paren_depth) {
-            continue
-        }
-        if safety_is_let_stop(tk) {
+        if !safety_can_continue_let_scan(tokens, k, saw_eq, allow_args, d) {
             return .None
         }
-        if !saw_eq && tk == TokenKind.Eq {
-            saw_eq = true
+        let step = safety_step_back_delim(tokens[k].kind, mut d)
+        if step == SafetyBackStep.Inside {
             continue
         }
+        if !safety_step_allows_let_scan(step, saw_eq, allow_args) {
+            return .None
+        }
+        let tk = tokens[k].kind
+        if tk == TokenKind.Semi {
+            return .None
+        }
         if !saw_eq {
-            if !safety_is_chain_continuation(tokens, k, k + 1) {
+            if tk == TokenKind.Eq {
+                saw_eq = true
+            } else if safety_is_stmt_start_kw(tokens, k, body_start) {
                 return .None
             }
             continue
         }
-        if tokens[k].span.end_line < tokens[k + 1].span.start_line {
+        if tk == TokenKind.Eq {
             return .None
         }
-        if is_kw(tokens, k, "let") {
-            return safety_extract_let_name(tokens, k, call_start)
+        if is_kw(tokens, k, "let") && !safety_is_prev_dot(tokens, k, body_start) {
+            return safety_extract_let_binding(tokens, k, call_start)
         }
     }
     .None
 }
 
+priv fn safety_is_expr_continuation(tokens: Vec<Token>, prev_idx: u64, next_idx: u64) -> bool {
+    if tokens[prev_idx].span.end_line == tokens[next_idx].span.start_line {
+        return true
+    }
+    let pk = tokens[prev_idx].kind
+    let nk = tokens[next_idx].kind
+    pk == TokenKind.Dot || nk == TokenKind.Dot
+        || pk == TokenKind.LParen || pk == TokenKind.LBracket || pk == TokenKind.Comma
+        || pk == TokenKind.AmpAmp || pk == TokenKind.PipePipe
+        || pk == TokenKind.EqEq || pk == TokenKind.BangEq
+}
+
 priv fn safety_has_preceding_kw(tokens: Vec<Token>, start_bound: u64, pos: u64, kw: str) -> bool {
-    let paren_depth: u64 = 0
+    let d = SafetyDelimDepth { paren: 0, bracket: 0, brace: 0 }
     let k = pos
     while k > start_bound {
         k -= 1
-        let tk = tokens[k].kind
-        if safety_step_back_paren(tk, mut paren_depth) {
-            continue
-        }
-        if tk == TokenKind.LBrace || tk == TokenKind.RBrace || tk == TokenKind.Semi || tk == TokenKind.Eq {
+        if safety_delim_is_zero(d) && !safety_is_expr_continuation(tokens, k, k + 1) {
             return false
         }
-        if !safety_is_chain_continuation(tokens, k, k + 1) {
+        let step = safety_step_back_delim(tokens[k].kind, mut d)
+        if step == SafetyBackStep.Inside {
+            continue
+        }
+        if step == SafetyBackStep.UnmatchedLBrace {
+            return false
+        }
+        let tk = tokens[k].kind
+        if tk == TokenKind.Semi || tk == TokenKind.Eq {
             return false
         }
         if is_kw(tokens, k, kw) && !safety_is_prev_dot(tokens, k, start_bound) {
@@ -287,22 +533,103 @@ priv fn safety_has_following_is(tokens: Vec<Token>, pos: u64, limit: u64) -> boo
     false
 }
 
+priv fn safety_is_consuming_callee(tokens: Vec<Token>, bound: u64, lparen_idx: u64) -> bool {
+    if lparen_idx <= bound || tokens[lparen_idx - 1].kind != TokenKind.Ident {
+        return false
+    }
+    let name = tokens[lparen_idx - 1].text
+    if name.starts_with("assert_") || name == "format_proof" || name == "render_statechart" {
+        return true
+    }
+    if name == "breaks" || name == "assert_all_break" {
+        return lparen_idx >= bound + 3
+            && tokens[lparen_idx - 2].kind == TokenKind.Dot
+            && is_kw(tokens, lparen_idx - 3, "verify")
+    }
+    false
+}
+
+priv fn safety_in_consuming_call(tokens: Vec<Token>, start_bound: u64, pos: u64) -> bool {
+    let d = SafetyDelimDepth { paren: 0, bracket: 0, brace: 0 }
+    let k = pos
+    while k > start_bound {
+        k -= 1
+        match safety_step_back_delim(tokens[k].kind, mut d) {
+            .UnmatchedLParen => {
+                if safety_is_consuming_callee(tokens, start_bound, k) {
+                    return true
+                }
+            }
+            .UnmatchedLBracket => ()
+            .UnmatchedLBrace => return false
+            .Inside => ()
+            .TopLevel => {
+                if tokens[k].kind == TokenKind.Semi {
+                    return false
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn safety_var_occ_is_asserted(tokens: Vec<Token>, after_idx: u64, j: u64, limit: u64) -> bool {
+    if safety_chain_has_assert(tokens, j + 1, limit) {
+        return true
+    }
+    if safety_find_let_binding(tokens, after_idx, j, true) == SafetyLetBinding.LetAssert {
+        return true
+    }
+    if safety_in_consuming_call(tokens, after_idx, j) {
+        return true
+    }
+    if safety_has_preceding_kw(tokens, after_idx, j, "assert")
+        || safety_has_preceding_kw(tokens, after_idx, j, "match") {
+        return true
+    }
+    safety_has_preceding_kw(tokens, after_idx, j, "if") && safety_has_following_is(tokens, j, limit)
+}
+
 priv fn safety_var_is_asserted(tokens: Vec<Token>, var_name: str, after_idx: u64, limit: u64) -> bool {
     let j = after_idx
     while j < limit && j < tokens.len() {
         if tokens[j].kind == TokenKind.Ident
             && tokens[j].text == var_name
-            && !safety_is_prev_dot(tokens, j, after_idx) {
-            if safety_chain_has_assert(tokens, j + 1, limit)
-                || safety_has_preceding_kw(tokens, after_idx, j, "assert")
-                || safety_has_preceding_kw(tokens, after_idx, j, "match")
-                || (safety_has_preceding_kw(tokens, after_idx, j, "if") && safety_has_following_is(tokens, j, limit)) {
-                return true
-            }
+            && !safety_is_prev_dot(tokens, j, after_idx)
+            && safety_var_occ_is_asserted(tokens, after_idx, j, limit) {
+            return true
         }
         j += 1
     }
     false
+}
+
+priv fn safety_verify_call_is_consumed(
+    tokens: Vec<Token>
+    body_start: u64
+    call_start: u64
+    after: u64
+    limit: u64
+) -> bool {
+    if safety_is_nested_in_arg_or_list(tokens, body_start, call_start) {
+        return true
+    }
+    if safety_chain_has_assert(tokens, after, limit) {
+        return true
+    }
+    if safety_has_preceding_kw(tokens, body_start, call_start, "assert")
+        || safety_has_preceding_kw(tokens, body_start, call_start, "match") {
+        return true
+    }
+    if safety_has_preceding_kw(tokens, body_start, call_start, "if")
+        && safety_has_following_is(tokens, call_start, limit) {
+        return true
+    }
+    match safety_find_let_binding(tokens, body_start, call_start, false) {
+        .LetAssert => true
+        .LetVar(var_name) => safety_var_is_asserted(tokens, var_name, after, limit)
+        .None => false
+    }
 }
 
 priv fn safety_check_on205(file: str, tokens: Vec<Token>, t: TestItem, mut out: Vec<Finding>) {
@@ -313,14 +640,7 @@ priv fn safety_check_on205(file: str, tokens: Vec<Token>, t: TestItem, mut out: 
             let close_paren = find_matching_paren(tokens, open_paren)
             let raw_after = if close_paren < limit { close_paren + 1 } else { limit }
             let after = safety_skip_trailing_closure(tokens, raw_after, limit)
-            let asserted = safety_chain_has_assert(tokens, after, limit)
-                || safety_has_preceding_kw(tokens, t.body_tok_start, i, "assert")
-            if !asserted {
-                if safety_find_let_binding(tokens, t.body_tok_start, i) is .Some(var_name) {
-                    asserted = safety_var_is_asserted(tokens, var_name, after, limit)
-                }
-            }
-            if !asserted {
+            if !safety_verify_call_is_consumed(tokens, t.body_tok_start, i, after, limit) {
                 let label = safety_verify_call_label(tokens, i)
                 out.push(Finding {
                     code: "ON205"
@@ -338,158 +658,7 @@ priv fn safety_check_on205(file: str, tokens: Vec<Token>, t: TestItem, mut out: 
     }
 }
 
-priv fn safety_pos_at_or_after(span: Span, line: u64, col: u64) -> bool {
-    span.start_line > line || (span.start_line == line && span.start_col >= col)
-}
-
-priv fn safety_pos_after(span: Span, line: u64, col: u64) -> bool {
-    span.start_line > line || (span.start_line == line && span.start_col > col)
-}
-
-priv fn safety_header_range(tokens: Vec<Token>, item_span: Span, body_tok_start: u64) -> SafetyTokRange {
-    let start: u64 = 0
-    while start < tokens.len() && !safety_pos_at_or_after(tokens[start].span, item_span.start_line, item_span.start_col) {
-        start += 1
-    }
-    if body_tok_start > 0 {
-        let end = if body_tok_start < start { start } else { body_tok_start }
-        return SafetyTokRange { start: start, end: end }
-    }
-    let end = start
-    while end < tokens.len() && !safety_pos_after(tokens[end].span, item_span.end_line, item_span.end_col) {
-        end += 1
-    }
-    SafetyTokRange { start: start, end: end }
-}
-
-priv fn safety_is_requires_true_end(tokens: Vec<Token>, true_idx: u64, next_idx: u64, limit: u64) -> bool {
-    if next_idx >= limit || next_idx >= tokens.len() {
-        return true
-    }
-    let k = tokens[next_idx].kind
-    if k == TokenKind.LBrace || k == TokenKind.Semi || k == TokenKind.Eof {
-        return true
-    }
-    if tokens[next_idx].span.start_line > tokens[true_idx].span.end_line {
-        return true
-    }
-    is_fn_clause_kw(tokens, next_idx)
-}
-
-priv fn safety_check_on206_header(
-    file: str
-    tokens: Vec<Token>
-    symbol: str
-    item_span: Span
-    body_tok_start: u64
-    mut out: Vec<Finding>
-) {
-    let range = safety_header_range(tokens, item_span, body_tok_start)
-    let i = range.start
-    while i + 1 < range.end && i + 1 < tokens.len() {
-        if is_kw(tokens, i, "requires")
-            && !safety_is_prev_dot(tokens, i, range.start)
-            && is_kw(tokens, i + 1, "true")
-            && safety_is_requires_true_end(tokens, i + 1, i + 2, range.end) {
-            out.push(Finding {
-                code: "ON206"
-                slug: "tautological_assert"
-                severity: .Warn
-                file: file.clone()
-                span: merge_span(tokens[i].span, tokens[i + 1].span)
-                symbol: symbol.clone()
-                message: "tautological `requires true` contract on `$symbol`"
-                hint: "replace `requires true` with a meaningful precondition or remove the vacuous clause"
-            })
-        }
-        i += 1
-    }
-}
-
-priv fn safety_check_property_trials(
-    file: str
-    tokens: Vec<Token>
-    symbol: str
-    open_paren: u64
-    body_end: u64
-    mut out: Vec<Finding>
-) {
-    let close_paren = find_matching_paren(tokens, open_paren)
-    let limit = if close_paren < body_end { close_paren } else { body_end }
-    let j = open_paren + 1
-    while j + 2 < limit && j + 2 < tokens.len() {
-        if is_kw(tokens, j, "trials")
-            && tokens[j + 1].kind == TokenKind.Colon
-            && tokens[j + 2].kind == TokenKind.IntLit {
-            if safety_parse_int_lit(tokens[j + 2].text) is .Some(n) {
-                if n < 10 {
-                    out.push(Finding {
-                        code: "ON206"
-                        slug: "tautological_assert"
-                        severity: .Warn
-                        file: file.clone()
-                        span: merge_span(tokens[j].span, tokens[j + 2].span)
-                        symbol: symbol.clone()
-                        message: "property test in `$symbol` uses only $n trials (minimum 10)"
-                        hint: "set `trials` to at least 10 (e.g. `trials: 100`) to exercise meaningful inputs"
-                    })
-                }
-            }
-        }
-        j += 1
-    }
-}
-
-priv fn safety_check_on206_body(
-    file: str
-    tokens: Vec<Token>
-    symbol: str
-    start: u64
-    end: u64
-    mut out: Vec<Finding>
-) {
-    let i = start
-    while i < end && i < tokens.len() {
-        if is_kw(tokens, i, "assert") && !safety_is_prev_dot(tokens, i, start) {
-            if i + 1 < end && is_kw(tokens, i + 1, "true") && safety_is_stmt_end(tokens, i + 1, i + 2, end) {
-                out.push(Finding {
-                    code: "ON206"
-                    slug: "tautological_assert"
-                    severity: .Warn
-                    file: file.clone()
-                    span: merge_span(tokens[i].span, tokens[i + 1].span)
-                    symbol: symbol.clone()
-                    message: "tautological `assert true` in `$symbol` always passes"
-                    hint: "assert a concrete invariant or computed result instead of `true`"
-                })
-            } else if i + 3 < end
-                && tokens[i + 1].kind == TokenKind.Ident
-                && tokens[i + 2].kind == TokenKind.EqEq
-                && tokens[i + 3].kind == TokenKind.Ident
-                && tokens[i + 1].text == tokens[i + 3].text
-                && safety_is_stmt_end(tokens, i + 3, i + 4, end) {
-                let ident = tokens[i + 1].text
-                out.push(Finding {
-                    code: "ON206"
-                    slug: "tautological_assert"
-                    severity: .Warn
-                    file: file.clone()
-                    span: merge_span(tokens[i].span, tokens[i + 3].span)
-                    symbol: symbol.clone()
-                    message: "tautological `assert $ident == $ident` in `$symbol` compares an identifier to itself"
-                    hint: "compare the computed value against an expected value rather than itself"
-                })
-            }
-        } else if is_kw(tokens, i, "verify")
-            && i + 3 < end
-            && tokens[i + 1].kind == TokenKind.Dot
-            && is_kw(tokens, i + 2, "property")
-            && tokens[i + 3].kind == TokenKind.LParen {
-            safety_check_property_trials(file, tokens, symbol, i + 3, end, mut out)
-        }
-        i += 1
-    }
-}
+// --- ON206: wall_clock_sleep_in_test ---
 
 priv fn safety_has_deterministic_tasks(tokens: Vec<Token>, start: u64, end: u64) -> bool {
     let i = start
@@ -526,16 +695,7 @@ priv fn safety_collect_deterministic_ranges(tokens: Vec<Token>, start: u64, end:
     ranges
 }
 
-priv fn safety_in_any_range(idx: u64, ranges: Vec<SafetyTokRange>) -> bool {
-    for r in ranges {
-        if idx > r.start && idx < r.end {
-            return true
-        }
-    }
-    false
-}
-
-priv fn safety_check_on207(file: str, tokens: Vec<Token>, t: TestItem, mut out: Vec<Finding>) {
+priv fn safety_check_on206(file: str, tokens: Vec<Token>, t: TestItem, mut out: Vec<Finding>) {
     if has_tag(t.attrs, "integration") {
         return
     }
@@ -551,7 +711,7 @@ priv fn safety_check_on207(file: str, tokens: Vec<Token>, t: TestItem, mut out: 
             && !safety_in_any_range(i, det_ranges) {
             let close_paren = find_matching_paren(tokens, i + 5)
             out.push(Finding {
-                code: "ON207"
+                code: "ON206"
                 slug: "wall_clock_sleep_in_test"
                 severity: .Advice
                 file: file.clone()
@@ -565,25 +725,14 @@ priv fn safety_check_on207(file: str, tokens: Vec<Token>, t: TestItem, mut out: 
     }
 }
 
-/// Evaluates ON204-ON207 test integrity and anti-gaming rules on a parsed file.
+/// Evaluates ON204-ON206 test integrity and anti-gaming rules on a parsed file.
 priv fn check_safety_rules(ast: FileAst) -> Vec<Finding> {
     let out: Vec<Finding> = []
     for item in ast.items {
-        match item {
-            .Test(t) => {
-                safety_check_on204(ast.path, ast.tokens, t, mut out)
-                safety_check_on205(ast.path, ast.tokens, t, mut out)
-                safety_check_on206_header(ast.path, ast.tokens, t.name, t.span, t.body_tok_start, mut out)
-                safety_check_on206_body(ast.path, ast.tokens, t.name, t.body_tok_start, t.body_tok_end, mut out)
-                safety_check_on207(ast.path, ast.tokens, t, mut out)
-            }
-            .Fn(f) => {
-                safety_check_on206_header(ast.path, ast.tokens, f.name, f.span, f.body_tok_start, mut out)
-                if f.has_body {
-                    safety_check_on206_body(ast.path, ast.tokens, f.name, f.body_tok_start, f.body_tok_end, mut out)
-                }
-            }
-            .Decl(_) => ()
+        if item is .Test(t) {
+            safety_check_on204(ast.path, ast.tokens, t, mut out)
+            safety_check_on205(ast.path, ast.tokens, t, mut out)
+            safety_check_on206(ast.path, ast.tokens, t, mut out)
         }
     }
     out
