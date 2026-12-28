@@ -2,4 +2,5 @@ Package {
     name: "oneg"
     entry: "oneg.main"
     toolchain: "0.0.25"
+    deps: [Dep { name: "toml", source: .Blood }, Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }]
 }
