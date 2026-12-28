@@ -1,0 +1,339 @@
+namespace oneg
+
+priv fn find_matching_bracket(tokens: Vec<Token>, open_idx: u64, limit: u64) -> Option<u64> {
+    if open_idx >= limit || tokens[open_idx].kind != TokenKind.LBracket {
+        return .None
+    }
+    let depth: u64 = 1
+    let i = open_idx + 1
+    while i < limit {
+        let k = tokens[i].kind
+        if k == TokenKind.LBracket {
+            depth += 1
+        } else if k == TokenKind.RBracket {
+            depth -= 1
+            if depth == 0 {
+                return .Some(i)
+            }
+        } else if k == TokenKind.Eof {
+            return .None
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn bracket_has_range_op(tokens: Vec<Token>, open_idx: u64, close_idx: u64) -> bool {
+    let depth: u64 = 0
+    let i = open_idx + 1
+    while i < close_idx {
+        let k = tokens[i].kind
+        if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.LBrace {
+            depth += 1
+        } else if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.RBrace {
+            if depth > 0 { depth -= 1 }
+        } else if depth == 0 && (k == TokenKind.DotDot || k == TokenKind.DotDotEq) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn slice_ends_binding(tokens: Vec<Token>, close_idx: u64, limit: u64) -> bool {
+    let next = close_idx + 1
+    if next >= limit {
+        return true
+    }
+    let k = tokens[next].kind
+    if k == TokenKind.Dot {
+        return false
+    }
+    if starts_new_line(tokens, next) {
+        return true
+    }
+    k == TokenKind.Semi || k == TokenKind.RBrace || k == TokenKind.Eof
+}
+
+priv fn check_on301_body(
+    file_path: str
+    symbol: str
+    tokens: Vec<Token>
+    body_start: u64
+    body_end: u64
+    lt: LocalTypes
+    mut findings: Vec<Finding>
+) {
+    let limit = if body_end > tokens.len() { tokens.len() } else { body_end }
+    let i = body_start
+    while i + 4 < limit {
+        if !is_kw(tokens, i, "let") {
+            i += 1
+            continue
+        }
+        if tokens[i + 1].kind != TokenKind.Ident || tokens[i + 2].kind != TokenKind.Eq {
+            i += 1
+            continue
+        }
+        if tokens[i + 3].kind != TokenKind.Ident || tokens[i + 4].kind != TokenKind.LBracket {
+            i += 1
+            continue
+        }
+        let .Some(close_idx) = find_matching_bracket(tokens, i + 4, limit) else {
+            i += 1
+            continue
+        }
+        if !bracket_has_range_op(tokens, i + 4, close_idx) {
+            i = close_idx + 1
+            continue
+        }
+        if !slice_ends_binding(tokens, close_idx, limit) {
+            i = close_idx + 1
+            continue
+        }
+        let base = tokens[i + 3].text
+        let ty = lookup_local_type(lt, base)
+        if ty != KnownType.Str && ty != KnownType.ViewStr {
+            i = close_idx + 1
+            continue
+        }
+        let name = tokens[i + 1].text
+        findings.push(Finding {
+            code: "ON301"
+            slug: "unannotated_str_slice"
+            severity: .Warn
+            file: file_path.clone()
+            span: merge_span(tokens[i].span, tokens[close_idx].span)
+            symbol: symbol.clone()
+            message: "`$name` slices `$base` without a `: view str` annotation"
+            hint: "add explicit `: view str` (`let $name: view str = $base[...]`) for a zero-alloc borrowed slice"
+        })
+        i = close_idx + 1
+    }
+}
+
+priv fn is_borrowed_key_method(name: str) -> bool {
+    name == "contains" || name == "contains_str" || name == "remove" || name == "shift_remove"
+}
+
+priv fn has_non_trailing_comma(tokens: Vec<Token>, start: u64, end: u64) -> bool {
+    let depth: u64 = 0
+    let i = start
+    while i < end {
+        let k = tokens[i].kind
+        if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.LBrace {
+            depth += 1
+        } else if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.RBrace {
+            if depth > 0 { depth -= 1 }
+        } else if depth == 0 && k == TokenKind.Comma && i + 1 < end {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn arg_ends_with_clone(tokens: Vec<Token>, start: u64, close_idx: u64) -> bool {
+    let arg_end = if close_idx > start && tokens[close_idx - 1].kind == TokenKind.Comma {
+        close_idx - 1
+    } else {
+        close_idx
+    }
+    if arg_end < start + 5 {
+        return false
+    }
+    tokens[arg_end - 4].kind == TokenKind.Dot
+        && tokens[arg_end - 3].kind == TokenKind.Ident
+        && tokens[arg_end - 3].text == "clone"
+        && tokens[arg_end - 2].kind == TokenKind.LParen
+        && tokens[arg_end - 1].kind == TokenKind.RParen
+}
+
+priv fn check_on302_body(
+    file_path: str
+    symbol: str
+    tokens: Vec<Token>
+    body_start: u64
+    body_end: u64
+    mut findings: Vec<Finding>
+) {
+    let limit = if body_end > tokens.len() { tokens.len() } else { body_end }
+    let i = body_start
+    while i + 2 < limit {
+        if tokens[i].kind != TokenKind.Dot
+            || tokens[i + 1].kind != TokenKind.Ident
+            || tokens[i + 2].kind != TokenKind.LParen {
+            i += 1
+            continue
+        }
+        let method = tokens[i + 1].text
+        if !is_borrowed_key_method(method) {
+            i += 1
+            continue
+        }
+        let close = find_matching_paren(tokens, i + 2)
+        if close >= limit || tokens[close].kind != TokenKind.RParen {
+            i += 1
+            continue
+        }
+        if !has_non_trailing_comma(tokens, i + 3, close) && arg_ends_with_clone(tokens, i + 3, close) {
+            findings.push(Finding {
+                code: "ON302"
+                slug: "clone_on_borrowed_key"
+                severity: .Warn
+                file: file_path.clone()
+                span: merge_span(tokens[i].span, tokens[close].span)
+                symbol: symbol.clone()
+                message: "`.$method(...)` borrows its key argument; `.clone()` is unnecessary"
+                hint: "remove `.clone()` and pass the key by borrow to `.$method(...)`"
+            })
+        }
+        i += 1
+    }
+}
+
+priv fn check_on303_body(
+    file_path: str
+    symbol: str
+    tokens: Vec<Token>
+    body_start: u64
+    body_end: u64
+    lt: LocalTypes
+    mut findings: Vec<Finding>
+) {
+    let limit = if body_end > tokens.len() { tokens.len() } else { body_end }
+    let i = body_start
+    while i + 4 < limit {
+        let is_clear_call = tokens[i].kind == TokenKind.Ident
+            && (i == body_start || tokens[i - 1].kind != TokenKind.Dot)
+            && tokens[i + 1].kind == TokenKind.Dot
+            && tokens[i + 2].kind == TokenKind.Ident
+            && tokens[i + 2].text == "clear"
+            && tokens[i + 3].kind == TokenKind.LParen
+            && tokens[i + 4].kind == TokenKind.RParen
+        if !is_clear_call {
+            i += 1
+            continue
+        }
+        let recv = tokens[i].text
+        if lookup_local_type(lt, recv) == KnownType.Str {
+            findings.push(Finding {
+                code: "ON303"
+                slug: "str_clear_in_pure"
+                severity: .Advice
+                file: file_path.clone()
+                span: merge_span(tokens[i].span, tokens[i + 4].span)
+                symbol: symbol.clone()
+                message: "`$recv.clear()` calls `std.text.clear` on a `str`"
+                hint: "std.text.clear demotes Pure tests to uncacheable HostEffectful; use `s = \"\"` or `std.bytes.Bytes` instead"
+            })
+        }
+        i += 5
+    }
+}
+
+priv fn decl_requires_visibility(kind: DeclKind) -> bool {
+    match kind {
+        .Struct => true
+        .Enum => true
+        .Const => true
+        .TypeAlias => true
+        .Trait => true
+        .Service => true
+        .Bundle => true
+        .Impl => false
+        .Layer => false
+        .ExternService => false
+    }
+}
+
+priv fn decl_kind_label(kind: DeclKind) -> str {
+    match kind {
+        .Struct => "struct"
+        .Enum => "enum"
+        .Const => "const"
+        .TypeAlias => "type"
+        .Trait => "trait"
+        .Service => "service"
+        .Bundle => "bundle"
+        .Impl => "impl"
+        .Layer => "layer"
+        .ExternService => "extern service"
+    }
+}
+
+priv fn check_body_ownership_rules(
+    file_path: str
+    symbol: str
+    params: Vec<Param>
+    tokens: Vec<Token>
+    body_start: u64
+    body_end: u64
+    mut findings: Vec<Finding>
+) {
+    let lt = collect_local_types(params, tokens, body_start, body_end)
+    check_on301_body(file_path, symbol, tokens, body_start, body_end, lt, mut findings)
+    check_on302_body(file_path, symbol, tokens, body_start, body_end, mut findings)
+    check_on303_body(file_path, symbol, tokens, body_start, body_end, lt, mut findings)
+}
+
+/// Evaluates zero-RC ownership and bare-visibility rules (ON301-ON304) for a single parsed file.
+priv fn check_ownership_rules(ast: FileAst) -> Vec<Finding> {
+    let findings: Vec<Finding> = []
+    for item in ast.items {
+        match item {
+            .Fn(f) => {
+                if !f.is_member && f.visibility == Visibility.Bare {
+                    findings.push(Finding {
+                        code: "ON304"
+                        slug: "bare_item_visibility"
+                        severity: .Warn
+                        file: ast.path.clone()
+                        span: f.span
+                        symbol: f.name.clone()
+                        message: "top-level `fn ${f.name}` omits explicit `pub` or `priv` visibility"
+                        hint: "mark exports `pub` and internal items `priv` (bare items are currently public)"
+                    })
+                }
+                if f.has_body {
+                    check_body_ownership_rules(
+                        ast.path
+                        f.name
+                        f.params
+                        ast.tokens
+                        f.body_tok_start
+                        f.body_tok_end
+                        mut findings
+                    )
+                }
+            }
+            .Test(t) => {
+                check_body_ownership_rules(
+                    ast.path
+                    t.name
+                    t.params
+                    ast.tokens
+                    t.body_tok_start
+                    t.body_tok_end
+                    mut findings
+                )
+            }
+            .Decl(d) => {
+                if d.visibility == Visibility.Bare && decl_requires_visibility(d.kind) {
+                    let label = decl_kind_label(d.kind)
+                    findings.push(Finding {
+                        code: "ON304"
+                        slug: "bare_item_visibility"
+                        severity: .Warn
+                        file: ast.path.clone()
+                        span: d.span
+                        symbol: d.name.clone()
+                        message: "top-level `$label ${d.name}` omits explicit `pub` or `priv` visibility"
+                        hint: "mark exports `pub` and internal items `priv` (bare items are currently public)"
+                    })
+                }
+            }
+        }
+    }
+    findings
+}

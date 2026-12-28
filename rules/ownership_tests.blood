@@ -1,0 +1,309 @@
+namespace oneg
+
+priv fn run_ownership(src: str) -> Vec<Finding> {
+    let ast = parse_file("fixture.blood", src)
+    check_ownership_rules(ast)
+}
+
+priv fn filter_code(move findings: Vec<Finding>, code: str) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    for f in move findings {
+        if f.code == code {
+            out.push(move f)
+        }
+    }
+    out
+}
+
+// ---- ON301: unannotated_str_slice ----
+
+test "ON301 flags unannotated slice of str param and view str local" {
+    let src = """
+namespace sample
+
+priv fn parse(s: str) {
+    let head = s[0..4]
+    let v: view str = s[0..2]
+    let tail = v[1..]
+    let _ = head
+    let _ = tail
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON301")
+    assert hits.len() == 2
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert hits[0].hint.contains(": view str")
+    assert hits[1].severity == Severity.Warn
+    assert hits[1].span.start_line == 6
+    assert hits[1].hint.contains("let tail: view str = v[...]")
+}
+
+test "ON301 flags unannotated inclusive slice on inferred str inside test" {
+    let src = """
+namespace sample
+
+test "slices inferred string" {
+    let s = "hello world"
+    let part = s[0..=4]
+    let _ = part
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON301")
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 5
+    assert hits[0].symbol == "slices inferred string"
+    assert !hits[0].hint.is_empty()
+}
+
+test "ON301 ignores annotated view str slice and owned/cloned slices" {
+    let src = """
+namespace sample
+
+priv fn clean(s: str) {
+    let tail: view str = s[0..2]
+    let owned = s[0..2].to_owned()
+    let cloned = s[0..2].clone()
+    let n = s[0..2].len()
+    let _ = tail
+    let _ = owned
+    let _ = cloned
+    let _ = n
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON301")
+    assert hits.is_empty()
+}
+
+test "ON301 fails closed on [u8] slice, Bytes, Vec, and Unknown locals" {
+    let src = """
+namespace sample
+
+priv fn non_str(raw: [u8], b: Bytes, v: Vec<u64>) {
+    let unk = get_something()
+    let a = raw[0..2]
+    let c = b[0..2]
+    let d = v[0..2]
+    let e = unk[0..2]
+    let _ = a
+    let _ = c
+    let _ = d
+    let _ = e
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON301")
+    assert hits.is_empty()
+}
+
+// ---- ON302: clone_on_borrowed_key ----
+
+test "ON302 flags clone on contains and contains_str" {
+    let src = """
+namespace sample
+
+priv fn lookup(m: Map<str, u64>, s: Set<str>, k: str) -> bool {
+    if m.contains(k.clone()) {
+        return true
+    }
+    s.contains_str(k.clone())
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON302")
+    assert hits.len() == 2
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert !hits[0].hint.is_empty()
+    assert hits[1].severity == Severity.Warn
+    assert hits[1].span.start_line == 7
+    assert !hits[1].hint.is_empty()
+}
+
+test "ON302 flags clone on remove and shift_remove with field access" {
+    let src = """
+namespace sample
+
+test "removes cloned keys" {
+    let m: Map<str, u64> = Map.new()
+    let _ = m.remove(entry.key.clone())
+    let _ = m.shift_remove(get_key().clone())
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON302")
+    assert hits.len() == 2
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 5
+    assert hits[1].severity == Severity.Warn
+    assert hits[1].span.start_line == 6
+}
+
+test "ON302 ignores borrowed keys without clone" {
+    let src = """
+namespace sample
+
+priv fn clean(m: Map<str, u64>, k: str) {
+    if m.contains(k) {
+        let _ = m.remove(k)
+        let _ = m.shift_remove(entry.key)
+    }
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON302")
+    assert hits.is_empty()
+}
+
+test "ON302 ignores clone on owning insert calls" {
+    let src = """
+namespace sample
+
+priv fn insert_cloned(mut m: Map<str, u64>, k: str) {
+    m.insert(k.clone(), 1)
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON302")
+    assert hits.is_empty()
+}
+
+// ---- ON303: str_clear_in_pure ----
+
+test "ON303 flags clear on str parameter" {
+    let src = """
+namespace sample
+
+priv fn reset(mut s: str) {
+    s.clear()
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON303")
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Advice
+    assert hits[0].span.start_line == 4
+    assert hits[0].hint.contains("std.text.clear")
+}
+
+test "ON303 flags clear on inferred str local inside test" {
+    let src = """
+namespace sample
+
+test "clears string" {
+    let buf = "abc"
+    buf.clear()
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON303")
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Advice
+    assert hits[0].span.start_line == 5
+    assert hits[0].symbol == "clears string"
+}
+
+test "ON303 ignores Bytes.clear and Vec.clear" {
+    let src = """
+namespace sample
+
+priv fn clear_buffers(mut b: Bytes, mut v: Vec<u64>) {
+    let b2 = Bytes.new()
+    let v2 = Vec.new()
+    b.clear()
+    v.clear()
+    b2.clear()
+    v2.clear()
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON303")
+    assert hits.is_empty()
+}
+
+test "ON303 fails closed on Unknown local and field access clear" {
+    let src = """
+namespace sample
+
+priv fn clear_unknown(s: str) {
+    let unk = make_buf()
+    unk.clear()
+    obj.s.clear()
+    let _ = s
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON303")
+    assert hits.is_empty()
+}
+
+// ---- ON304: bare_item_visibility ----
+
+test "ON304 flags bare top-level fn" {
+    let src = """
+namespace sample
+
+fn helper(x: u64) -> u64 {
+    x + 1
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON304")
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 3
+    assert hits[0].symbol == "helper"
+    assert hits[0].hint.contains("pub")
+}
+
+test "ON304 flags bare struct, enum, const, type, trait, service, and bundle" {
+    let src = """
+namespace sample
+
+struct S { pub x: u64 }
+enum E { A }
+const C: u64 = 1
+type Alias = u64
+trait T { fn m(self) }
+service Svc { fn call() }
+bundle B = { Svc }
+"""
+    let hits = filter_code(run_ownership(src), "ON304")
+    assert hits.len() == 7
+    assert hits[0].span.start_line == 3
+    assert hits[1].span.start_line == 4
+    assert hits[2].span.start_line == 5
+    assert hits[3].span.start_line == 6
+    assert hits[4].span.start_line == 7
+    assert hits[5].span.start_line == 8
+    assert hits[6].span.start_line == 9
+}
+
+test "ON304 ignores explicit pub and priv items" {
+    let src = """
+namespace sample
+
+pub fn exported() -> u64 { 1 }
+priv fn internal() -> u64 { 2 }
+pub struct PubS { pub a: u64 }
+priv enum PrivE { X }
+priv const LIMIT: u64 = 10
+pub type Id = u64
+pub trait Showable { fn show(self) -> str }
+pub service Clock { fn now() -> u64 }
+pub bundle App = { Clock }
+"""
+    let hits = filter_code(run_ownership(src), "ON304")
+    assert hits.is_empty()
+}
+
+test "ON304 ignores bare impl, layer, extern service, and member fns" {
+    let src = """
+namespace sample
+
+impl Foo {
+    fn method(self) -> u64 { 1 }
+}
+
+layer Clock.Fixed for Clock {
+    fn now() -> u64 { 0 }
+}
+
+extern service C {
+    fn puts(s: str) -> i32
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON304")
+    assert hits.is_empty()
+}
