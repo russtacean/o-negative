@@ -312,11 +312,11 @@ priv fn run_check_command(opts: CheckOptions) -> u8 needs { std.sys.Fs, std.sys.
         asts.push(parse_file(file_path, src))
     }
 
-    let (all_findings, suppressed_count) = check_sources_with_cwd(asts, cfg, changed_files, cwd)
-    let (emitted, summary, ok) = build_report_state(all_findings, files.len(), suppressed_count, opts.max_findings, opts.strict)
+    let (all_findings, suppressed_count) = check_sources_with_cwd(move asts, cfg, changed_files, cwd)
+    let (emitted, summary, ok) = build_report_state(move all_findings, files.len(), suppressed_count, opts.max_findings, opts.strict)
 
     let output = match opts.format {
-        .Json => format_json_report(emitted, summary, ok)
+        .Json => format_json_report(move emitted, summary, ok)
         .Text => format_text_report(emitted, summary)
     }
     write_stdout(output)?

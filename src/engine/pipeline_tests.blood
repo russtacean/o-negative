@@ -203,7 +203,7 @@ test "pipeline: multi-file check_sources triggers all five rule groups" {
         reason: "domain layer must stay pure and I/O-free"
     })
 
-    let (findings, suppressed) = check_sources(asts, cfg, .None)
+    let (findings, suppressed) = check_sources(move asts, cfg, .None)
     assert suppressed == 1
 
     let codes = pipeline_finding_codes(findings)
@@ -274,11 +274,11 @@ test "pipeline: suppression, per-file-ignores, deny promotion, truncation, and v
     })
     cfg.deny.push(.Rule(.ON303))
 
-    let (all_findings, suppressed_count) = check_sources(asts, cfg, .None)
+    let (all_findings, suppressed_count) = check_sources(move asts, cfg, .None)
     assert suppressed_count == 1
     assert all_findings.len() == 3
 
-    let (emitted, summary, ok) = build_report_state(all_findings, 2, suppressed_count, 2, false)
+    let (emitted, summary, ok) = build_report_state(move all_findings, 2, suppressed_count, 2, false)
     assert !ok
     assert summary.files == 2
     assert summary.warnings == 1
@@ -291,7 +291,7 @@ test "pipeline: suppression, per-file-ignores, deny promotion, truncation, and v
     assert emitted[0].code == "ON303"
     assert emitted[1].severity == Severity.Advice
 
-    let json = format_json_report(emitted, summary, ok)
+    let json = format_json_report(move emitted, summary, ok)
     let raw = std.bytes.of_str(json)
     let root = std.json.Cursor.new(raw)
 
@@ -345,12 +345,12 @@ pub fn clear_only(mut s: str) {
     assert advice_findings.len() == 1
     assert advice_findings[0].severity == Severity.Advice
 
-    let (_, relaxed_summary, relaxed_ok) = build_report_state(advice_findings, 1, 0, 50, false)
+    let (_, relaxed_summary, relaxed_ok) = build_report_state(advice_findings.clone(), 1, 0, 50, false)
     assert relaxed_ok
     assert relaxed_summary.warnings == 0
     assert relaxed_summary.advice == 1
 
-    let (_, strict_summary, strict_ok) = build_report_state(advice_findings, 1, 0, 50, true)
+    let (_, strict_summary, strict_ok) = build_report_state(move advice_findings, 1, 0, 50, true)
     assert !strict_ok
     assert strict_summary.warnings == 0
     assert strict_summary.advice == 1

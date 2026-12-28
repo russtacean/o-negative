@@ -264,22 +264,22 @@ priv fn collect_unused_rule_labels(sup: Suppression, sup_used: Vec<bool>) -> Vec
 priv fn apply_suppressions(
     file_path: str
     suppressions: Vec<Suppression>
-    findings: Vec<Finding>
+    move findings: Vec<Finding>
 ) -> (Vec<Finding>, u64) {
     let used: Vec<Vec<bool>> = [Vec.filled(sup.rules.len(), false) for sup in suppressions]
     let remaining: Vec<Finding> = []
     let suppressed_count: u64 = 0
 
-    for f in findings {
+    for f in move findings {
         if is_suppression_meta_rule(f.rule) {
-            remaining.push(f.clone())
+            remaining.push(move f)
             continue
         }
         if find_matching_suppression_rule(suppressions, f) is .Some((sup_idx, rule_idx)) {
             used[sup_idx][rule_idx] = true
             suppressed_count += 1
         } else {
-            remaining.push(f.clone())
+            remaining.push(move f)
         }
     }
 

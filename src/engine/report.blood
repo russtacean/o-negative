@@ -90,19 +90,21 @@ priv fn format_text_report(findings: Vec<Finding>, summary: ReportSummary) -> st
     out
 }
 
-priv fn to_json_finding(f: Finding) -> JsonFinding {
+priv fn to_json_finding(move f: Finding) -> JsonFinding {
+    let sev = severity_str(f.severity)
+    let span = f.span
     JsonFinding {
-        code: f.code.clone()
-        slug: f.slug.clone()
-        severity: severity_str(f.severity)
-        file: f.file.clone()
-        line: f.span.start_line
-        col: f.span.start_col
-        end_line: f.span.end_line
-        end_col: f.span.end_col
-        symbol: f.symbol.clone()
-        message: f.message.clone()
-        hint: f.hint.clone()
+        code: move f.code
+        slug: move f.slug
+        severity: sev
+        file: move f.file
+        line: span.start_line
+        col: span.start_col
+        end_line: span.end_line
+        end_col: span.end_col
+        symbol: move f.symbol
+        message: move f.message
+        hint: move f.hint
     }
 }
 
@@ -117,12 +119,16 @@ priv fn to_json_rule(r: RuleMeta) -> JsonRule {
 }
 
 /// Formats findings and summary in structured `schema_version: 1` JSON.
-priv fn format_json_report(findings: Vec<Finding>, summary: ReportSummary, ok: bool) -> str {
+priv fn format_json_report(move findings: Vec<Finding>, summary: ReportSummary, ok: bool) -> str {
+    let json_findings: Vec<JsonFinding> = Vec.with_capacity(findings.len())
+    for f in move findings {
+        json_findings.push(to_json_finding(move f))
+    }
     let report = JsonReport {
         schema_version: 1
         ok: ok
         summary: summary
-        findings: [to_json_finding(f) for f in findings]
+        findings: json_findings
     }
     let out = std.json.encode_pretty(report)
     out.push("\n")

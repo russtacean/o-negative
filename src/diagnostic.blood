@@ -124,14 +124,6 @@ priv struct RuleInfo {
     default_severity: Severity
 }
 
-/// Per-file analysis context passed through file-scoped rule modules.
-@derive(Eq, Show)
-pub struct FileCtx {
-    pub ast: FileAst
-    pub cfg: Config
-    pub findings: Vec<Finding> = []
-}
-
 /// Returns all 19 built-in rule identifiers in canonical code order.
 priv fn all_rule_ids() -> Vec<RuleId> {
     [
@@ -446,26 +438,4 @@ priv fn emit_finding(
     hint: str
 ) {
     out.push(make_finding(rule, file, span, symbol, message, hint))
-}
-
-/// Creates a fresh per-file analysis context with an empty findings list.
-priv fn new_file_ctx(ast: FileAst, cfg: Config) -> FileCtx {
-    FileCtx {
-        ast: ast.clone()
-        cfg: cfg.clone()
-        findings: []
-    }
-}
-
-/// Appends a finding for `rule` into `ctx.findings` using `ctx.ast.path`.
-priv fn emit(
-    mut ctx: FileCtx
-    rule: RuleId
-    span: Span
-    symbol: str
-    message: str
-    hint: str
-) {
-    let f = make_finding(rule, ctx.ast.path, span, symbol, message, hint)
-    ctx.findings.push(move f)
 }

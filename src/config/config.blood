@@ -446,14 +446,6 @@ priv fn is_rule_denied(cfg: Config, code: str, slug: str) -> bool {
     is_rule_id_denied(cfg, id)
 }
 
-/// Returns true if a finding `(code, slug)` is explicitly denied via CLI `--deny`.
-priv fn is_rule_cli_denied(cfg: Config, code: str, slug: str) -> bool {
-    let .Some(id) = resolve_rule_id(code, slug) else {
-        return false
-    }
-    is_rule_id_cli_denied(cfg, id)
-}
-
 /// Returns true if `file_path` matches any glob pattern in `cfg.exclude`.
 priv fn is_file_excluded(cfg: Config, file_path: str) -> bool {
     let match_path = config_match_path(cfg, file_path)

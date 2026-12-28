@@ -1,24 +1,79 @@
 namespace oneg
 
-priv fn apply_config_policy(cfg: Config, findings: Vec<Finding>) -> Vec<Finding> {
+/// Per-file analysis context holding the owned AST and accumulated findings.
+@derive(Eq, Show)
+pub struct FileCtx {
+    pub ast: FileAst
+    pub findings: Vec<Finding> = []
+}
+
+/// Creates a fresh per-file analysis context taking ownership of `ast`.
+priv fn new_file_ctx(move ast: FileAst) -> FileCtx {
+    FileCtx { ast: ast }
+}
+
+/// Appends a finding for `rule` into `ctx.findings` using `ctx.ast.path`.
+priv fn emit(
+    mut ctx: FileCtx
+    rule: RuleId
+    span: Span
+    symbol: str
+    message: str
+    hint: str
+) {
+    emit_finding(mut ctx.findings, rule, ctx.ast.path, span, symbol, message, hint)
+}
+
+priv fn apply_finding_policy(cfg: Config, move f: Finding) -> Option<Finding> {
+    if is_rule_id_cli_denied(cfg, f.rule) {
+        f.severity = .Warn
+        return .Some(move f)
+    }
+    if is_rule_id_allowed(cfg, f.file, f.rule) {
+        return .None
+    }
+    if is_rule_id_denied(cfg, f.rule) {
+        f.severity = .Warn
+    }
+    .Some(move f)
+}
+
+priv fn apply_config_policy(cfg: Config, move findings: Vec<Finding>) -> Vec<Finding> {
     let out: Vec<Finding> = []
-    for f in findings {
-        if is_rule_cli_denied(cfg, f.code, f.slug) {
-            let item = f.clone()
-            item.severity = .Warn
-            out.push(move item)
+    for f in move findings {
+        let .Some(kept) = apply_finding_policy(cfg, move f) else {
             continue
         }
-        if is_rule_allowed(cfg, f.file, f.code, f.slug) {
-            continue
-        }
-        let item = f.clone()
-        if is_rule_denied(cfg, item.code, item.slug) {
-            item.severity = .Warn
-        }
-        out.push(move item)
+        out.push(move kept)
     }
     out
+}
+
+priv fn apply_post_suppression_policy(cfg: Config, move findings: Vec<Finding>) -> Vec<Finding> {
+    if !findings.any({ f => f.rule == RuleId.ON203 }) {
+        return findings
+    }
+    let out: Vec<Finding> = Vec.with_capacity(findings.len())
+    for f in move findings {
+        if f.rule == RuleId.ON203 {
+            let .Some(kept) = apply_finding_policy(cfg, move f) else {
+                continue
+            }
+            out.push(move kept)
+        } else {
+            out.push(move f)
+        }
+    }
+    out
+}
+
+priv fn index_findings_by_file(move findings: Vec<Finding>) -> Map<str, Vec<Finding>> {
+    let by_file: Map<str, Vec<Finding>> = Map.new()
+    for f in move findings {
+        let key = f.file.clone()
+        by_file.push_entry(move key, move f)
+    }
+    by_file
 }
 
 priv fn file_in_changed_set(path: str, changed: Set<str>, cwd: str) -> bool {
@@ -36,29 +91,29 @@ priv fn file_in_changed_set(path: str, changed: Set<str>, cwd: str) -> bool {
     false
 }
 
-priv fn run_file_rules(mut ctx: FileCtx) {
-    run_complexity_rules(mut ctx)
+priv fn run_file_rules(mut ctx: FileCtx, cfg: Config) {
+    run_complexity_rules(mut ctx, cfg)
     run_tmp_path_rules(mut ctx)
     run_verify_and_sleep_rules(mut ctx)
     run_ownership_rules(mut ctx)
     run_effect_rules(mut ctx)
-    run_boundary_rules(mut ctx)
+    run_boundary_rules(mut ctx, cfg)
     run_concurrency_rules(mut ctx)
 }
 
 /// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
 /// `--diff` file filtering (resolving relative paths against `cwd`) on parsed `FileAst`s.
 priv fn check_sources_with_cwd(
-    asts: Vec<FileAst>
+    move asts: Vec<FileAst>
     cfg: Config
     changed_files: Option<Set<str>>
     cwd: str
 ) -> (Vec<Finding>, u64) {
     let all_findings: Vec<Finding> = []
     let total_suppressed: u64 = 0
-    let dup_findings = check_duplicate_functions(asts, cfg)
+    let dup_by_file = index_findings_by_file(check_duplicate_functions(asts, cfg))
 
-    for ast in asts {
+    for ast in move asts {
         let include_file = match changed_files {
             .None => true
             .Some(changed) => file_in_changed_set(ast.path, changed, cwd)
@@ -67,17 +122,15 @@ priv fn check_sources_with_cwd(
             continue
         }
         let sup_res = parse_suppressions(ast)
-        let ctx = new_file_ctx(ast, cfg)
+        let ctx = new_file_ctx(move ast)
         ctx.findings.append_move(move sup_res.findings)
-        run_file_rules(mut ctx)
-        for df in dup_findings {
-            if df.file == ast.path {
-                ctx.findings.push(df.clone())
-            }
+        run_file_rules(mut ctx, cfg)
+        if dup_by_file.remove(ctx.ast.path) is .Some(file_dups) {
+            ctx.findings.append_move(move file_dups)
         }
-        let pre_sup = apply_config_policy(cfg, ctx.findings)
-        let (after_sup, file_suppressed) = apply_suppressions(ast.path, sup_res.suppressions, pre_sup)
-        let final_file_findings = apply_config_policy(cfg, after_sup)
+        let pre_sup = apply_config_policy(cfg, move ctx.findings)
+        let (after_sup, file_suppressed) = apply_suppressions(ctx.ast.path, sup_res.suppressions, move pre_sup)
+        let final_file_findings = apply_post_suppression_policy(cfg, move after_sup)
 
         total_suppressed += file_suppressed
         all_findings.append_move(move final_file_findings)
@@ -89,27 +142,26 @@ priv fn check_sources_with_cwd(
 /// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
 /// `--diff` file filtering on parsed `FileAst`s. Pure and directly unit-testable.
 priv fn check_sources(
-    asts: Vec<FileAst>
+    move asts: Vec<FileAst>
     cfg: Config
     changed_files: Option<Set<str>>
 ) -> (Vec<Finding>, u64) {
-    check_sources_with_cwd(asts, cfg, changed_files, "")
+    check_sources_with_cwd(move asts, cfg, changed_files, "")
 }
 
 /// Sorts, summarizes, and optionally truncates findings into the final report state.
 priv fn build_report_state(
-    all_findings: Vec<Finding>
+    move all_findings: Vec<Finding>
     files_count: u64
     suppressed_count: u64
     max_findings: u64
     strict: bool
 ) -> (Vec<Finding>, ReportSummary, bool) {
-    let sorted = all_findings.clone()
-    sort_findings(mut sorted)
+    sort_findings(mut all_findings)
 
     let warnings: u64 = 0
     let advice: u64 = 0
-    for f in sorted {
+    for f in all_findings {
         match f.severity {
             .Warn => warnings += 1
             .Advice => advice += 1
@@ -122,15 +174,13 @@ priv fn build_report_state(
         warnings == 0
     }
 
-    let total = sorted.len()
+    let total = all_findings.len()
     let shown = total
     let truncated: u64 = 0
-    let emitted = if max_findings > 0 && total > max_findings {
+    if max_findings > 0 && total > max_findings {
         shown = max_findings
         truncated = total - max_findings
-        sorted.slice(0, max_findings)
-    } else {
-        move sorted
+        all_findings.truncate(max_findings)
     }
 
     let summary = ReportSummary {
@@ -141,5 +191,5 @@ priv fn build_report_state(
         shown: shown
         truncated: truncated
     }
-    (emitted, summary, ok)
+    (all_findings, summary, ok)
 }

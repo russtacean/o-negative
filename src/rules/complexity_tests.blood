@@ -1,8 +1,8 @@
 namespace oneg
 
-priv fn run_complexity(ast: FileAst, cfg: Config) -> Vec<Finding> {
-    let ctx = new_file_ctx(ast, cfg)
-    run_complexity_rules(mut ctx)
+priv fn run_complexity(move ast: FileAst, cfg: Config) -> Vec<Finding> {
+    let ctx = new_file_ctx(move ast)
+    run_complexity_rules(mut ctx, cfg)
     ctx.findings
 }
 
@@ -39,7 +39,7 @@ priv fn tangled(a: bool, b: bool, c: bool, d: bool, xs: Vec<u64>) -> u64 {
 }
 """
     let ast = parse_file("tangled.blood", src)
-    let findings = run_complexity(ast, default_config())
+    let findings = run_complexity(move ast, default_config())
     let on101 = find_findings_by_code(findings, "ON101")
     assert on101.len() == 1
     assert on101[0].severity == Severity.Warn
@@ -78,7 +78,7 @@ priv fn rec_eval(n: u64, a: bool, b: bool, c: bool, d: bool) -> u64 {
     // if a || b && c: +1 (if) +2 (||, &&) = +3 (22)
     // rec_eval(...): +1 (direct recursion) -> total 23 > 20
     let ast = parse_file("rec.blood", src)
-    let findings = run_complexity(ast, default_config())
+    let findings = run_complexity(move ast, default_config())
     let on101 = find_findings_by_code(findings, "ON101")
     assert on101.len() == 1
     assert on101[0].severity == Severity.Warn
@@ -98,7 +98,7 @@ priv fn Node.walk(self: Node, n: u64) -> u64 {
     let cfg = default_config()
     cfg.thresholds.cognitive_complexity = 1
     let ast = parse_file("node.blood", src)
-    let findings = run_complexity(ast, cfg)
+    let findings = run_complexity(move ast, cfg)
     let on101 = find_findings_by_code(findings, "ON101")
     assert on101.len() == 1
     assert on101[0].symbol == "Node.walk"
@@ -122,7 +122,7 @@ priv fn flat(a: Option<u64>, b: bool, c: bool) -> u64 {
 }
 """
     let ast = parse_file("flat.blood", src)
-    let findings = run_complexity(ast, default_config())
+    let findings = run_complexity(move ast, default_config())
     assert findings.is_empty()
 }
 
@@ -152,7 +152,7 @@ priv fn wrapped(a: bool, b: bool, c: bool, d: bool, e: bool) -> u64 fails { std.
     // Complexity is 1 + 2 + 3 + 4 + 5 = 15 (<= 20).
     // If provide/try inflated nesting by 2, complexity would be 3 + 4 + 5 + 6 + 7 = 25 (> 20)!
     let ast = parse_file("wrapped.blood", src)
-    let findings = run_complexity(ast, default_config())
+    let findings = run_complexity(move ast, default_config())
     assert findings.is_empty()
 }
 
@@ -181,7 +181,7 @@ priv fn six_deep(a: bool, b: bool, c: bool, xs: Vec<u64>) -> u64 {
 }
 """
     let ast = parse_file("deep.blood", src)
-    let findings = run_complexity(ast, default_config())
+    let findings = run_complexity(move ast, default_config())
     let on102 = find_findings_by_code(findings, "ON102")
     assert on102.len() == 1
     assert on102[0].severity == Severity.Warn
@@ -212,7 +212,7 @@ test "too deep" {
 }
 """
     let ast = parse_file("deep_test.blood", src)
-    let findings = run_complexity(ast, default_config())
+    let findings = run_complexity(move ast, default_config())
     let on102 = find_findings_by_code(findings, "ON102")
     assert on102.len() == 1
     assert on102[0].symbol == "too deep"
@@ -239,7 +239,7 @@ priv fn five_deep(a: bool, b: bool, c: bool, d: bool, e: bool) -> u64 {
 }
 """
     let ast = parse_file("five.blood", src)
-    let findings = run_complexity(ast, default_config())
+    let findings = run_complexity(move ast, default_config())
     let on102 = find_findings_by_code(findings, "ON102")
     assert on102.is_empty()
 }
@@ -270,7 +270,7 @@ test "provide and try excluded from nesting depth" {
 }
 """
     let ast = parse_file("provide_try_five.blood", src)
-    let findings = run_complexity(ast, default_config())
+    let findings = run_complexity(move ast, default_config())
     let on102 = find_findings_by_code(findings, "ON102")
     assert on102.is_empty()
 }
@@ -292,7 +292,7 @@ priv fn cond_try(flag: bool) -> u64 fails { std.sys.IoError } {
     cfg.thresholds.cognitive_complexity = 2
     cfg.thresholds.nesting_depth = 1
     let ast = parse_file("cond_try.blood", src)
-    let findings = run_complexity(ast, cfg)
+    let findings = run_complexity(move ast, cfg)
     let on101 = find_findings_by_code(findings, "ON101")
     let on102 = find_findings_by_code(findings, "ON102")
     assert on101.len() == 1
@@ -318,7 +318,7 @@ priv fn cond_closure(xs: Vec<u64>, flag: bool) -> u64 {
     cfg.thresholds.cognitive_complexity = 2
     cfg.thresholds.nesting_depth = 1
     let ast = parse_file("cond_closure.blood", src)
-    let findings = run_complexity(ast, cfg)
+    let findings = run_complexity(move ast, cfg)
     let on101 = find_findings_by_code(findings, "ON101")
     let on102 = find_findings_by_code(findings, "ON102")
     assert on101.len() == 1
@@ -344,7 +344,7 @@ priv fn cond_struct(x: Foo, flag: bool) -> u64 {
     cfg.thresholds.cognitive_complexity = 2
     cfg.thresholds.nesting_depth = 1
     let ast = parse_file("cond_struct.blood", src)
-    let findings = run_complexity(ast, cfg)
+    let findings = run_complexity(move ast, cfg)
     let on101 = find_findings_by_code(findings, "ON101")
     let on102 = find_findings_by_code(findings, "ON102")
     assert on101.len() == 1
@@ -368,7 +368,7 @@ priv fn grouped_and(a: bool, b: bool, c: bool, d: bool) -> u64 {
     let cfg = default_config()
     cfg.thresholds.cognitive_complexity = 1
     let ast = parse_file("grouped_and.blood", src)
-    let findings = run_complexity(ast, cfg)
+    let findings = run_complexity(move ast, cfg)
     let on101 = find_findings_by_code(findings, "ON101")
     assert on101.len() == 1
     assert on101[0].message.contains("2 (max 1)")
@@ -388,7 +388,7 @@ impl Node {
     let cfg = default_config()
     cfg.thresholds.cognitive_complexity = 1
     let ast = parse_file("impl_walk.blood", src)
-    let findings = run_complexity(ast, cfg)
+    let findings = run_complexity(move ast, cfg)
     let on101 = find_findings_by_code(findings, "ON101")
     assert on101.len() == 1
     assert on101[0].symbol == "walk"
@@ -408,7 +408,7 @@ priv fn Stack.push(mut self: Stack, x: u64) {
     let cfg = default_config()
     cfg.thresholds.cognitive_complexity = 1
     let ast = parse_file("stack_push.blood", src)
-    let findings = run_complexity(ast, cfg)
+    let findings = run_complexity(move ast, cfg)
     let on101 = find_findings_by_code(findings, "ON101")
     assert on101.is_empty()
 }
@@ -428,7 +428,7 @@ priv fn comp_then_provide(xs: Vec<u64>) -> u64 {
     let cfg = default_config()
     cfg.thresholds.nesting_depth = 0
     let ast = parse_file("comp_provide.blood", src)
-    let findings = run_complexity(ast, cfg)
+    let findings = run_complexity(move ast, cfg)
     let on102 = find_findings_by_code(findings, "ON102")
     assert on102.is_empty()
 
@@ -454,7 +454,7 @@ priv fn comp_then_five_ifs(xs: Vec<u64>, a: bool, b: bool, c: bool, d: bool, e: 
 }
 """
     let nested_ast = parse_file("comp_five.blood", nested_src)
-    let nested_findings = run_complexity(nested_ast, default_config())
+    let nested_findings = run_complexity(move nested_ast, default_config())
     assert nested_findings.is_empty()
 }
 
@@ -493,7 +493,7 @@ test "many straight-line asserts" {
     let cfg = default_config()
     cfg.thresholds.cognitive_complexity = 0
     let ast = parse_file("asserts.blood", src)
-    let findings = run_complexity(ast, cfg)
+    let findings = run_complexity(move ast, cfg)
     assert findings.is_empty()
 
     let after_src = """
@@ -510,7 +510,7 @@ priv fn assert_then_if(a: bool, b: bool) -> u64 {
     let after_cfg = default_config()
     after_cfg.thresholds.cognitive_complexity = 1
     let after_ast = parse_file("assert_then_if.blood", after_src)
-    let after_findings = run_complexity(after_ast, after_cfg)
+    let after_findings = run_complexity(move after_ast, after_cfg)
     let on101 = find_findings_by_code(after_findings, "ON101")
     assert on101.len() == 1
     assert on101[0].message.contains("2 (max 1)")
@@ -531,7 +531,7 @@ priv fn guarded(x: Option<u64>, flag: bool) -> u64 {
     let cfg = default_config()
     cfg.thresholds.cognitive_complexity = 1
     let ast = parse_file("let_else.blood", src)
-    let findings = run_complexity(ast, cfg)
+    let findings = run_complexity(move ast, cfg)
     let on101 = find_findings_by_code(findings, "ON101")
     assert on101.len() == 1
     assert on101[0].hint.contains("`if` branch")
@@ -547,7 +547,7 @@ priv fn only_guards(a: Option<u64>, b: Option<u64>) -> u64 {
 }
 """
     let only_ast = parse_file("only_guards.blood", only_guards_src)
-    let only_findings = run_complexity(only_ast, cfg)
+    let only_findings = run_complexity(move only_ast, cfg)
     let only_on101 = find_findings_by_code(only_findings, "ON101")
     assert only_on101.len() == 1
     assert !only_on101[0].hint.contains("`else` branch")

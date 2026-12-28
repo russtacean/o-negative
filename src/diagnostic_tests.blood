@@ -227,7 +227,7 @@ test "make_finding and emit_finding populate canonical rule fields" {
 
 test "new_file_ctx and emit append findings using ctx.ast.path" {
     let ast = parse_file("src/sample.blood", "namespace demo\npub fn f() -> u64 { 1 }\n")
-    let ctx = new_file_ctx(ast, default_config())
+    let ctx = new_file_ctx(move ast)
     assert ctx.findings.is_empty()
     assert ctx.ast.path == "src/sample.blood"
 

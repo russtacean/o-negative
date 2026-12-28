@@ -36,19 +36,21 @@ priv fn enclosing_symbol_for_line(ast: FileAst, line: u64, fallback: str) -> str
     decl_fallback ?? fallback.clone()
 }
 
-/// Collects all `[[boundaries]]` rules whose `from_pattern` matches `path`.
-priv fn active_boundary_rules(boundaries: Vec<BoundaryRule>, path: str) -> Vec<BoundaryRule> {
-    [rule.clone() for rule in boundaries if glob_matches(rule.from_pattern, path)]
+/// Collects indices of `[[boundaries]]` rules whose `from_pattern` matches `path`.
+priv fn active_boundary_indices(boundaries: Vec<BoundaryRule>, path: str) -> Vec<u64> {
+    [i for i in 0..boundaries.len() if glob_matches(boundaries[i].from_pattern, path)]
 }
 
 /// Emits `ON501` findings for each active boundary rule violated by `path`.
 priv fn report_boundary_violations(
     mut ctx: FileCtx
-    active_rules: Vec<BoundaryRule>
+    boundaries: Vec<BoundaryRule>
+    active_indices: Vec<u64>
     path: str
     span: Span
 ) {
-    for rule in active_rules {
+    for idx in active_indices {
+        let rule = boundaries[idx]
         for forbid in rule.forbid {
             if path_matches_forbid(path, forbid) {
                 let symbol = enclosing_symbol_for_line(ctx.ast, span.start_line, path)
@@ -154,9 +156,10 @@ priv fn is_bound_local_at(scopes: Vec<BodyScope>, pos: u64, root: str) -> bool {
 }
 
 /// Checks `ON501` (`boundary_violation`) against all matching `[[boundaries]]` rules.
-priv fn run_boundary_rules(mut ctx: FileCtx) {
-    let active_rules = active_boundary_rules(ctx.cfg.boundaries, ctx.ast.path)
-    if active_rules.is_empty() {
+priv fn run_boundary_rules(mut ctx: FileCtx, cfg: Config) {
+    let match_path = config_match_path(cfg, ctx.ast.path)
+    let active_indices = active_boundary_indices(cfg.boundaries, match_path)
+    if active_indices.is_empty() {
         return
     }
 
@@ -181,7 +184,7 @@ priv fn run_boundary_rules(mut ctx: FileCtx) {
             if !is_bound_local_at(scopes, chain_start, ctx.ast.tokens[chain_start].text) {
                 let end_span = ctx.ast.tokens[next_pos - 1].span
                 let span = merge_span(start_span, end_span)
-                report_boundary_violations(mut ctx, active_rules, path, span)
+                report_boundary_violations(mut ctx, cfg.boundaries, active_indices, path, span)
             }
             continue
         }

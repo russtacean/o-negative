@@ -251,7 +251,7 @@ test "pbt: format_json_report emits valid JSON for arbitrary strings" {
                 shown: count
                 truncated: 0
             }
-            let out = format_json_report(findings, summary, count == 0)
+            let out = format_json_report(findings.clone(), summary, count == 0)
             verify_json_report(out, findings)
         } catch {
             std.Malformed { .. } => false

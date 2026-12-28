@@ -31,7 +31,7 @@ test "line suppression above fn silences ON101 with zero ON203" {
     assert parsed.suppressions[0].reason == "flat dispatch table"
 
     let findings: Vec<Finding> = [make_test_finding(.ON101, 4)]
-    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, move findings)
     assert suppressed == 1
     assert remaining.is_empty()
 }
@@ -56,7 +56,7 @@ test "inline trailing suppression silences ON301 on same line" {
     assert parsed.suppressions[0].reason == "intentional owned copy"
 
     let findings: Vec<Finding> = [make_test_finding(.ON301, 4)]
-    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, move findings)
     assert suppressed == 1
     assert remaining.is_empty()
 }
@@ -88,7 +88,7 @@ test "allow-file suppression silences ON103 anywhere in file" {
         make_test_finding(.ON103, 4)
         make_test_finding(.ON103, 8)
     ]
-    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, move findings)
     assert suppressed == 2
     assert remaining.is_empty()
 }
@@ -108,7 +108,7 @@ test "group selector ON1xx silences ON101" {
     assert parsed.suppressions.len() == 1
 
     let findings: Vec<Finding> = [make_test_finding(.ON101, 4)]
-    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, move findings)
     assert suppressed == 1
     assert remaining.is_empty()
 }
@@ -132,7 +132,7 @@ test "comma-separated multiple rules and slug selectors work" {
         make_test_finding(.ON101, 4)
         make_test_finding(.ON102, 4)
     ]
-    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, move findings)
     assert suppressed == 2
     assert remaining.is_empty()
 }
@@ -163,7 +163,7 @@ test "ON201 fires on missing or blank reason" {
         make_test_finding(.ON101, 4)
         make_test_finding(.ON102, 7)
     ]
-    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, move findings)
     assert suppressed == 2
     assert remaining.is_empty()
 }
@@ -200,7 +200,7 @@ test "ON202 fires on blanket suppressions and does not silence findings" {
     assert parsed.findings[3].span.start_line == 12
 
     let findings: Vec<Finding> = [make_test_finding(.ON101, 4)]
-    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, move findings)
     assert suppressed == 0
     assert remaining.len() == 1
     assert remaining[0].code == "ON101"
@@ -219,7 +219,7 @@ test "ON203 fires when suppression matches zero findings" {
     assert parsed.suppressions.len() == 1
 
     let findings: Vec<Finding> = []
-    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, move findings)
     assert suppressed == 0
     assert remaining.len() == 1
     assert remaining[0].code == "ON203"
@@ -244,7 +244,7 @@ test "ON201 ON202 ON203 findings cannot be self-suppressed" {
         make_test_finding(.ON202, 4)
         make_test_finding(.ON203, 4)
     ]
-    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, move findings)
     assert suppressed == 0
     // All 3 meta findings remain, plus ON203 because the allow-file(ON2xx) matched nothing.
     assert remaining.len() == 4
@@ -289,7 +289,7 @@ test "ON203 reports per-selector unused rules including unknown selectors" {
         make_test_finding(.ON101, 4)
         make_test_finding(.ON101, 7)
     ]
-    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, move findings)
     assert suppressed == 2
     assert remaining.len() == 2
     assert remaining[0].code == "ON203"

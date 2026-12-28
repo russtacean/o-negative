@@ -2,7 +2,7 @@ namespace oneg
 
 priv fn safety_findings_for(src: str) -> Vec<Finding> {
     let ast = parse_file("sample_tests.blood", src)
-    let ctx = new_file_ctx(ast, default_config())
+    let ctx = new_file_ctx(move ast)
     run_tmp_path_rules(mut ctx)
     run_verify_and_sleep_rules(mut ctx)
     ctx.findings
