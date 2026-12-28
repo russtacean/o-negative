@@ -156,12 +156,41 @@ priv fn arg_ends_with_clone(tokens: Vec<Token>, start: u64, close_idx: u64) -> b
         && tokens[arg_end - 1].kind == TokenKind.RParen
 }
 
+priv fn should_skip_on302_receiver(
+    tokens: Vec<Token>
+    dot_idx: u64
+    body_start: u64
+    method: str
+    lt: LocalTypes
+) -> bool {
+    if dot_idx <= body_start || tokens[dot_idx - 1].kind != TokenKind.Ident {
+        return false
+    }
+    let recv = tokens[dot_idx - 1].text
+    if !recv.is_empty() {
+        let first = recv.byte(0)
+        if first >= 65 && first <= 90 {
+            return true
+        }
+    }
+    let is_bare = dot_idx < body_start + 2 || tokens[dot_idx - 2].kind != TokenKind.Dot
+    if !is_bare {
+        return false
+    }
+    let ty = lookup_local_type(lt, recv)
+    if ty == KnownType.Str || ty == KnownType.ViewStr || ty == KnownType.Bytes {
+        return true
+    }
+    ty == KnownType.Vec && method == "remove"
+}
+
 priv fn check_on302_body(
     file_path: str
     symbol: str
     tokens: Vec<Token>
     body_start: u64
     body_end: u64
+    lt: LocalTypes
     mut findings: Vec<Finding>
 ) {
     let limit = if body_end > tokens.len() { tokens.len() } else { body_end }
@@ -174,7 +203,7 @@ priv fn check_on302_body(
             continue
         }
         let method = tokens[i + 1].text
-        if !is_borrowed_key_method(method) {
+        if !is_borrowed_key_method(method) || should_skip_on302_receiver(tokens, i, body_start, method, lt) {
             i += 1
             continue
         }
@@ -311,7 +340,7 @@ priv fn check_body_ownership_rules(
 ) {
     let lt = collect_local_types(params, tokens, body_start, body_end)
     check_on301_body(file_path, symbol, tokens, body_start, body_end, lt, mut findings)
-    check_on302_body(file_path, symbol, tokens, body_start, body_end, mut findings)
+    check_on302_body(file_path, symbol, tokens, body_start, body_end, lt, mut findings)
     check_on303_body(file_path, symbol, tokens, body_start, body_end, lt, mut findings)
 }
 

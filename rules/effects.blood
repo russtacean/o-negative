@@ -60,7 +60,7 @@ priv fn check_fn_effect_rules(path: str, ns: str, f: FnItem, mut out: Vec<Findin
                 out.push(Finding {
                     code: "ON402"
                     slug: "raw_libc_effect"
-                    severity: .Warn
+                    severity: .Advice
                     file: path.clone()
                     span: f.span
                     symbol: f.name.clone()

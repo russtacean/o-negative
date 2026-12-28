@@ -291,28 +291,154 @@ priv fn is_param_closure_brace(tokens: Vec<Token>, brace_idx: u64, limit: u64) -
     has_typed_closure_arrow(tokens, p + 1, limit)
 }
 
-/// Locates a `{ ... }` closure body immediately following a call name (either `{ ... }`, `(...) { ... }`, or `(... { ... })`).
-priv fn find_call_closure_brace(tokens: Vec<Token>, after_name: u64, limit: u64) -> Option<u64> {
-    if after_name >= limit {
+/// Returns the inner `(scan_start, scan_end)` token range for a `{ ... }` block starting at `open_b`.
+priv fn brace_scan_range(tokens: Vec<Token>, open_b: u64, limit: u64) -> (u64, u64) {
+    let close_b = find_matching_brace(tokens, open_b)
+    let scan_end = if close_b < limit { close_b } else { limit }
+    (open_b + 1, scan_end)
+}
+
+/// Validates a `|...|` closure parameter header at `open_pipe` and returns the closing `|` index.
+priv fn find_pipe_closure_end(tokens: Vec<Token>, open_pipe: u64, stop: u64) -> Option<u64> {
+    if open_pipe >= stop || tokens[open_pipe].kind != TokenKind.Pipe {
         return .None
     }
-    if tokens[after_name].kind == TokenKind.LBrace {
-        return .Some(after_name)
+    let p = open_pipe + 1
+    if p < stop && (is_kw(tokens, p, "mut") || is_kw(tokens, p, "move")) {
+        p += 1
     }
-    if tokens[after_name].kind != TokenKind.LParen {
+    if p >= stop || tokens[p].kind != TokenKind.Ident {
         return .None
     }
-    let close_p = find_matching_paren(tokens, after_name)
-    if close_p + 1 < limit && tokens[close_p + 1].kind == TokenKind.LBrace {
-        return .Some(close_p + 1)
+    p += 1
+    while p < stop {
+        let tk = tokens[p].kind
+        if tk == TokenKind.Pipe {
+            return .Some(p)
+        }
+        if tk == TokenKind.LBrace || tk == TokenKind.RBrace || tk == TokenKind.Semi || tk == TokenKind.Eof {
+            return .None
+        }
+        p += 1
     }
-    let j = after_name + 1
-    let stop = if close_p < limit { close_p } else { limit }
+    .None
+}
+
+/// Resolves the `(scan_start, scan_end)` range of a pipe closure body starting after `close_pipe`.
+priv fn pipe_closure_body_range(tokens: Vec<Token>, close_pipe: u64, stop: u64) -> Option<(u64, u64)> {
+    let body_start = close_pipe + 1
+    if body_start >= stop {
+        return .None
+    }
+    if tokens[body_start].kind == TokenKind.LBrace {
+        return .Some(brace_scan_range(tokens, body_start, stop))
+    }
+    if tokens[body_start].kind == TokenKind.Arrow {
+        let p = body_start + 1
+        let depth: u64 = 0
+        while p < stop {
+            let tk = tokens[p].kind
+            if tk == TokenKind.LBrace && depth == 0 {
+                return .Some(brace_scan_range(tokens, p, stop))
+            }
+            if tk == TokenKind.LParen || tk == TokenKind.LBracket || tk == TokenKind.Lt {
+                depth += 1
+            } else if tk == TokenKind.RParen || tk == TokenKind.RBracket || tk == TokenKind.Gt {
+                if depth > 0 { depth -= 1 }
+            }
+            p += 1
+        }
+        return .None
+    }
+    .Some((body_start, stop))
+}
+
+/// Checks whether an argument starting at `arg_start` inside `(...)` is a brace or pipe closure.
+priv fn try_arg_closure_range(
+    tokens: Vec<Token>
+    arg_start: u64
+    stop: u64
+    require_param: bool
+) -> Option<(u64, u64)> {
+    if arg_start >= stop {
+        return .None
+    }
+    let pos = arg_start
+    if is_kw(tokens, pos, "move") && pos + 1 < stop && tokens[pos + 1].kind == TokenKind.Pipe {
+        pos += 1
+    }
+    if tokens[pos].kind == TokenKind.Pipe {
+        let .Some(close_pipe) = find_pipe_closure_end(tokens, pos, stop) else {
+            return .None
+        }
+        return pipe_closure_body_range(tokens, close_pipe, stop)
+    }
+    if tokens[pos].kind == TokenKind.LBrace {
+        if !require_param || is_param_closure_brace(tokens, pos, stop) {
+            return .Some(brace_scan_range(tokens, pos, stop))
+        }
+    }
+    .None
+}
+
+/// Scans top-level arguments inside `(open_p..stop)` for a brace or pipe closure body.
+priv fn find_paren_arg_closure(
+    tokens: Vec<Token>
+    open_p: u64
+    stop: u64
+    require_param: bool
+) -> Option<(u64, u64)> {
+    let j = open_p + 1
+    if try_arg_closure_range(tokens, j, stop, require_param) is .Some(range) {
+        return .Some(range)
+    }
+    let depth: u64 = 0
     while j < stop {
-        if tokens[j].kind == TokenKind.LBrace {
-            return .Some(j)
+        let tk = tokens[j].kind
+        if tk == TokenKind.LParen || tk == TokenKind.LBracket || tk == TokenKind.LBrace {
+            depth += 1
+        } else if tk == TokenKind.RParen || tk == TokenKind.RBracket || tk == TokenKind.RBrace {
+            if depth > 0 { depth -= 1 }
+        } else if tk == TokenKind.Comma && depth == 0 {
+            if try_arg_closure_range(tokens, j + 1, stop, require_param) is .Some(range) {
+                return .Some(range)
+            }
         }
         j += 1
+    }
+    .None
+}
+
+/// Locates a closure body scan range `(scan_start, scan_end)` following a call name
+/// (supports optional `<...>` generics, trailing `{ ... }`, braced `{ ... }`/`|...| { ... }`, and unbraced `|...| expr`).
+priv fn find_call_closure_range(
+    tokens: Vec<Token>
+    after_name: u64
+    limit: u64
+    require_param: bool
+) -> Option<(u64, u64)> {
+    let pos = skip_optional_generics(tokens, after_name, limit)
+    if pos >= limit {
+        return .None
+    }
+    if tokens[pos].kind == TokenKind.LBrace {
+        if !require_param || is_param_closure_brace(tokens, pos, limit) {
+            return .Some(brace_scan_range(tokens, pos, limit))
+        }
+        return .None
+    }
+    if tokens[pos].kind != TokenKind.LParen {
+        return .None
+    }
+    let close_p = find_matching_paren(tokens, pos)
+    let stop = if close_p < limit { close_p } else { limit }
+    if find_paren_arg_closure(tokens, pos, stop, require_param) is .Some(range) {
+        return .Some(range)
+    }
+    if close_p + 1 < limit && tokens[close_p + 1].kind == TokenKind.LBrace {
+        if !require_param || is_param_closure_brace(tokens, close_p + 1, limit) {
+            return .Some(brace_scan_range(tokens, close_p + 1, limit))
+        }
     }
     .None
 }
@@ -453,21 +579,16 @@ priv fn scan_range_for_blocking(
     }
 }
 
-/// Locates the opening `{` of a mutex lock closure at token index `i`, if any.
-priv fn find_lock_closure_brace(tokens: Vec<Token>, i: u64, limit: u64) -> Option<u64> {
+/// Locates the scan range `(scan_start, scan_end)` of a mutex lock closure at token index `i`, if any.
+priv fn find_lock_closure_range(tokens: Vec<Token>, i: u64, limit: u64) -> Option<(u64, u64)> {
     if tokens[i].kind == TokenKind.Dot && is_kw(tokens, i + 1, "with_mutex") {
-        return find_call_closure_brace(tokens, i + 2, limit)
+        return find_call_closure_range(tokens, i + 2, limit, false)
     }
     if is_kw(tokens, i, "Mutex") && tok_kind(tokens, i + 1) == TokenKind.Dot && is_kw(tokens, i + 2, "with") {
-        return find_call_closure_brace(tokens, i + 3, limit)
+        return find_call_closure_range(tokens, i + 3, limit, false)
     }
     if tokens[i].kind == TokenKind.Dot && is_kw(tokens, i + 1, "with") {
-        let .Some(candidate) = find_call_closure_brace(tokens, i + 2, limit) else {
-            return .None
-        }
-        if is_param_closure_brace(tokens, candidate, limit) {
-            return .Some(candidate)
-        }
+        return find_call_closure_range(tokens, i + 2, limit, true)
     }
     .None
 }
@@ -481,11 +602,10 @@ priv fn check_on502_body(ast: FileAst, item_name: str, body_start: u64, body_end
     let limit = body_end - 1
     let i = body_start + 1
     while i < limit {
-        if find_lock_closure_brace(tokens, i, limit) is .Some(open_b) {
-            let close_b = find_matching_brace(tokens, open_b)
-            let scan_end = if close_b < limit { close_b } else { limit }
-            scan_range_for_blocking(ast, item_name, false, "", open_b + 1, scan_end, mut findings)
-            i = if close_b < limit { close_b + 1 } else { limit }
+        if find_lock_closure_range(tokens, i, limit) is .Some(range) {
+            let (scan_start, scan_end) = range
+            scan_range_for_blocking(ast, item_name, false, "", scan_start, scan_end, mut findings)
+            i = if scan_end < limit { scan_end + 1 } else { limit }
             continue
         }
         i += 1

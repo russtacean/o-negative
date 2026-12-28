@@ -116,7 +116,7 @@ pub fn greet() needs { std.os.Libc } fails { std.os.Errno } {
     assert findings.len() == 1
     assert findings[0].code == "ON402"
     assert findings[0].slug == "raw_libc_effect"
-    assert findings[0].severity == Severity.Warn
+    assert findings[0].severity == Severity.Advice
     assert findings[0].file == "src/greet.blood"
     assert findings[0].span.start_line == 3
     assert findings[0].symbol == "greet"
@@ -135,6 +135,7 @@ priv fn raw_write() needs { std.sys.Fs, Libc } {
     let findings = check_effect_rules(ast)
     assert findings.len() == 1
     assert findings[0].code == "ON402"
+    assert findings[0].severity == Severity.Advice
     assert findings[0].symbol == "raw_write"
     assert findings[0].span.start_line == 3
 }

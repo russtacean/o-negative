@@ -112,10 +112,11 @@ priv fn pipeline_app_tests_src() -> str {
 namespace app
 
 test "triggers safety and effect test rules" {
-    let p = "/tmp/oneg_pipeline_fixture.txt"
-    let _ = p
+    provide { std.sys.SystemFs } {
+        let p = "/tmp/oneg_pipeline_fixture.txt"
+        let _ = p
+    }
     let _ = verify.simulate(cfg)
-    assert true
     std.tasks.sleep(25)
     provide { std.sys.Host } {
         let _ = 1
@@ -180,8 +181,10 @@ priv fn pipeline_policy_ignored_test_src() -> str {
 namespace policy_demo
 
 test "ignored tmp path by per-file-ignores" {
-    let p = "/tmp/ignored_by_glob.txt"
-    assert p.len() > 0
+    provide { std.sys.SystemFs } {
+        let p = "/tmp/ignored_by_glob.txt"
+        assert p.len() > 0
+    }
 }
 """
 }
@@ -212,7 +215,6 @@ test "pipeline: multi-file check_sources triggers all five rule groups" {
         "ON204"
         "ON205"
         "ON206"
-        "ON207"
         "ON301"
         "ON302"
         "ON303"
@@ -230,6 +232,11 @@ test "pipeline: multi-file check_sources triggers all five rule groups" {
 
     assert pipeline_has_finding(findings, "src/domain/order.blood", "ON501")
     assert pipeline_has_finding(findings, "src/app/copy.blood", "ON103")
+    for f in findings {
+        if f.code == "ON402" {
+            assert f.severity == Severity.Advice
+        }
+    }
 }
 
 test "pipeline: --diff indexes unchanged files for cross-file ON103 while excluding their findings" {

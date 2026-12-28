@@ -184,6 +184,33 @@ priv fn insert_cloned(mut m: Map<str, u64>, k: str) {
     assert hits.is_empty()
 }
 
+test "ON302 ignores PascalCase type and service receivers" {
+    let src = """
+namespace sample
+
+priv fn service_remove(path: str, key: str) {
+    let _ = std.sys.Fs.remove(path.clone())
+    let _ = Env.remove(key.clone())
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON302")
+    assert hits.is_empty()
+}
+
+test "ON302 ignores str, Bytes, and Vec.remove receivers" {
+    let src = """
+namespace sample
+
+priv fn non_key_receivers(s: str, b: Bytes, mut v: Vec<u64>, sub: str, idx: u64) -> bool {
+    let _ = v.remove(idx.clone())
+    let _ = b.contains(sub.clone())
+    s.contains(sub.clone())
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON302")
+    assert hits.is_empty()
+}
+
 // ---- ON303: str_clear_in_pure ----
 
 test "ON303 flags clear on str parameter" {

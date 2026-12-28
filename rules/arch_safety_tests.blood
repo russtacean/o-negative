@@ -227,6 +227,76 @@ pub fn good_lock_type(m: Mutex<State>) {
     assert findings.is_empty()
 }
 
+test "ON502 positive: Shared.with_mutex<T, R> with trailing brace, braced pipe, and unbraced pipe closures" {
+    let src = """
+namespace app
+
+pub fn bad_generic_shared(lock: Shared<State>, ch: Channel<u64>, p: str) {
+    Shared.with_mutex<State, ()>(lock) { mut v =>
+        std.tasks.sleep(5)
+        let _ = v
+    }
+    Shared.with_mutex<State, ()>(lock, |mut v| {
+        let _ = std.sys.Fs.read_text(p)
+        let _ = v
+    })
+    Shared.with_mutex<State, ()>(lock, |mut v| ch.send(1))
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    assert findings.len() == 3
+    assert findings[0].span.start_line == 5
+    assert findings[1].span.start_line == 9
+    assert findings[2].span.start_line == 12
+}
+
+test "ON502 positive: m.with with braced and unbraced pipe closures" {
+    let src = """
+namespace app
+
+pub fn bad_pipe_with(m: Mutex<State>, ch: Channel<u64>) {
+    m.with(|mut v| {
+        ch.send(v.count)
+    })
+    m.with(|mut v| ch.send(1))
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    assert findings.len() == 2
+    assert findings[0].span.start_line == 5
+    assert findings[1].span.start_line == 7
+}
+
+test "ON502 negative: clean generic Shared.with_mutex and pipe closures do not trigger" {
+    let src = """
+namespace app
+
+pub fn good_generic_shared(lock: Shared<State>, m: Mutex<State>, ch: Channel<u64>) {
+    Shared.with_mutex<State, ()>(lock) { mut v =>
+        v.count += 1
+    }
+    Shared.with_mutex<State, ()>(lock, |mut v| {
+        v.count += 1
+    })
+    let cur = Shared.with_mutex<State, u64>(lock, |mut v| v.count)
+    m.with(|mut v| {
+        v.count += cur
+    })
+    let next = m.with(|mut v| v.count)
+    if Shared.with_mutex<State, bool>(lock, |v| v.ready) {
+        std.tasks.sleep(5)
+    }
+    let _ = m.with(a | b | c)
+    ch.send(next)
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    assert findings.is_empty()
+}
+
 // =========================================================================
 // ON503 — blocking_in_defer
 // =========================================================================
