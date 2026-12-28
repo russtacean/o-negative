@@ -1,0 +1,285 @@
+namespace oneg
+
+priv fn find_findings_by_code(findings: Vec<Finding>, code: str) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    for f in findings {
+        if f.code == code {
+            out.push(Finding {
+                code: f.code.clone()
+                slug: f.slug.clone()
+                severity: f.severity
+                file: f.file.clone()
+                span: f.span
+                symbol: f.symbol.clone()
+                message: f.message.clone()
+                hint: f.hint.clone()
+            })
+        }
+    }
+    out
+}
+
+test "ON101 positive: deeply nested control flow exceeds default threshold 20" {
+    let src = """
+namespace sample
+
+priv fn tangled(a: bool, b: bool, c: bool, d: bool, xs: Vec<u64>) -> u64 {
+    if a {
+        for x in xs {
+            while x > 0 {
+                match x {
+                    1 => {
+                        if b {
+                            if c {
+                                return 1
+                            }
+                        }
+                    }
+                    _ => {
+                        if d {
+                            return 2
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+"""
+    let ast = parse_file("tangled.blood", src)
+    let findings = check_complexity_rules(ast, default_config())
+    let on101 = find_findings_by_code(findings, "ON101")
+    assert on101.len() == 1
+    assert on101[0].severity == Severity.Warn
+    assert on101[0].slug == "cognitive_complexity"
+    assert on101[0].symbol == "tangled"
+    assert on101[0].span.start_line == 3
+    assert on101[0].hint.contains("line ")
+}
+
+test "ON101 positive: boolean operator switches and direct recursion push over threshold" {
+    let src = """
+namespace sample
+
+priv fn rec_eval(n: u64, a: bool, b: bool, c: bool, d: bool) -> u64 {
+    if n == 0 { return 0 }
+    if a && b || c && d || a && c {
+        return 1
+    }
+    if a || b && c || d && a || b {
+        return 2
+    }
+    if a && b || c && d || b && d {
+        return 3
+    }
+    if a || b && c {
+        return rec_eval(n - 1, a, b, c, d)
+    }
+    0
+}
+"""
+    // Complexity breakdown:
+    // if n == 0: +1 (1)
+    // if a && b || c && d || a && c: +1 (if) +5 (&&, ||, &&, ||, &&) = +6 (7)
+    // if a || b && c || d && a || b: +1 (if) +5 (||, &&, ||, &&, ||) = +6 (13)
+    // if a && b || c && d || b && d: +1 (if) +5 (&&, ||, &&, ||, &&) = +6 (19)
+    // if a || b && c: +1 (if) +2 (||, &&) = +3 (22)
+    // rec_eval(...): +1 (direct recursion) -> total 23 > 20
+    let ast = parse_file("rec.blood", src)
+    let findings = check_complexity_rules(ast, default_config())
+    let on101 = find_findings_by_code(findings, "ON101")
+    assert on101.len() == 1
+    assert on101[0].severity == Severity.Warn
+    assert on101[0].symbol == "rec_eval"
+    assert on101[0].message.contains("23 (max 20)")
+}
+
+test "ON101 positive: companion method recursion counts toward complexity" {
+    let src = """
+namespace sample
+
+priv fn Node.walk(self: Node, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    self.walk(n - 1)
+}
+"""
+    let cfg = default_config()
+    cfg.thresholds.cognitive_complexity = 1
+    let ast = parse_file("node.blood", src)
+    let findings = check_complexity_rules(ast, cfg)
+    let on101 = find_findings_by_code(findings, "ON101")
+    assert on101.len() == 1
+    assert on101[0].symbol == "Node.walk"
+    assert on101[0].message.contains("2 (max 1)")
+}
+
+test "ON101 negative: flat function with guard clauses and low complexity passes" {
+    let src = """
+namespace sample
+
+priv fn flat(a: Option<u64>, b: bool, c: bool) -> u64 {
+    let .Some(v) = a else { return 0 }
+    if !b && !c { return v }
+    if v == 1 {
+        return 10
+    } else if v == 2 {
+        return 20
+    } else {
+        return 30
+    }
+}
+"""
+    let ast = parse_file("flat.blood", src)
+    let findings = check_complexity_rules(ast, default_config())
+    assert findings.is_empty()
+}
+
+test "ON101 negative: provide and try wrappers do not inflate complexity or nesting" {
+    let src = """
+namespace sample
+
+priv fn wrapped(a: bool, b: bool, c: bool, d: bool, e: bool) -> u64 fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        try {
+            if a {
+                if b {
+                    if c {
+                        if d {
+                            if e {
+                                return 1
+                            }
+                        }
+                    }
+                }
+            }
+            0
+        }
+    }
+}
+"""
+    // Complexity is 1 + 2 + 3 + 4 + 5 = 15 (<= 20).
+    // If provide/try inflated nesting by 2, complexity would be 3 + 4 + 5 + 6 + 7 = 25 (> 20)!
+    let ast = parse_file("wrapped.blood", src)
+    let findings = check_complexity_rules(ast, default_config())
+    assert findings.is_empty()
+}
+
+test "ON102 positive: 6 levels of nested control flow triggers deep_nesting" {
+    let src = """
+namespace sample
+
+priv fn six_deep(a: bool, b: bool, c: bool, xs: Vec<u64>) -> u64 {
+    if a {
+        for x in xs {
+            match x {
+                0 => {
+                    while b {
+                        loop {
+                            if c {
+                                return 1
+                            }
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+    0
+}
+"""
+    let ast = parse_file("deep.blood", src)
+    let findings = check_complexity_rules(ast, default_config())
+    let on102 = find_findings_by_code(findings, "ON102")
+    assert on102.len() == 1
+    assert on102[0].severity == Severity.Warn
+    assert on102[0].slug == "deep_nesting"
+    assert on102[0].symbol == "six_deep"
+    assert on102[0].message.contains("6 (max 5)")
+    assert on102[0].hint.contains("line ")
+}
+
+test "ON102 positive: deep nesting inside test block is also checked" {
+    let src = """
+namespace sample
+
+test "too deep" {
+    if true {
+        if true {
+            if true {
+                if true {
+                    if true {
+                        if true {
+                            assert true
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"""
+    let ast = parse_file("deep_test.blood", src)
+    let findings = check_complexity_rules(ast, default_config())
+    let on102 = find_findings_by_code(findings, "ON102")
+    assert on102.len() == 1
+    assert on102[0].symbol == "too deep"
+    assert on102[0].message.contains("6 (max 5)")
+}
+
+test "ON102 negative: 5 levels of nesting passes default threshold" {
+    let src = """
+namespace sample
+
+priv fn five_deep(a: bool, b: bool, c: bool, d: bool, e: bool) -> u64 {
+    if a {
+        if b {
+            if c {
+                if d {
+                    if e {
+                        return 1
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+"""
+    let ast = parse_file("five.blood", src)
+    let findings = check_complexity_rules(ast, default_config())
+    let on102 = find_findings_by_code(findings, "ON102")
+    assert on102.is_empty()
+}
+
+test "ON102 negative: 5 levels inside provide and try wrappers still has depth 5" {
+    let src = """
+namespace sample
+
+test "provide and try excluded from nesting depth" {
+    provide { std.sys.MemFs } {
+        try {
+            if true {
+                for i in 0..2 {
+                    match i {
+                        0 => {
+                            while false {
+                                if true {
+                                    assert true
+                                }
+                            }
+                        }
+                        _ => ()
+                    }
+                }
+            }
+        }
+    }
+}
+"""
+    let ast = parse_file("provide_try_five.blood", src)
+    let findings = check_complexity_rules(ast, default_config())
+    let on102 = find_findings_by_code(findings, "ON102")
+    assert on102.is_empty()
+}
