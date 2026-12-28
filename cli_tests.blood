@@ -1,0 +1,294 @@
+namespace oneg
+
+priv fn make_cli_test_finding(
+    code: str
+    slug: str
+    severity: Severity
+    file: str
+    line: u64
+    col: u64
+    symbol: str
+    message: str
+    hint: str
+) -> Finding {
+    Finding {
+        code: code.clone()
+        slug: slug.clone()
+        severity: severity
+        file: file.clone()
+        span: Span { start_line: line, start_col: col, end_line: line, end_col: col + 5 }
+        symbol: symbol.clone()
+        message: message.clone()
+        hint: hint.clone()
+    }
+}
+
+test "parse_cli_args parses check with all flags" {
+    let args: Vec<str> = [
+        "check"
+        "--json"
+        "--diff"
+        "main"
+        "--max-findings"
+        "10"
+        "--strict"
+        "--config"
+        "custom.toml"
+        "--max-complexity"
+        "25"
+        "--allow"
+        "ON304"
+        "--deny"
+        "ON403"
+        "src"
+        "pkg/foo.blood"
+    ]
+    let cmd = parse_cli_args(args)?
+    match cmd {
+        .Check(opts) => {
+            assert opts.json
+            assert opts.diff_ref == .Some("main")
+            assert opts.max_findings == 10
+            assert opts.strict
+            assert opts.config_path == .Some("custom.toml")
+            assert opts.max_complexity == .Some(25)
+            assert opts.allow.len() == 1 && opts.allow[0] == "ON304"
+            assert opts.deny.len() == 1 && opts.deny[0] == "ON403"
+            assert opts.paths.len() == 2 && opts.paths[0] == "src" && opts.paths[1] == "pkg/foo.blood"
+        }
+        _ => assert false
+    }
+}
+
+test "parse_cli_args defaults check path to dot" {
+    let cmd = parse_cli_args(["check"])?
+    match cmd {
+        .Check(opts) => {
+            assert opts.paths.len() == 1 && opts.paths[0] == "."
+            assert !opts.json
+            assert !opts.strict
+            assert opts.max_findings == 0
+        }
+        _ => assert false
+    }
+}
+
+test "parse_cli_args parses rules, explain, help, and version" {
+    let r1 = parse_cli_args(["rules"])?
+    assert r1 == CliCommand.Rules(false)
+
+    let r2 = parse_cli_args(["rules", "--json"])?
+    assert r2 == CliCommand.Rules(true)
+
+    let e1 = parse_cli_args(["explain", "ON101"])?
+    assert e1 == CliCommand.Explain("ON101")
+
+    let h1 = parse_cli_args(["--help"])?
+    assert h1 == CliCommand.Help
+
+    let v1 = parse_cli_args(["--version"])?
+    assert v1 == CliCommand.Version
+}
+
+test "parse_cli_args rejects unknown flags and missing values" {
+    let failed_unknown = false
+    let _ = try { parse_cli_args(["check", "--bogus"])? } catch {
+        CliError { .. } => {
+            failed_unknown = true
+            CliCommand.Help
+        }
+    }
+    assert failed_unknown
+
+    let failed_missing = false
+    let _ = try { parse_cli_args(["check", "--max-findings"])? } catch {
+        CliError { .. } => {
+            failed_missing = true
+            CliCommand.Help
+        }
+    }
+    assert failed_missing
+
+    let failed_explain = false
+    let _ = try { parse_cli_args(["explain"])? } catch {
+        CliError { .. } => {
+            failed_explain = true
+            CliCommand.Help
+        }
+    }
+    assert failed_explain
+}
+
+test "sort_findings orders warn before advice then file line col" {
+    let findings: Vec<Finding> = [
+        make_cli_test_finding("ON403", "live_layer_in_test", .Advice, "a.blood", 1, 1, "t1", "m1", "h1")
+        make_cli_test_finding("ON101", "cognitive_complexity", .Warn, "b.blood", 10, 1, "f2", "m2", "h2")
+        make_cli_test_finding("ON102", "deep_nesting", .Warn, "a.blood", 20, 5, "f3", "m3", "h3")
+        make_cli_test_finding("ON101", "cognitive_complexity", .Warn, "a.blood", 20, 1, "f4", "m4", "h4")
+        make_cli_test_finding("ON304", "bare_item_visibility", .Warn, "a.blood", 5, 1, "f5", "m5", "h5")
+    ]
+    sort_findings(mut findings)
+    assert findings[0].code == "ON304" && findings[0].file == "a.blood" && findings[0].span.start_line == 5
+    assert findings[1].code == "ON101" && findings[1].file == "a.blood" && findings[1].span.start_col == 1
+    assert findings[2].code == "ON102" && findings[2].file == "a.blood" && findings[2].span.start_col == 5
+    assert findings[3].code == "ON101" && findings[3].file == "b.blood"
+    assert findings[4].severity == Severity.Advice && findings[4].code == "ON403"
+}
+
+test "format_text_report includes compact lines and truncation footer" {
+    let f = make_cli_test_finding(
+        "ON101"
+        "cognitive_complexity"
+        .Warn
+        "src/parser.blood"
+        142
+        1
+        "parse_expr"
+        "`parse_expr` has cognitive complexity 24 (max 20)"
+        "extract helper"
+    )
+    let summary = ReportSummary {
+        files: 3
+        warnings: 5
+        advice: 0
+        suppressed: 1
+        shown: 1
+        truncated: 4
+    }
+    let text = format_text_report([f], summary)
+    assert text.contains("src/parser.blood:142:1: warn[ON101] cognitive_complexity: `parse_expr` has cognitive complexity 24 (max 20)\n")
+    assert text.contains("  hint: extract helper\n")
+    assert text.contains("... (showing 1 of 5 findings; pass --max-findings 0 to show all)\n")
+}
+
+test "format_json_report emits schema_version 1 with escaping and truncation counts" {
+    let f = make_cli_test_finding(
+        "ON201"
+        "suppression_without_reason"
+        .Warn
+        "src/a.blood"
+        7
+        3
+        ""
+        "missing \"reason\"\nline2"
+        "append `-- reason`"
+    )
+    let summary = ReportSummary {
+        files: 2
+        warnings: 3
+        advice: 1
+        suppressed: 2
+        shown: 1
+        truncated: 3
+    }
+    let json = format_json_report([f], summary, false)
+    assert json.contains("\"schema_version\": 1")
+    assert json.contains("\"ok\": false")
+    assert json.contains("\"files\": 2, \"warnings\": 3, \"advice\": 1, \"suppressed\": 2, \"shown\": 1, \"truncated\": 3")
+    assert json.contains("\"code\": \"ON201\"")
+    assert json.contains("\"line\": 7")
+    assert json.contains("\"col\": 3")
+    assert json.contains("\"message\": \"missing \\\"reason\\\"\\nline2\"")
+}
+
+test "format_rules_text, format_rules_json, and format_explain_text" {
+    let rules = all_rules()
+    let rt = format_rules_text(rules)
+    assert rt.contains("ON101")
+    assert rt.contains("cognitive_complexity")
+    assert rt.contains("ON503")
+
+    let rj = format_rules_json(rules)
+    assert rj.contains("\"schema_version\": 1")
+    assert rj.contains("\"code\": \"ON101\"")
+    assert rj.contains("\"slug\": \"blocking_in_defer\"")
+
+    let .Some(on101) = find_rule("ON101") else {
+        assert false
+        return
+    }
+    let ex = format_explain_text(on101)
+    assert ex.contains("ON101 (cognitive_complexity)")
+    assert ex.contains("Rationale:")
+    assert ex.contains("Bad:")
+    assert ex.contains("Good:")
+    assert ex.contains("// oneg: allow(ON101) -- <reason>")
+}
+
+test "check_sources evaluates suppressions, config allow/deny, and diff filtering" {
+    let src_a = "namespace demo\n// oneg: allow(ON101)\npub fn a() -> u64 { 1 }\n// oneg: allow(*) -- blanket\npub fn b() -> u64 { 2 }\n"
+    let src_b = "namespace demo\n// oneg: allow(ON102) -- unused\npub fn c() -> u64 { 3 }\n"
+    let ast_a = parse_file("src/a.blood", src_a)
+    let ast_b = parse_file("src/b.blood", src_b)
+
+    let cfg = default_config()
+    let (findings_all, sup_all) = check_sources([ast_a.clone(), ast_b.clone()], cfg, .None)
+    assert sup_all == 0
+    // a.blood has ON201 (missing reason), ON202 (blanket), ON203 (unused ON101)
+    // b.blood has ON203 (unused ON102)
+    assert findings_all.len() == 4
+
+    // Filter with --diff changed_files containing only src/b.blood
+    let changed: Set<str> = Set.new()
+    let _ = changed.insert("src/b.blood")
+    let (findings_diff, _) = check_sources([ast_a.clone(), ast_b.clone()], cfg, .Some(changed))
+    assert findings_diff.len() == 1
+    assert findings_diff[0].file == "src/b.blood"
+    assert findings_diff[0].code == "ON203"
+
+    // Allow ON203 via config
+    let cfg_allow = default_config()
+    cfg_allow.allow.push("ON203")
+    let (findings_allowed, _) = check_sources([ast_a, ast_b], cfg_allow, .None)
+    assert findings_allowed.len() == 2
+    for f in findings_allowed {
+        assert f.code != "ON203"
+    }
+}
+
+test "build_report_state caps findings and respects strict mode" {
+    let adv = make_cli_test_finding("ON403", "live_layer_in_test", .Advice, "t.blood", 1, 1, "t", "adv", "hint")
+    let adv2 = make_cli_test_finding("ON207", "wall_clock_sleep_in_test", .Advice, "t.blood", 5, 1, "t2", "adv2", "hint2")
+
+    let (shown_non_strict, sum1, ok1) = build_report_state([adv.clone(), adv2.clone()], 1, 0, 1, false)
+    assert ok1
+    assert shown_non_strict.len() == 1
+    assert sum1.warnings == 0
+    assert sum1.advice == 2
+    assert sum1.shown == 1
+    assert sum1.truncated == 1
+
+    let (_, _, ok_strict) = build_report_state([adv.clone(), adv2], 1, 0, 1, true)
+    assert !ok_strict
+
+    // cfg.deny promotes Advice -> Warn
+    let cfg_deny = default_config()
+    cfg_deny.deny.push("ON403")
+    let promoted = apply_config_policy(cfg_deny, [adv])
+    assert promoted.len() == 1
+    assert promoted[0].severity == Severity.Warn
+}
+
+test "discover_blood_files finds blood files and skips .git, .blood, and excluded globs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("proj/src")?
+        std.sys.Fs.make_dir_all("proj/.git")?
+        std.sys.Fs.make_dir_all("proj/.blood/pkgs")?
+        std.sys.Fs.make_dir_all("proj/gen")?
+        std.sys.write_text("proj/src/a.blood", "namespace a\n")?
+        std.sys.write_text("proj/src/b.txt", "ignore me\n")?
+        std.sys.write_text("proj/.git/hook.blood", "namespace g\n")?
+        std.sys.write_text("proj/.blood/pkgs/dep.blood", "namespace d\n")?
+        std.sys.write_text("proj/gen/auto.blood", "namespace gen\n")?
+
+        let cfg = default_config()
+        cfg.exclude.push("**/gen/**")
+        let found = discover_blood_files(["proj"], cfg)?
+        assert found.len() == 1
+        assert found[0] == "proj/src/a.blood"
+
+        let single = discover_blood_files(["proj/src/a.blood"], cfg)?
+        assert single.len() == 1
+        assert single[0] == "proj/src/a.blood"
+    }
+}

@@ -1,5 +1,433 @@
 namespace oneg
 
+/// Error returned on invalid CLI arguments, subcommands, or git diff invocation failures.
+@derive(Eq, Show)
+pub struct CliError {
+    pub message: str
+}
+
+/// Parsed options for `oneg check`.
+@derive(Eq, Show)
+pub struct CheckOptions {
+    pub paths: Vec<str>
+    pub json: bool
+    pub diff_ref: Option<str>
+    pub max_findings: u64
+    pub strict: bool
+    pub config_path: Option<str>
+    pub max_complexity: Option<u64>
+    pub allow: Vec<str>
+    pub deny: Vec<str>
+}
+
+/// Top-level CLI command parsed from command-line arguments.
+@derive(Eq, Show)
+pub enum CliCommand {
+    Check(CheckOptions)
+    Rules(bool)
+    Explain(str)
+    Help
+    Version
+}
+
+priv const ONEG_VERSION: str = "0.1.0"
+
+priv fn help_text() -> str {
+    "oneg - standalone static analysis gate for Blood\n\nUsage:\n  oneg check [PATH...] [FLAGS]\n  oneg rules [--json]\n  oneg explain <CODE|SLUG>\n  oneg --help | --version\n\nCheck flags:\n  --json                  Emit structured JSON (schema_version: 1)\n  --diff <ref>            Only report findings in files changed vs <ref>\n  --max-findings <N>      Cap emitted findings (0 = unlimited)\n  --strict                Exit 1 on advice findings as well as warnings\n  --config <path>         Load explicit oneg.toml config\n  --max-complexity <N>    Override ON101 cognitive complexity threshold\n  --allow <SPEC>          Allow rule code, slug, or group (repeatable)\n  --deny <SPEC>           Promote rule code, slug, or group to warn (repeatable)\n"
+}
+
+priv fn take_flag_value(args: Vec<str>, mut idx: u64, flag: str) -> str fails { CliError } {
+    if idx + 1 >= args.len() {
+        fail CliError { message: "flag '$flag' requires a value" }
+    }
+    idx += 1
+    args[idx].clone()
+}
+
+priv fn parse_u64_flag(flag: str, raw: str) -> u64 fails { CliError } {
+    std.num.parse_u64(raw) catch {
+        std.Malformed { .. } => fail CliError { message: "flag '$flag' expects a non-negative integer, got '$raw'" }
+        std.Overflow { .. } => fail CliError { message: "flag '$flag' value '$raw' overflows u64" }
+    }
+}
+
+priv fn parse_check_args(args: Vec<str>) -> CliCommand fails { CliError } {
+    let opts = CheckOptions {
+        paths: []
+        json: false
+        diff_ref: .None
+        max_findings: 0
+        strict: false
+        config_path: .None
+        max_complexity: .None
+        allow: []
+        deny: []
+    }
+    let idx: u64 = 1
+    while idx < args.len() {
+        let arg = args[idx]
+        if arg == "--help" || arg == "-h" {
+            return .Help
+        } else if arg == "--json" {
+            opts.json = true
+        } else if arg == "--strict" {
+            opts.strict = true
+        } else if arg == "--diff" {
+            let val = take_flag_value(args, mut idx, "--diff")?
+            if val.is_empty() {
+                fail CliError { message: "flag '--diff' requires a non-empty git ref" }
+            }
+            opts.diff_ref = .Some(val)
+        } else if arg == "--max-findings" {
+            let val = take_flag_value(args, mut idx, "--max-findings")?
+            opts.max_findings = parse_u64_flag("--max-findings", val)?
+        } else if arg == "--config" {
+            let val = take_flag_value(args, mut idx, "--config")?
+            if val.is_empty() {
+                fail CliError { message: "flag '--config' requires a non-empty path" }
+            }
+            opts.config_path = .Some(val)
+        } else if arg == "--max-complexity" {
+            let val = take_flag_value(args, mut idx, "--max-complexity")?
+            let n = parse_u64_flag("--max-complexity", val)?
+            opts.max_complexity = .Some(n)
+        } else if arg == "--allow" {
+            let spec = take_flag_value(args, mut idx, "--allow")?
+            if !is_valid_rule_or_group(spec) {
+                fail CliError { message: "invalid rule or group '$spec' for '--allow'" }
+            }
+            opts.allow.push(move spec)
+        } else if arg == "--deny" {
+            let spec = take_flag_value(args, mut idx, "--deny")?
+            if !is_valid_rule_or_group(spec) {
+                fail CliError { message: "invalid rule or group '$spec' for '--deny'" }
+            }
+            opts.deny.push(move spec)
+        } else if arg.starts_with("-") {
+            fail CliError { message: "unknown flag '$arg'" }
+        } else {
+            opts.paths.push(arg.clone())
+        }
+        idx += 1
+    }
+    if opts.paths.is_empty() {
+        opts.paths.push(".")
+    }
+    .Check(opts)
+}
+
+priv fn parse_rules_args(args: Vec<str>) -> CliCommand fails { CliError } {
+    let as_json = false
+    let idx: u64 = 1
+    while idx < args.len() {
+        let arg = args[idx]
+        if arg == "--help" || arg == "-h" {
+            return .Help
+        } else if arg == "--json" {
+            as_json = true
+        } else if arg.starts_with("-") {
+            fail CliError { message: "unknown flag '$arg' for 'rules'" }
+        } else {
+            fail CliError { message: "unexpected argument '$arg' for 'rules'" }
+        }
+        idx += 1
+    }
+    .Rules(as_json)
+}
+
+priv fn parse_explain_args(args: Vec<str>) -> CliCommand fails { CliError } {
+    let query: Option<str> = .None
+    let idx: u64 = 1
+    while idx < args.len() {
+        let arg = args[idx]
+        if arg == "--help" || arg == "-h" {
+            return .Help
+        } else if arg.starts_with("-") {
+            fail CliError { message: "unknown flag '$arg' for 'explain'" }
+        } else if query.is_none() {
+            query = .Some(arg.clone())
+        } else {
+            fail CliError { message: "unexpected extra argument '$arg' for 'explain'" }
+        }
+        idx += 1
+    }
+    let .Some(q) = query else {
+        fail CliError { message: "'explain' requires a rule code or slug (e.g. 'oneg explain ON101')" }
+    }
+    .Explain(q)
+}
+
+/// Parses command-line arguments (where `args[0]` is the first user argument, not program name).
+priv fn parse_cli_args(args: Vec<str>) -> CliCommand fails { CliError } {
+    if args.is_empty() {
+        return .Help
+    }
+    let first = args[0]
+    if first == "--help" || first == "-h" || first == "help" {
+        return .Help
+    }
+    if first == "--version" || first == "-V" {
+        return .Version
+    }
+    if first == "check" {
+        return parse_check_args(args)?
+    }
+    if first == "rules" {
+        return parse_rules_args(args)?
+    }
+    if first == "explain" {
+        return parse_explain_args(args)?
+    }
+    if first.starts_with("-") {
+        fail CliError { message: "unknown flag '$first'" }
+    }
+    fail CliError { message: "unknown command '$first' (expected 'check', 'rules', or 'explain')" }
+}
+
+priv fn apply_cli_overrides(base: Config, opts: CheckOptions) -> Config {
+    let cfg = Config {
+        thresholds: base.thresholds
+        allow: base.allow.clone()
+        deny: base.deny.clone()
+        exclude: base.exclude.clone()
+        per_file_ignores: base.per_file_ignores.clone()
+        boundaries: base.boundaries.clone()
+    }
+    if opts.max_complexity is .Some(n) {
+        cfg.thresholds.cognitive_complexity = n
+    }
+    for spec in opts.allow {
+        cfg.allow.push(spec.clone())
+    }
+    for spec in opts.deny {
+        cfg.deny.push(spec.clone())
+    }
+    cfg
+}
+
+priv fn apply_config_policy(cfg: Config, findings: Vec<Finding>) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    for f in findings {
+        if is_rule_allowed(cfg, f.file, f.code, f.slug) {
+            continue
+        }
+        let item = clone_finding(f)
+        if is_rule_denied(cfg, item.code, item.slug) {
+            item.severity = .Warn
+        }
+        out.push(move item)
+    }
+    out
+}
+
+priv fn file_in_changed_set(path: str, changed: Set<str>) -> bool {
+    if changed.contains(path) {
+        return true
+    }
+    let norm = std.path.normalize(path)
+    changed.contains(norm)
+}
+
+/// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
+/// `--diff` file filtering on parsed `FileAst`s. Pure and directly unit-testable.
+priv fn check_sources(
+    asts: Vec<FileAst>
+    cfg: Config
+    changed_files: Option<Set<str>>
+) -> (Vec<Finding>, u64) {
+    let all_findings: Vec<Finding> = []
+    let total_suppressed: u64 = 0
+
+    for ast in asts {
+        let sup_res = parse_suppressions(ast)
+        let raw_findings = sup_res.findings
+        let pre_sup = apply_config_policy(cfg, raw_findings)
+        let (after_sup, file_suppressed) = apply_suppressions(ast.path, sup_res.suppressions, pre_sup)
+        let final_file_findings = apply_config_policy(cfg, after_sup)
+
+        let include_file = match changed_files {
+            .None => true
+            .Some(changed) => file_in_changed_set(ast.path, changed)
+        }
+        if include_file {
+            total_suppressed += file_suppressed
+            for f in final_file_findings {
+                all_findings.push(clone_finding(f))
+            }
+        }
+    }
+
+    (all_findings, total_suppressed)
+}
+
+priv fn build_report_state(
+    all_findings: Vec<Finding>
+    files_count: u64
+    suppressed_count: u64
+    max_findings: u64
+    strict: bool
+) -> (Vec<Finding>, ReportSummary, bool) {
+    let sorted: Vec<Finding> = Vec.with_capacity(all_findings.len())
+    for f in all_findings {
+        sorted.push(clone_finding(f))
+    }
+    sort_findings(mut sorted)
+
+    let warnings: u64 = 0
+    let advice: u64 = 0
+    for f in sorted {
+        match f.severity {
+            .Warn => warnings += 1
+            .Advice => advice += 1
+        }
+    }
+
+    let ok = if strict {
+        warnings == 0 && advice == 0
+    } else {
+        warnings == 0
+    }
+
+    let total = sorted.len()
+    let shown = total
+    let truncated: u64 = 0
+    let emitted: Vec<Finding> = []
+    if max_findings > 0 && total > max_findings {
+        shown = max_findings
+        truncated = total - max_findings
+        for i in 0..max_findings {
+            emitted.push(clone_finding(sorted[i]))
+        }
+    } else {
+        emitted = sorted
+    }
+
+    let summary = ReportSummary {
+        files: files_count
+        warnings: warnings
+        advice: advice
+        suppressed: suppressed_count
+        shown: shown
+        truncated: truncated
+    }
+    (emitted, summary, ok)
+}
+
+priv fn write_stdout(text: str) needs { std.sys.Stdio } fails { CliError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text)) catch {
+        std.sys.IoError { .. } => fail CliError { message: "failed to write output to stdout" }
+    }
+}
+
+priv fn resolve_start_dir(paths: Vec<str>) -> str needs { std.sys.Fs } {
+    if paths.is_empty() {
+        return "."
+    }
+    let first = paths[0]
+    let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(first)?) } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if st_opt is .Some(st) {
+        if st.kind == std.sys.FileKind.File {
+            let p = std.path.parent(first) catch {
+                NotFound => "."
+            }
+            return p
+        }
+    }
+    first.clone()
+}
+
+priv fn load_effective_config(opts: CheckOptions) -> Config needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let base = if opts.config_path is .Some(cfg_path) {
+        load_config_file(cfg_path) catch {
+            ConfigError { path, message } => fail CliError { message: "config error in '$path': $message" }
+        }
+    } else {
+        let start_dir = resolve_start_dir(opts.paths)
+        let home = std.sys.Env.var("HOME")
+        discover_config(start_dir, home) catch {
+            ConfigError { path, message } => fail CliError { message: "config error in '$path': $message" }
+        }
+    }
+    apply_cli_overrides(base, opts)
+}
+
+priv fn run_check_command(opts: CheckOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { CliError } {
+    let cfg = load_effective_config(opts)?
+    let files = discover_blood_files(opts.paths, cfg) catch {
+        std.sys.IoError { .. } => fail CliError { message: "failed to read target path(s)" }
+    }
+
+    let changed_files: Option<Set<str>> = if opts.diff_ref is .Some(git_ref) {
+        .Some(git_changed_files(git_ref)?)
+    } else {
+        .None
+    }
+
+    let asts: Vec<FileAst> = Vec.with_capacity(files.len())
+    for file_path in files {
+        let src = std.sys.Fs.read_text(file_path) catch {
+            std.sys.IoError { .. } => fail CliError { message: "failed to read file '$file_path'" }
+            std.Malformed { .. } => fail CliError { message: "file '$file_path' is not valid UTF-8" }
+        }
+        asts.push(parse_file(file_path, src))
+    }
+
+    let (all_findings, suppressed_count) = check_sources(asts, cfg, changed_files)
+    let (emitted, summary, ok) = build_report_state(all_findings, files.len(), suppressed_count, opts.max_findings, opts.strict)
+
+    let output = if opts.json {
+        format_json_report(emitted, summary, ok)
+    } else {
+        format_text_report(emitted, summary)
+    }
+    write_stdout(output)?
+
+    if ok { 0 } else { 1 }
+}
+
+priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { CliError } {
+    let cmd = parse_cli_args(args)?
+    match cmd {
+        .Help => {
+            write_stdout(help_text())?
+            0
+        }
+        .Version => {
+            write_stdout("oneg $ONEG_VERSION\n")?
+            0
+        }
+        .Rules(as_json) => {
+            let rules = all_rules()
+            let out = if as_json {
+                format_rules_json(rules)
+            } else {
+                format_rules_text(rules)
+            }
+            write_stdout(out)?
+            0
+        }
+        .Explain(query) => {
+            let .Some(rule) = find_rule(query) else {
+                fail CliError { message: "unknown rule '$query' (run 'oneg rules' to list available rules)" }
+            }
+            write_stdout(format_explain_text(rule))?
+            0
+        }
+        .Check(opts) => run_check_command(opts)?
+    }
+}
+
+/// Entry point for the `oneg` CLI binary.
 pub fn main() -> u8 {
-    0
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        run_cli(args) catch {
+            CliError { message } => {
+                std.sys.Stdio.eprintln("error: $message")
+                2
+            }
+        }
+    }
 }

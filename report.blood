@@ -1,0 +1,308 @@
+namespace oneg
+
+/// Aggregate counts for a completed `oneg check` run.
+@derive(Copy, Eq, Show)
+pub struct ReportSummary {
+    pub files: u64
+    pub warnings: u64
+    pub advice: u64
+    pub suppressed: u64
+    pub shown: u64
+    pub truncated: u64
+}
+
+priv fn cmp_u64(a: u64, b: u64) -> Ordering {
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}
+
+priv fn cmp_str(a: str, b: str) -> Ordering {
+    let alen = a.len()
+    let blen = b.len()
+    let min_len = if alen < blen { alen } else { blen }
+    for i in 0..min_len {
+        let ab = a.byte(i)
+        let bb = b.byte(i)
+        if ab < bb { return .Less }
+        if ab > bb { return .Greater }
+    }
+    cmp_u64(alen, blen)
+}
+
+priv fn severity_rank(s: Severity) -> u64 {
+    match s {
+        .Warn => 0
+        .Advice => 1
+    }
+}
+
+priv fn compare_findings(a: Finding, b: Finding) -> Ordering {
+    let sev = cmp_u64(severity_rank(a.severity), severity_rank(b.severity))
+    if sev != Ordering.Equal { return sev }
+    let file_ord = cmp_str(a.file, b.file)
+    if file_ord != Ordering.Equal { return file_ord }
+    let line_ord = cmp_u64(a.span.start_line, b.span.start_line)
+    if line_ord != Ordering.Equal { return line_ord }
+    let col_ord = cmp_u64(a.span.start_col, b.span.start_col)
+    if col_ord != Ordering.Equal { return col_ord }
+    cmp_str(a.code, b.code)
+}
+
+/// Sorts findings with `Severity.Warn` before `Severity.Advice`, then by file,
+/// start line, start column, and rule code.
+priv fn sort_findings(mut findings: Vec<Finding>) {
+    findings.sort_by { a, b => compare_findings(a, b) }
+}
+
+/// Formats findings and optional truncation footer in compact terminal text format.
+priv fn format_text_report(findings: Vec<Finding>, summary: ReportSummary) -> str {
+    let out: str = ""
+    for f in findings {
+        out.push(f.file)
+        out.push(":")
+        std.text.push_u64(mut out, f.span.start_line)
+        out.push(":")
+        std.text.push_u64(mut out, f.span.start_col)
+        out.push(": ")
+        out.push(severity_str(f.severity))
+        out.push("[")
+        out.push(f.code)
+        out.push("] ")
+        out.push(f.slug)
+        out.push(": ")
+        out.push(f.message)
+        out.push("\n")
+        if !f.hint.is_empty() {
+            out.push("  hint: ")
+            out.push(f.hint)
+            out.push("\n")
+        }
+    }
+    if summary.truncated > 0 {
+        let total = summary.shown + summary.truncated
+        out.push("... (showing ")
+        std.text.push_u64(mut out, summary.shown)
+        out.push(" of ")
+        std.text.push_u64(mut out, total)
+        out.push(" findings; pass --max-findings 0 to show all)\n")
+    }
+    out
+}
+
+priv fn hex_digit_str(n: u8) -> str {
+    if n == 0 { return "0" }
+    if n == 1 { return "1" }
+    if n == 2 { return "2" }
+    if n == 3 { return "3" }
+    if n == 4 { return "4" }
+    if n == 5 { return "5" }
+    if n == 6 { return "6" }
+    if n == 7 { return "7" }
+    if n == 8 { return "8" }
+    if n == 9 { return "9" }
+    if n == 10 { return "a" }
+    if n == 11 { return "b" }
+    if n == 12 { return "c" }
+    if n == 13 { return "d" }
+    if n == 14 { return "e" }
+    "f"
+}
+
+priv fn push_json_str(mut out: str, s: str) {
+    out.push("\"")
+    let n = s.len()
+    let run_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == 34 || b == 92 || b < 32 {
+            if i > run_start {
+                let chunk: view str = s[run_start..i]
+                out.push(chunk)
+            }
+            if b == 34 {
+                out.push("\\\"")
+            } else if b == 92 {
+                out.push("\\\\")
+            } else if b == 8 {
+                out.push("\\b")
+            } else if b == 12 {
+                out.push("\\f")
+            } else if b == 10 {
+                out.push("\\n")
+            } else if b == 13 {
+                out.push("\\r")
+            } else if b == 9 {
+                out.push("\\t")
+            } else {
+                out.push("\\u00")
+                out.push(hex_digit_str(b / 16))
+                out.push(hex_digit_str(b % 16))
+            }
+            run_start = i + 1
+        }
+        i += 1
+    }
+    if run_start < n {
+        let tail: view str = s[run_start..n]
+        out.push(tail)
+    }
+    out.push("\"")
+}
+
+priv fn push_json_finding(mut out: str, f: Finding) {
+    out.push("    {\n")
+    out.push("      \"code\": ")
+    push_json_str(mut out, f.code)
+    out.push(",\n      \"slug\": ")
+    push_json_str(mut out, f.slug)
+    out.push(",\n      \"severity\": ")
+    push_json_str(mut out, severity_str(f.severity))
+    out.push(",\n      \"file\": ")
+    push_json_str(mut out, f.file)
+    out.push(",\n      \"line\": ")
+    std.text.push_u64(mut out, f.span.start_line)
+    out.push(",\n      \"col\": ")
+    std.text.push_u64(mut out, f.span.start_col)
+    out.push(",\n      \"end_line\": ")
+    std.text.push_u64(mut out, f.span.end_line)
+    out.push(",\n      \"end_col\": ")
+    std.text.push_u64(mut out, f.span.end_col)
+    out.push(",\n      \"symbol\": ")
+    push_json_str(mut out, f.symbol)
+    out.push(",\n      \"message\": ")
+    push_json_str(mut out, f.message)
+    out.push(",\n      \"hint\": ")
+    push_json_str(mut out, f.hint)
+    out.push("\n    }")
+}
+
+/// Formats findings and summary in structured `schema_version: 1` JSON.
+priv fn format_json_report(findings: Vec<Finding>, summary: ReportSummary, ok: bool) -> str {
+    let out: str = ""
+    out.push("{\n")
+    out.push("  \"schema_version\": 1,\n")
+    out.push("  \"ok\": ")
+    if ok { out.push("true") } else { out.push("false") }
+    out.push(",\n")
+    out.push("  \"summary\": { \"files\": ")
+    std.text.push_u64(mut out, summary.files)
+    out.push(", \"warnings\": ")
+    std.text.push_u64(mut out, summary.warnings)
+    out.push(", \"advice\": ")
+    std.text.push_u64(mut out, summary.advice)
+    out.push(", \"suppressed\": ")
+    std.text.push_u64(mut out, summary.suppressed)
+    out.push(", \"shown\": ")
+    std.text.push_u64(mut out, summary.shown)
+    out.push(", \"truncated\": ")
+    std.text.push_u64(mut out, summary.truncated)
+    out.push(" },\n")
+    out.push("  \"findings\": [")
+    if !findings.is_empty() {
+        out.push("\n")
+        let idx: u64 = 0
+        while idx < findings.len() {
+            if idx > 0 {
+                out.push(",\n")
+            }
+            push_json_finding(mut out, findings[idx])
+            idx += 1
+        }
+        out.push("\n  ")
+    }
+    out.push("]\n}\n")
+    out
+}
+
+priv fn pad_right(mut out: str, s: str, width: u64) {
+    out.push(s)
+    if s.len() < width {
+        let pad = width - s.len()
+        for _ in 0..pad {
+            out.push(" ")
+        }
+    }
+}
+
+/// Formats the rule catalog for `oneg rules`.
+priv fn format_rules_text(rules: Vec<RuleMeta>) -> str {
+    let out: str = ""
+    for r in rules {
+        pad_right(mut out, r.code, 7)
+        pad_right(mut out, severity_str(r.default_severity), 8)
+        pad_right(mut out, r.slug, 28)
+        out.push(r.summary)
+        out.push("\n")
+    }
+    out
+}
+
+/// Formats the rule catalog as structured JSON for `oneg rules --json`.
+priv fn format_rules_json(rules: Vec<RuleMeta>) -> str {
+    let out: str = ""
+    out.push("{\n")
+    out.push("  \"schema_version\": 1,\n")
+    out.push("  \"rules\": [")
+    if !rules.is_empty() {
+        out.push("\n")
+        let idx: u64 = 0
+        while idx < rules.len() {
+            if idx > 0 {
+                out.push(",\n")
+            }
+            let r = rules[idx]
+            out.push("    {\n")
+            out.push("      \"code\": ")
+            push_json_str(mut out, r.code)
+            out.push(",\n      \"slug\": ")
+            push_json_str(mut out, r.slug)
+            out.push(",\n      \"group\": ")
+            push_json_str(mut out, r.group)
+            out.push(",\n      \"default_severity\": ")
+            push_json_str(mut out, severity_str(r.default_severity))
+            out.push(",\n      \"summary\": ")
+            push_json_str(mut out, r.summary)
+            out.push("\n    }")
+            idx += 1
+        }
+        out.push("\n  ")
+    }
+    out.push("]\n}\n")
+    out
+}
+
+/// Formats detailed documentation for a single rule (`oneg explain <CODE|SLUG>`).
+priv fn format_explain_text(rule: RuleMeta) -> str {
+    let out: str = ""
+    out.push(rule.code)
+    out.push(" (")
+    out.push(rule.slug)
+    out.push(")\n")
+    out.push("Group: ")
+    out.push(rule.group)
+    out.push(" | Default: ")
+    out.push(severity_str(rule.default_severity))
+    out.push("\n\n")
+    out.push("Summary:\n  ")
+    out.push(rule.summary)
+    out.push("\n\nRationale:\n  ")
+    out.push(rule.rationale)
+    out.push("\n\nBad:\n")
+    for line in rule.bad_example.lines() {
+        out.push("  ")
+        out.push(line)
+        out.push("\n")
+    }
+    out.push("\nGood:\n")
+    for line in rule.good_example.lines() {
+        out.push("  ")
+        out.push(line)
+        out.push("\n")
+    }
+    out.push("\nSuppress inline:\n  // oneg: allow(")
+    out.push(rule.code)
+    out.push(") -- <reason>\n")
+    out
+}

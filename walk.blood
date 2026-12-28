@@ -1,0 +1,108 @@
+namespace oneg
+
+priv fn has_ignored_dir_segment(path: str) -> bool {
+    let parts = path.split("/")
+    for part in parts {
+        if part == ".git" || part == ".blood" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn add_if_valid_blood_file(
+    raw_path: str
+    cfg: Config
+    mut seen: Set<str>
+    mut out: Vec<str>
+) {
+    let norm = std.path.normalize(raw_path)
+    if !norm.ends_with(".blood") {
+        return
+    }
+    if has_ignored_dir_segment(norm) {
+        return
+    }
+    if is_file_excluded(cfg, norm) {
+        return
+    }
+    if !seen.contains(norm) {
+        let _ = seen.insert(norm.clone())
+        out.push(move norm)
+    }
+}
+
+/// Discovers all `.blood` files under `paths` (supporting both files and directories),
+/// skipping `.git`, `.blood`, and files matching `cfg.exclude`. Returns sorted normalized paths.
+priv fn discover_blood_files(paths: Vec<str>, cfg: Config) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir_roots: Vec<str> = []
+    let files: Vec<str> = []
+    let seen: Set<str> = Set.new()
+
+    for p in paths {
+        let st = std.sys.Fs.stat(p)?
+        if st.kind == std.sys.FileKind.File {
+            add_if_valid_blood_file(p, cfg, mut seen, mut files)
+        } else {
+            dir_roots.push(p.clone())
+        }
+    }
+
+    if !dir_roots.is_empty() {
+        let opts = walk.Options.new(dir_roots)
+        let w = walk.Walk.new(opts)
+        while w.next() is .Some(entry) {
+            if entry.kind == std.sys.FileKind.File {
+                add_if_valid_blood_file(entry.path, cfg, mut seen, mut files)
+            }
+        }
+    }
+
+    files.sort()
+    files
+}
+
+priv fn run_git_lines(args: Vec<str>, desc: str) -> Vec<str> needs { std.sys.Process } fails { CliError } {
+    let cmd = std.sys.command("git")
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail CliError { message: "failed to run `$desc`" }
+        std.sys.Nonzero { output } => {
+            let detail = output.stderr.trim()
+            if detail.is_empty() {
+                fail CliError { message: "`$desc` exited with non-zero status" }
+            }
+            fail CliError { message: "`$desc` failed: $detail" }
+        }
+    }
+    out.stdout.lines()
+}
+
+/// Returns the set of normalized file paths changed relative to `git_ref`
+/// (including tracked diffs and untracked non-ignored working-tree files).
+priv fn git_changed_files(git_ref: str) -> Set<str> needs { std.sys.Process } fails { CliError } {
+    let diff_args: Vec<str> = ["diff", "--name-only", git_ref.clone()]
+    let diff_lines = run_git_lines(diff_args, "git diff --name-only $git_ref")?
+
+    let untracked_args: Vec<str> = ["ls-files", "--others", "--exclude-standard"]
+    let untracked_lines = run_git_lines(untracked_args, "git ls-files --others --exclude-standard")?
+
+    let changed: Set<str> = Set.new()
+    for line in diff_lines {
+        let trimmed = line.trim()
+        if !trimmed.is_empty() {
+            let norm = std.path.normalize(trimmed)
+            let _ = changed.insert(move norm)
+        }
+    }
+    for line in untracked_lines {
+        let trimmed = line.trim()
+        if !trimmed.is_empty() {
+            let norm = std.path.normalize(trimmed)
+            let _ = changed.insert(move norm)
+        }
+    }
+    changed
+}
