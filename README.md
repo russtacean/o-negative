@@ -2,7 +2,7 @@
 
 **A fast, standalone code-health linter for [Blood](https://blood-lang.org), written in Blood.**
 
-`oneg` complements `blood lint` and `blood rewrite` with a tight, zero-fluff set of 20 high-signal checks covering structural rot, architectural boundaries, effect hygiene, zero-RC traps, concurrency safety, and test integrity — built for CI and AI coding-agent edit loops.
+`oneg` complements `blood lint` and `blood rewrite` with a tight, zero-fluff set of 19 high-signal checks covering structural rot, architectural boundaries, effect hygiene, zero-RC traps, concurrency safety, and test integrity — built for CI and AI coding-agent edit loops.
 
 See [DESIGN.md](DESIGN.md) for the full architecture, rule specifications, and validation plan.
 
@@ -16,7 +16,7 @@ See [DESIGN.md](DESIGN.md) for the full architecture, rule specifications, and v
 - **`blood rewrite`** owns mechanical syntax migrations.
 - **`oneg`** owns:
   - **Structural rot:** cognitive complexity, deep nesting, and whole-function duplication.
-  - **Anti-gaming & test integrity:** mandatory-reason suppressions, hardcoded `/tmp`, unasserted `pkg/verify` calls, tautological assertions, and wall-clock sleeps in unit tests.
+  - **Anti-gaming & test integrity:** mandatory-reason suppressions, hardcoded `/tmp` (in tests with a host-FS provider), unasserted `pkg/verify` calls, and wall-clock sleeps in unit tests.
   - **Zero-RC & visibility traps:** unannotated `str` slices, cloning borrowed keys, `str.clear()` in pure code, and bare top-level visibility.
   - **Effect, boundary & concurrency safety:** `needs { std.sys.Host }`, raw `std.os.Libc`, `*.Live` layers in unit tests, declarative `[[boundaries]]`, and blocking inside locks or `defer`.
 
@@ -104,12 +104,12 @@ priv fn step(state: State, tok: Token) -> State { ... }
 
 ---
 
-## Rule Groups (20 Rules)
+## Rule Groups (19 Rules)
 
 | Group | Focus | Rules |
 |---|---|---|
 | **`ON1xx`** | Structural rot | `ON101` cognitive complexity, `ON102` deep nesting, `ON103` duplicate function body |
-| **`ON2xx`** | Anti-gaming & test integrity | `ON201`–`ON203` suppression hygiene, `ON204` hardcoded `/tmp`, `ON205` unasserted `verify` call, `ON206` tautological assert/contract, `ON207` wall-clock `sleep` in unit test |
+| **`ON2xx`** | Anti-gaming & test integrity | `ON201`–`ON203` suppression hygiene, `ON204` hardcoded `/tmp` (requires host-FS provider), `ON205` unasserted `verify` call, `ON206` wall-clock `sleep` in unit test |
 | **`ON3xx`** | Zero-RC & visibility traps | `ON301` unannotated `let x = s[a..b]` slice, `ON302` clone on borrowed key, `ON303` `str.clear()` in pure code, `ON304` bare visibility |
-| **`ON4xx`** | Effect & capability hygiene | `ON401` `needs { std.sys.Host }`, `ON402` raw `std.os.Libc`, `ON403` `*.Live` layer in unit tests |
+| **`ON4xx`** | Effect & capability hygiene | `ON401` `needs { std.sys.Host }`, `ON402` raw `std.os.Libc` (`advice`), `ON403` `*.Live` layer in unit tests |
 | **`ON5xx`** | Boundaries & concurrency | `ON501` `[[boundaries]]` violation, `ON502` blocking in `Mutex.with`, `ON503` blocking in `defer` |

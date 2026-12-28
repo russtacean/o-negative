@@ -50,9 +50,9 @@ pub struct RuleMeta {
     pub good_example: str
 }
 
-/// Returns metadata for all 20 v1 rules in canonical code order.
+/// Returns metadata for all 19 v1 rules in canonical code order.
 priv fn all_rules() -> Vec<RuleMeta> {
-    let rules: Vec<RuleMeta> = Vec.with_capacity(20)
+    let rules: Vec<RuleMeta> = Vec.with_capacity(19)
     rules.push(RuleMeta {
         code: "ON101"
         slug: "cognitive_complexity"
@@ -118,10 +118,10 @@ priv fn all_rules() -> Vec<RuleMeta> {
         slug: "hardcoded_tmp_path"
         group: "ON2xx"
         default_severity: .Warn
-        summary: "Test uses a hardcoded `/tmp/...` path literal"
-        rationale: "Hardcoded `/tmp/` paths race across parallel test runs and leak state across invocations. Use `std.test.TempDir.with_prefix(...)` with a deferred cleanup."
-        bad_example: "test \"writes file\" {\n    let p = \"/tmp/oneg_test.txt\"\n}"
-        good_example: "test \"writes file\" {\n    let dir = std.test.TempDir.with_prefix(\"oneg\")?\n    defer std.test.TempDir.close_quiet(move dir)\n}"
+        summary: "Test uses a hardcoded `/tmp/...` path literal with a host filesystem provider"
+        rationale: "Hardcoded `/tmp/` paths race across parallel test runs and leak state across invocations when a host filesystem provider (`Host`, `Fs.Live`, etc.) is wired; pure or `MemFs`-backed tests are excluded. Use `std.test.TempDir.with_prefix(...)` with a deferred cleanup."
+        bad_example: "test \"writes file\" {\n    provide { std.sys.Host } {\n        let p = \"/tmp/oneg_test.txt\"\n    }\n}"
+        good_example: "test \"writes file\" {\n    provide { std.sys.Host } {\n        let dir = std.test.TempDir.with_prefix(\"oneg\")?\n        defer std.test.TempDir.close_quiet(move dir)\n    }\n}"
     })
     rules.push(RuleMeta {
         code: "ON205"
@@ -135,16 +135,6 @@ priv fn all_rules() -> Vec<RuleMeta> {
     })
     rules.push(RuleMeta {
         code: "ON206"
-        slug: "tautological_assert"
-        group: "ON2xx"
-        default_severity: .Warn
-        summary: "Assertion, contract, or property trial count is trivially vacuous"
-        rationale: "`assert true`, `assert x == x`, `requires true`, and `verify.property(..., trials: < 10)` provide false confidence without testing real invariants."
-        bad_example: "test \"passes\" {\n    assert true\n}"
-        good_example: "test \"passes\" {\n    assert actual == expected\n}"
-    })
-    rules.push(RuleMeta {
-        code: "ON207"
         slug: "wall_clock_sleep_in_test"
         group: "ON2xx"
         default_severity: .Advice
@@ -207,7 +197,7 @@ priv fn all_rules() -> Vec<RuleMeta> {
         code: "ON402"
         slug: "raw_libc_effect"
         group: "ON4xx"
-        default_severity: .Warn
+        default_severity: .Advice
         summary: "Non-FFI function depends on raw `std.os.Libc`"
         rationale: "`std.os.Libc` sits outside `Host` and cannot be mocked in tests. Prefer `std.sys.Stdio`, `std.sys.Fs`, `std.sys.Env`, or returning `u8` from `main`."
         bad_example: "pub fn greet() needs { std.os.Libc } fails { std.os.Errno } {\n    std.os.print(\"hi\")?\n}"

@@ -248,7 +248,7 @@ test "check_sources evaluates suppressions, config allow/deny, and diff filterin
 
 test "build_report_state caps findings and respects strict mode" {
     let adv = make_cli_test_finding("ON403", "live_layer_in_test", .Advice, "t.blood", 1, 1, "t", "adv", "hint")
-    let adv2 = make_cli_test_finding("ON207", "wall_clock_sleep_in_test", .Advice, "t.blood", 5, 1, "t2", "adv2", "hint2")
+    let adv2 = make_cli_test_finding("ON206", "wall_clock_sleep_in_test", .Advice, "t.blood", 5, 1, "t2", "adv2", "hint2")
 
     let (shown_non_strict, sum1, ok1) = build_report_state([adv.clone(), adv2.clone()], 1, 0, 1, false)
     assert ok1
@@ -384,7 +384,7 @@ test "CLI --deny takes precedence over config allow and per-file-ignores" {
 allow = ["ON403"]
 
 [per-file-ignores]
-"*_tests.blood" = ["ON207"]
+"*_tests.blood" = ["ON206"]
 """
     let (base_cfg, _) = parse_config_str("oneg.toml", toml_text, default_config())?
     let opts = CheckOptions {
@@ -396,14 +396,14 @@ allow = ["ON403"]
         config_path: .None
         max_complexity: .None
         allow: []
-        deny: ["ON403", "ON207"]
+        deny: ["ON403", "ON206"]
     }
     let eff_cfg = apply_cli_overrides(base_cfg, opts)
 
     let f_allow = make_cli_test_finding("ON403", "live_layer_in_test", .Advice, "src/foo_tests.blood", 1, 1, "t1", "m1", "h1")
-    let f_pfi = make_cli_test_finding("ON207", "wall_clock_sleep_in_test", .Advice, "src/foo_tests.blood", 2, 1, "t2", "m2", "h2")
+    let f_pfi = make_cli_test_finding("ON206", "wall_clock_sleep_in_test", .Advice, "src/foo_tests.blood", 2, 1, "t2", "m2", "h2")
     let kept = apply_config_policy(eff_cfg, [f_allow, f_pfi])
     assert kept.len() == 2
     assert kept[0].code == "ON403" && kept[0].severity == Severity.Warn
-    assert kept[1].code == "ON207" && kept[1].severity == Severity.Warn
+    assert kept[1].code == "ON206" && kept[1].severity == Severity.Warn
 }

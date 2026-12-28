@@ -23,7 +23,7 @@ duplicate_tokens = 50
 
 [rules]
 allow = ["ON304", "ON1xx"]
-deny = ["ON207", "str_clear_in_pure"]
+deny = ["ON206", "str_clear_in_pure"]
 
 [files]
 exclude = ["target/**", "generated/*.blood"]
@@ -46,7 +46,7 @@ reason = "domain layer must stay pure"
     assert cfg.allow[0] == "ON304"
     assert cfg.allow[1] == "ON1xx"
     assert cfg.deny.len() == 2
-    assert cfg.deny[0] == "ON207"
+    assert cfg.deny[0] == "ON206"
     assert cfg.deny[1] == "str_clear_in_pure"
     assert cfg.exclude.len() == 2
     assert cfg.exclude[0] == "target/**"
@@ -117,7 +117,7 @@ nesting_depth = 4
 
 [rules]
 allow = ["ON304"]
-deny = ["ON207"]
+deny = ["ON206"]
 
 [files]
 exclude = ["vendor/**"]
@@ -274,7 +274,7 @@ test "is_rule_allowed, is_rule_denied, and is_file_excluded" {
     let text = """
 [rules]
 allow = ["ON304"]
-deny = ["ON207", "ON3xx"]
+deny = ["ON206", "ON3xx"]
 
 [files]
 exclude = ["target/**", "*_gen.blood"]
@@ -297,7 +297,7 @@ exclude = ["target/**", "*_gen.blood"]
     assert !is_rule_allowed(cfg, "src/domain/order.blood", "ON102", "deep_nesting")
 
     // Deny
-    assert is_rule_denied(cfg, "ON207", "wall_clock_sleep_in_test")
+    assert is_rule_denied(cfg, "ON206", "wall_clock_sleep_in_test")
     assert is_rule_denied(cfg, "ON303", "str_clear_in_pure")
     assert !is_rule_denied(cfg, "ON101", "cognitive_complexity")
 

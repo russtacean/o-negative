@@ -551,3 +551,89 @@ test "unquote_str_lit handles malformed unclosed UTF-8 raw string without trappi
     let valid_raw = r##"r#"café"#"##
     assert unquote_str_lit(valid_raw) == "café"
 }
+
+test "parse pub and priv shareable service preserves visibility and members" {
+    let src = """
+namespace sys.fs
+
+pub shareable service Fs {
+    fn read_text(path: str) -> str
+}
+
+priv shareable service LocalSvc {
+    fn ping() -> bool
+}
+"""
+    let ast = parse_file("shareable.blood", src)
+    assert ast.ns == "sys.fs"
+    assert ast.items.len() == 4
+
+    assert_decl_item(ast.items[0], DeclKind.Service, "Fs", Visibility.Pub)
+    if ast.items[1] is .Fn(f) {
+        assert f.name == "read_text"
+        assert f.is_member
+        assert !f.has_body
+        assert f.return_type == "str"
+    } else {
+        assert false
+    }
+
+    assert_decl_item(ast.items[2], DeclKind.Service, "LocalSvc", Visibility.Priv)
+    if ast.items[3] is .Fn(f) {
+        assert f.name == "ping"
+        assert f.is_member
+        assert !f.has_body
+        assert f.return_type == "bool"
+    } else {
+        assert false
+    }
+}
+
+test "parse fn = @intrinsic does not leak onto following item" {
+    let src = """
+namespace std.mem
+
+priv fn grow(mut b: buf<u8>) = @intrinsic("buf_grow")
+@derive(Copy)
+enum Alpha { A }
+
+pub fn len(b: buf<u8>) -> u64 = @intrinsic("buf_len")
+pub struct Beta { pub x: u64 }
+"""
+    let ast = parse_file("intrinsic.blood", src)
+    assert ast.ns == "std.mem"
+    assert ast.items.len() == 4
+
+    if ast.items[0] is .Fn(f) {
+        assert f.name == "grow"
+        assert f.visibility == Visibility.Priv
+        assert !f.is_member
+        assert !f.has_body
+        assert f.return_type == ""
+        assert f.span.start_line == f.span.end_line
+    } else {
+        assert false
+    }
+
+    if ast.items[1] is .Decl(d) {
+        assert d.kind == DeclKind.Enum
+        assert d.name == "Alpha"
+        assert d.visibility == Visibility.Bare
+        assert has_attr(d.attrs, "derive")
+        assert d.attrs[0].args_text == "Copy"
+    } else {
+        assert false
+    }
+
+    if ast.items[2] is .Fn(f) {
+        assert f.name == "len"
+        assert f.visibility == Visibility.Pub
+        assert !f.has_body
+        assert f.return_type == "u64"
+        assert f.span.start_line == f.span.end_line
+    } else {
+        assert false
+    }
+
+    assert_decl_item(ast.items[3], DeclKind.Struct, "Beta", Visibility.Pub)
+}

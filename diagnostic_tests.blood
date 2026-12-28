@@ -1,8 +1,8 @@
 namespace oneg
 
-test "all_rules has 20 unique non-empty rules" {
+test "all_rules has 19 unique non-empty rules" {
     let rules = all_rules()
-    assert rules.len() == 20
+    assert rules.len() == 19
     let codes: Set<str> = Set.new()
     let slugs: Set<str> = Set.new()
     for r in rules {
@@ -18,8 +18,8 @@ test "all_rules has 20 unique non-empty rules" {
         assert codes.insert(r.code.clone())
         assert slugs.insert(r.slug.clone())
     }
-    assert codes.len() == 20
-    assert slugs.len() == 20
+    assert codes.len() == 19
+    assert slugs.len() == 19
 }
 
 test "find_rule matches by code, slug, and returns None when missing" {
@@ -39,9 +39,9 @@ test "find_rule matches by code, slug, and returns None when missing" {
         assert r.slug == "cognitive_complexity"
     }
 
-    let advice_207 = find_rule("ON207")
-    assert advice_207.is_some()
-    if advice_207 is .Some(r) {
+    let advice_206 = find_rule("ON206")
+    assert advice_206.is_some()
+    if advice_206 is .Some(r) {
         assert r.slug == "wall_clock_sleep_in_test"
         assert r.default_severity == Severity.Advice
     }
@@ -53,6 +53,13 @@ test "find_rule matches by code, slug, and returns None when missing" {
         assert r.default_severity == Severity.Advice
     }
 
+    let advice_402 = find_rule("ON402")
+    assert advice_402.is_some()
+    if advice_402 is .Some(r) {
+        assert r.slug == "raw_libc_effect"
+        assert r.default_severity == Severity.Advice
+    }
+
     let advice_403 = find_rule("ON403")
     assert advice_403.is_some()
     if advice_403 is .Some(r) {
@@ -60,6 +67,8 @@ test "find_rule matches by code, slug, and returns None when missing" {
         assert r.default_severity == Severity.Advice
     }
 
+    assert find_rule("ON207").is_none()
+    assert find_rule("tautological_assert").is_none()
     assert find_rule("ON999").is_none()
     assert find_rule("").is_none()
     assert find_rule("ON1xx").is_none()

@@ -154,7 +154,7 @@ priv fn is_top_level_starter(tokens: Vec<Token>, pos: u64) -> bool {
     t == "namespace" || t == "pub" || t == "priv" || t == "fn" || t == "test"
         || t == "struct" || t == "enum" || t == "const" || t == "type"
         || t == "trait" || t == "service" || t == "layer" || t == "impl"
-        || t == "bundle" || t == "linear" || t == "extern"
+        || t == "bundle" || t == "linear" || t == "extern" || t == "shareable"
 }
 
 priv fn is_fn_clause_kw(tokens: Vec<Token>, pos: u64) -> bool {
@@ -522,7 +522,7 @@ priv fn parse_path_set_into(tokens: Vec<Token>, mut pos: u64, mut out: Vec<str>)
 
 priv fn is_fn_header_clause_stop(tokens: Vec<Token>, pos: u64, allow_newline_starter: bool) -> bool {
     let k = tokens[pos].kind
-    if k == TokenKind.LBrace || k == TokenKind.RBrace || k == TokenKind.Semi {
+    if k == TokenKind.LBrace || k == TokenKind.RBrace || k == TokenKind.Semi || k == TokenKind.Eq {
         return true
     }
     if is_fn_clause_kw(tokens, pos) {
@@ -641,6 +641,9 @@ priv fn parse_fn(
     } else if tok_kind(tokens, pos) == TokenKind.Semi {
         end_span = tok_span(tokens, pos)
         pos += 1
+    } else if tok_kind(tokens, pos) == TokenKind.Eq {
+        skip_non_braced_decl_tail(tokens, mut pos)
+        end_span = tok_span(tokens, pos - 1)
     }
 
     FnItem {
@@ -967,6 +970,11 @@ priv fn parse_top_level_item(tokens: Vec<Token>, mut pos: u64, mut ns: str, mut 
             items.push(.Fn(f))
             return
         }
+    }
+    if is_kw(tokens, pos, "shareable") && is_kw(tokens, pos + 1, "service") {
+        pos += 1
+        parse_decl(tokens, mut pos, start_span, vis, .Service, move attrs, mut items)
+        return
     }
     if match_decl_kind(tokens, pos) is .Some(kind) {
         parse_decl(tokens, mut pos, start_span, vis, kind, move attrs, mut items)

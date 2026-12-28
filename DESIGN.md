@@ -45,7 +45,7 @@ o-negative/
 ├── diagnostic.blood         # Finding, Severity (Warn | Advice), Span, RuleMeta (for `rules`/`explain`)
 ├── rules/
 │   ├── complexity.blood     # ON101–ON103
-│   ├── safety.blood         # ON201–ON207
+│   ├── safety.blood         # ON201–ON206
 │   ├── ownership.blood      # ON301–ON304
 │   ├── effects.blood        # ON401–ON403
 │   └── arch_safety.blood    # ON501–ON503
@@ -159,7 +159,7 @@ reason = "domain layer must stay pure and I/O-free"
 
 ---
 
-## 5. v0.1 Rule Catalog (20 Rules)
+## 5. v0.1 Rule Catalog (19 Rules)
 
 ### `ON1xx` — Structural Rot
 | Code | Slug | Default | Specification & Exclusions |
@@ -174,10 +174,9 @@ reason = "domain layer must stay pure and I/O-free"
 | `ON201` | `suppression_without_reason` | `warn` | `// oneg: allow(...)` or `allow-file(...)` without `-- <reason>`. |
 | `ON202` | `blanket_suppression` | `warn` | `// oneg: allow` or `allow(*)` without explicit rule codes. |
 | `ON203` | `unused_suppression` | `warn` | Inline suppression matching zero findings. |
-| `ON204` | `hardcoded_tmp_path` | `warn` | String literal starting with `"/tmp/"` inside a `test` block — hints `std.test.TempDir.with_prefix(...)` + `defer close_quiet`. |
+| `ON204` | `hardcoded_tmp_path` | `warn` | String literal starting with `"/tmp/"` inside a `test` block that wires a host-FS provider (`Host`, `Fs.Live`, etc.; pure and `MemFs`-backed tests are excluded) — hints `std.test.TempDir.with_prefix(...)` + `defer close_quiet`. |
 | `ON205` | `unasserted_verify_call` | `warn` | `verify.simulate(...)`, `verify.campaign(...)`, or `*.try_explore`/`try_liveness`/`try_conform`/`try_linearizable` inside a `test` block whose result is discarded without `.assert_ok()` or `.assert_proved()`. |
-| `ON206` | `tautological_assert` | `warn` | `assert true`, `assert x == x`, `requires true`, or `verify.property(..., trials: < 10)`. |
-| `ON207` | `wall_clock_sleep_in_test` | `advice` | `std.tasks.sleep(...)` inside a `test` block without `provide { ... Tasks.Deterministic ... }` (excluding `@tag("integration")` tests). |
+| `ON206` | `wall_clock_sleep_in_test` | `advice` | `std.tasks.sleep(...)` inside a `test` block without `provide { ... Tasks.Deterministic ... }` (excluding `@tag("integration")` tests). |
 
 ### `ON3xx` — Zero-RC & Visibility Traps
 | Code | Slug | Default | Specification & Exclusions |
@@ -191,7 +190,7 @@ reason = "domain layer must stay pure and I/O-free"
 | Code | Slug | Default | Specification & Exclusions |
 |---|---|---|---|
 | `ON401` | `broad_host_effect` | `warn` | `needs { std.sys.Host }` on non-`main` functions — violates least-privilege capabilities and forces callers/tests to wire the full host. Hint: declare only minimal services (`std.sys.Fs`, `std.sys.Clock`, `std.sys.Stdio`, etc.). |
-| `ON402` | `raw_libc_effect` | `warn` | `needs { std.os.Libc }` in non-FFI code (`Libc` is outside `Host` and unmockable). Hint: prefer `std.sys.Stdio`, `std.sys.Fs`, `std.sys.Env`, or returning `u8` from `main`. |
+| `ON402` | `raw_libc_effect` | `advice` | `needs { std.os.Libc }` in non-FFI code (`Libc` is outside `Host` and unmockable). Hint: prefer `std.sys.Stdio`, `std.sys.Fs`, `std.sys.Env`, or returning `u8` from `main`. |
 | `ON403` | `live_layer_in_test` | `advice` | `provide { std.sys.Host }` or `provide { ... *.Live ... }` inside `test` blocks (excluding `@tag("integration")` tests). Demotes tests to non-deterministic, uncacheable `HostEffectful`; hint `MemFs`, `Clock.Fixed`/`Clock.Test`, `Env.Test`, `Stdio.Capture`, or `Tasks.Deterministic`. |
 
 ### `ON5xx` — Architectural Boundaries & Concurrency Safety
@@ -285,7 +284,7 @@ Run `oneg check --json --max-findings 20` on a deliberately messy Blood fixture 
 |---|---|---|
 | **M1 — Foundation** | `package.blood`, `lexer.blood`, `parser.blood`, `local_types.blood`, `diagnostic.blood` | `blood test` passes lexer, structural parser, and local-type golden suite |
 | **M2 — Engine & Config** | `config.blood` (layered TOML + `[[boundaries]]`), `walk.blood` (+ `--diff`), `suppress.blood`, `report.blood` (+ `--max-findings`), `main.blood` (`check`, `rules`, `explain`) | Config precedence/cycle tests + `--json` schema + truncation + exit-code tests pass |
-| **M3 — Rule Packs** | `rules/{complexity,safety,ownership,effects,arch_safety}.blood` + `index.blood` | All 20 rules pass positive & negative fixture suites; `oneg` passes on itself |
+| **M3 — Rule Packs** | `rules/{complexity,safety,ownership,effects,arch_safety}.blood` + `index.blood` | All 19 rules pass positive & negative fixture suites; `oneg` passes on itself |
 | **M4 — Real-World Audit** | Run against external Blood repos; calibrate thresholds & eliminate false positives | `< 5%` warn false-positive rate, `< 500ms` scan time, zero parser crashes |
 
 ### v0.2 / v0.3 Roadmap
