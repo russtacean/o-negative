@@ -1,0 +1,467 @@
+namespace oneg
+
+test "parse namespace and visibility across top-level declarations" {
+    let src = """
+namespace foo.bar.baz
+
+pub struct PublicStruct { pub x: u64 }
+priv enum PrivateEnum { A, B }
+const BARE_CONST: u64 = 42
+pub type Alias<T> = Option<T>
+priv trait Helper { fn run(self) -> u64 }
+service BareService { fn ping() -> bool }
+pub fn exported() -> u64 { 1 }
+priv fn hidden() -> u64 { 2 }
+fn bare_fn() -> u64 { 3 }
+"""
+    let ast = parse_file("sample.blood", src)
+    assert ast.path == "sample.blood"
+    assert ast.ns == "foo.bar.baz"
+
+    // 9 top-level items + 2 member fns inside Helper and BareService
+    assert ast.items.len() == 11
+
+    if ast.items[0] is .Decl(d) {
+        assert d.kind == DeclKind.Struct
+        assert d.name == "PublicStruct"
+        assert d.visibility == Visibility.Pub
+        assert ast.tokens[d.body_tok_start].kind == TokenKind.LBrace
+        assert ast.tokens[d.body_tok_end - 1].kind == TokenKind.RBrace
+    } else {
+        assert false
+    }
+
+    if ast.items[1] is .Decl(d) {
+        assert d.kind == DeclKind.Enum
+        assert d.name == "PrivateEnum"
+        assert d.visibility == Visibility.Priv
+    } else {
+        assert false
+    }
+
+    if ast.items[2] is .Decl(d) {
+        assert d.kind == DeclKind.Const
+        assert d.name == "BARE_CONST"
+        assert d.visibility == Visibility.Bare
+        assert d.body_tok_start == 0
+        assert d.body_tok_end == 0
+    } else {
+        assert false
+    }
+
+    if ast.items[3] is .Decl(d) {
+        assert d.kind == DeclKind.TypeAlias
+        assert d.name == "Alias"
+        assert d.visibility == Visibility.Pub
+    } else {
+        assert false
+    }
+
+    if ast.items[4] is .Decl(d) {
+        assert d.kind == DeclKind.Trait
+        assert d.name == "Helper"
+        assert d.visibility == Visibility.Priv
+    } else {
+        assert false
+    }
+
+    if ast.items[5] is .Fn(f) {
+        assert f.name == "run"
+        assert f.is_member
+        assert !f.has_body
+        assert f.return_type == "u64"
+    } else {
+        assert false
+    }
+
+    if ast.items[6] is .Decl(d) {
+        assert d.kind == DeclKind.Service
+        assert d.name == "BareService"
+        assert d.visibility == Visibility.Bare
+    } else {
+        assert false
+    }
+
+    if ast.items[7] is .Fn(f) {
+        assert f.name == "ping"
+        assert f.is_member
+        assert !f.has_body
+        assert f.return_type == "bool"
+    } else {
+        assert false
+    }
+
+    if ast.items[8] is .Fn(f) {
+        assert f.name == "exported"
+        assert f.visibility == Visibility.Pub
+        assert !f.is_member
+        assert f.has_body
+    } else {
+        assert false
+    }
+
+    if ast.items[9] is .Fn(f) {
+        assert f.name == "hidden"
+        assert f.visibility == Visibility.Priv
+        assert !f.is_member
+    } else {
+        assert false
+    }
+
+    if ast.items[10] is .Fn(f) {
+        assert f.name == "bare_fn"
+        assert f.visibility == Visibility.Bare
+        assert !f.is_member
+    } else {
+        assert false
+    }
+}
+
+test "parse linear types, extern service, and bundle" {
+    let src = """
+namespace sys.io
+
+pub linear struct Handle { fd: u64 }
+priv linear enum State { Open, Closed }
+pub extern service NativeFs {
+    fn open(path: str) -> u64
+}
+pub bundle Host = std.sys.Fs + std.sys.Clock
+"""
+    let ast = parse_file("io.blood", src)
+    assert ast.ns == "sys.io"
+    assert ast.items.len() == 5
+
+    if ast.items[0] is .Decl(d) {
+        assert d.kind == DeclKind.Struct
+        assert d.name == "Handle"
+        assert d.visibility == Visibility.Pub
+    } else {
+        assert false
+    }
+
+    if ast.items[1] is .Decl(d) {
+        assert d.kind == DeclKind.Enum
+        assert d.name == "State"
+        assert d.visibility == Visibility.Priv
+    } else {
+        assert false
+    }
+
+    if ast.items[2] is .Decl(d) {
+        assert d.kind == DeclKind.ExternService
+        assert d.name == "NativeFs"
+        assert d.visibility == Visibility.Pub
+    } else {
+        assert false
+    }
+
+    if ast.items[3] is .Fn(f) {
+        assert f.name == "open"
+        assert f.is_member
+        assert !f.has_body
+    } else {
+        assert false
+    }
+
+    if ast.items[4] is .Decl(d) {
+        assert d.kind == DeclKind.Bundle
+        assert d.name == "Host"
+        assert d.visibility == Visibility.Pub
+    } else {
+        assert false
+    }
+}
+
+test "parse full fn signature with companion name, generics, clauses, and body slice" {
+    let src = """
+namespace app
+
+@export
+@budget(max_heap_allocs: 0)
+@http.get("/items")
+pub fn Store.fetch<T: Copy + Eq, U>(mut a: Vec<Option<u64>>, move b: str, c: std.Tape) -> Option<view str>
+    from { a }
+    needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed }
+    requires a.len() > 0
+    ensures { r => r.is_some() }
+{
+    let x = a.len()
+    .Some(b)
+}
+"""
+    let ast = parse_file("store.blood", src)
+    assert ast.items.len() == 1
+
+    if ast.items[0] is .Fn(f) {
+        assert f.name == "Store.fetch"
+        assert f.visibility == Visibility.Pub
+        assert !f.is_member
+        assert f.attrs.len() == 3
+        assert has_attr(f.attrs, "export")
+        assert has_attr(f.attrs, "budget")
+        assert has_attr(f.attrs, "http.get")
+        assert !has_attr(f.attrs, "tag")
+        assert f.attrs[0].args_text == ""
+        assert f.attrs[1].args_text == "max_heap_allocs: 0"
+        assert f.attrs[2].args_text == "\"/items\""
+
+        assert f.params.len() == 3
+        assert f.params[0].name == "a"
+        assert f.params[0].is_mut
+        assert !f.params[0].is_move
+        assert f.params[0].type_text == "Vec<Option<u64>>"
+
+        assert f.params[1].name == "b"
+        assert !f.params[1].is_mut
+        assert f.params[1].is_move
+        assert f.params[1].type_text == "str"
+
+        assert f.params[2].name == "c"
+        assert !f.params[2].is_mut
+        assert !f.params[2].is_move
+        assert f.params[2].type_text == "std.Tape"
+
+        assert f.return_type == "Option<view str>"
+        assert f.needs.len() == 2
+        assert f.needs[0] == "std.sys.Fs"
+        assert f.needs[1] == "std.sys.Clock"
+        assert f.fails.len() == 2
+        assert f.fails[0] == "std.sys.IoError"
+        assert f.fails[1] == "std.Malformed"
+
+        assert f.has_body
+        assert f.body_tok_start < f.body_tok_end
+        assert ast.tokens[f.body_tok_start].kind == TokenKind.LBrace
+        assert ast.tokens[f.body_tok_end - 1].kind == TokenKind.RBrace
+        assert ast.tokens[f.body_tok_start + 1].text == "let"
+    } else {
+        assert false
+    }
+}
+
+test "parse tests with attributes, tags, and seeded parameters" {
+    let src = """
+namespace app
+
+test "simple unit test" {
+    assert 1 + 1 == 2
+}
+
+@tag("integration")
+@budget(max_heap_allocs: 0)
+test "roundtrip" (seed: u64, mut t: std.Tape) {
+    let x = seed
+    assert x == seed
+}
+"""
+    let ast = parse_file("app_tests.blood", src)
+    assert ast.items.len() == 2
+
+    if ast.items[0] is .Test(t) {
+        assert t.name == "simple unit test"
+        assert t.attrs.is_empty()
+        assert t.params.is_empty()
+        assert !has_tag(t.attrs, "integration")
+        assert ast.tokens[t.body_tok_start].kind == TokenKind.LBrace
+        assert ast.tokens[t.body_tok_end - 1].kind == TokenKind.RBrace
+    } else {
+        assert false
+    }
+
+    if ast.items[1] is .Test(t) {
+        assert t.name == "roundtrip"
+        assert t.attrs.len() == 2
+        assert has_tag(t.attrs, "integration")
+        assert !has_tag(t.attrs, "slow")
+        assert has_attr(t.attrs, "budget")
+        assert t.params.len() == 2
+        assert t.params[0].name == "seed"
+        assert t.params[0].type_text == "u64"
+        assert !t.params[0].is_mut
+        assert t.params[1].name == "t"
+        assert t.params[1].type_text == "std.Tape"
+        assert t.params[1].is_mut
+    } else {
+        assert false
+    }
+}
+
+test "parse impl and layer extract member fns with is_member true" {
+    let src = """
+namespace app
+
+impl Show for Foo {
+    fn show(self) -> str {
+        "Foo"
+    }
+}
+
+pub layer MemClock: std.sys.Clock {
+    fn now() -> u64 {
+        0
+    }
+    priv fn tick(mut n: u64) {
+        n += 1
+    }
+}
+"""
+    let ast = parse_file("impls.blood", src)
+    assert ast.items.len() == 5
+
+    if ast.items[0] is .Decl(d) {
+        assert d.kind == DeclKind.Impl
+        assert d.name == "Show for Foo"
+    } else {
+        assert false
+    }
+
+    if ast.items[1] is .Fn(f) {
+        assert f.name == "show"
+        assert f.is_member
+        assert f.has_body
+        assert f.return_type == "str"
+    } else {
+        assert false
+    }
+
+    if ast.items[2] is .Decl(d) {
+        assert d.kind == DeclKind.Layer
+        assert d.name == "MemClock"
+        assert d.visibility == Visibility.Pub
+    } else {
+        assert false
+    }
+
+    if ast.items[3] is .Fn(f) {
+        assert f.name == "now"
+        assert f.is_member
+        assert f.has_body
+    } else {
+        assert false
+    }
+
+    if ast.items[4] is .Fn(f) {
+        assert f.name == "tick"
+        assert f.is_member
+        assert f.visibility == Visibility.Priv
+        assert f.has_body
+    } else {
+        assert false
+    }
+}
+
+test "parser error resilience on malformed and incomplete inputs" {
+    let src = """
+namespace broken
+
+??? stray tokens } } { ignored }
+
+pub fn recovered(x: u64) -> u64 {
+    if x > 0 { return x }
+    0
+}
+
+pub fn unclosed(a: u64) {
+    let y = a + 1
+"""
+    let ast = parse_file("broken.blood", src)
+    assert ast.ns == "broken"
+    assert ast.items.len() == 2
+
+    if ast.items[0] is .Fn(f) {
+        assert f.name == "recovered"
+        assert f.has_body
+        assert ast.tokens[f.body_tok_start].kind == TokenKind.LBrace
+        assert ast.tokens[f.body_tok_end - 1].kind == TokenKind.RBrace
+    } else {
+        assert false
+    }
+
+    if ast.items[1] is .Fn(f) {
+        assert f.name == "unclosed"
+        assert f.has_body
+        assert ast.tokens[f.body_tok_start].kind == TokenKind.LBrace
+    } else {
+        assert false
+    }
+}
+
+test "self-parse realistic multi-item Blood source" {
+    let src = """
+namespace oneg
+
+/// Severity level for a diagnostic finding.
+@derive(Copy, Eq, Show)
+pub enum Severity {
+    Warn
+    Advice
+}
+
+/// 1-indexed line and column span within a source file.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start_line: u64
+    pub start_col: u64
+    pub end_line: u64
+    pub end_col: u64
+}
+
+priv fn severity_str(s: Severity) -> str {
+    match s {
+        .Warn => "warn"
+        .Advice => "advice"
+    }
+}
+
+priv fn find_rule(query: str) -> Option<RuleMeta> {
+    let rules = all_rules()
+    for r in move rules {
+        if r.code == query || r.slug == query {
+            return .Some(r)
+        }
+    }
+    .None
+}
+"""
+    let ast = parse_file("diagnostic.blood", src)
+    assert ast.ns == "oneg"
+    assert ast.comments.len() == 2
+    assert ast.items.len() == 4
+
+    if ast.items[0] is .Decl(d) {
+        assert d.kind == DeclKind.Enum
+        assert d.name == "Severity"
+        assert has_attr(d.attrs, "derive")
+        assert d.attrs[0].args_text == "Copy, Eq, Show"
+    } else {
+        assert false
+    }
+
+    if ast.items[1] is .Decl(d) {
+        assert d.kind == DeclKind.Struct
+        assert d.name == "Span"
+        assert has_attr(d.attrs, "derive")
+    } else {
+        assert false
+    }
+
+    if ast.items[2] is .Fn(f) {
+        assert f.name == "severity_str"
+        assert f.visibility == Visibility.Priv
+        assert f.return_type == "str"
+        assert f.has_body
+    } else {
+        assert false
+    }
+
+    if ast.items[3] is .Fn(f) {
+        assert f.name == "find_rule"
+        assert f.visibility == Visibility.Priv
+        assert f.return_type == "Option<RuleMeta>"
+        assert f.has_body
+    } else {
+        assert false
+    }
+}
