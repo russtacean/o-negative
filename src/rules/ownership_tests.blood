@@ -2,7 +2,7 @@ namespace oneg
 
 priv fn run_ownership(src: str) -> Vec<Finding> {
     let ast = parse_file("fixture.blood", src)
-    let ctx = new_file_ctx(move ast)
+    let ctx = new_file_context(move ast)
     run_ownership_rules(mut ctx)
     ctx.findings
 }

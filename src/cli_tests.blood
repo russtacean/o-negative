@@ -404,7 +404,7 @@ allow = ["ON403"]
 [per-file-ignores]
 "*_tests.blood" = ["ON206"]
 """
-    let (base_cfg, _) = parse_config_str("oneg.toml", toml_text, default_config())?
+    let (base_cfg, _) = parse_config_str("oneg.toml", toml_text)?
     let opts = CheckOptions {
         paths: ["."]
         format: .Text

@@ -1,0 +1,179 @@
+namespace oneg
+
+priv fn run_tmp_paths(src: str) -> Vec<Finding> {
+    let ast = parse_file("sample_tests.blood", src)
+    let ctx = new_file_context(move ast)
+    run_tmp_path_rules(mut ctx)
+    ctx.findings
+}
+
+// --- ON204: hardcoded_tmp_path ---
+
+test "ON204 positive: flags double-quoted /tmp/ path under SystemFs" {
+    let src = """
+namespace sample
+
+test "writes temp file" {
+    provide { std.sys.SystemFs } {
+        let p = "/tmp/oneg_fixture.txt"
+        assert p.len() > 0
+    }
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.len() == 1
+    assert hits[0].code == "ON204"
+    assert hits[0].slug == "hardcoded_tmp_path"
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 5
+    assert hits[0].symbol == "writes temp file"
+    assert hits[0].hint.contains("TempDir.with_prefix")
+}
+
+test "ON204 positive: flags raw string /tmp/ path under Host" {
+    let src = """
+namespace sample
+
+test "raw tmp path" {
+    provide { std.sys.Host } {
+        let p = r"/tmp/raw_fixture.log"
+        assert p.len() > 0
+    }
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.len() == 1
+    assert hits[0].code == "ON204"
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 5
+    assert !hits[0].hint.is_empty()
+}
+
+test "ON204 positive: flags /tmp/ path under FsSys and Libc" {
+    let src = """
+namespace sample
+
+test "fs sys and libc" {
+    provide { std.sys.FsSys } {
+        std.sys.write_text("/tmp/fs_sys.txt", "a")
+    }
+    provide { std.os.Libc } {
+        let p = "/tmp/libc.txt"
+        assert p.len() > 0
+    }
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.len() == 2
+    assert hits[0].span.start_line == 5
+    assert hits[1].span.start_line == 8
+}
+
+test "ON204 negative: allows TempDir and non-/tmp/ paths under SystemFs" {
+    let src = """
+namespace sample
+
+test "uses TempDir" {
+    provide { std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("oneg")?
+        let p = "fixtures/tmp/data.txt"
+        let q = "/var/tmp/other.txt"
+        assert dir.len() > 0 && p.len() > 0 && q.len() > 0
+    }
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.is_empty()
+}
+
+test "ON204 negative: ignores /tmp/ literal outside test blocks" {
+    let src = """
+namespace sample
+
+priv fn default_socket() -> str {
+    provide { std.sys.SystemFs } {
+        "/tmp/oneg.sock"
+    }
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.is_empty()
+}
+
+test "ON204 negative: skips pure CLI or path test without host-FS provider" {
+    let src = """
+namespace sample
+
+test "cli parsing" {
+    let a = parse_cli(["--lock=/tmp/foo"])
+    let b = parse_cli(["--lock", "/tmp/foo"])
+    assert a.len() > 0 && b.len() > 0
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.is_empty()
+}
+
+test "ON204 negative: skips /tmp/ inside mock or virtual FS providers" {
+    let src = """
+namespace sample
+
+test "mock fs providers" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/tmp/a", "x")
+    }
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            std.sys.write_text("/tmp/b", "y")
+        }
+        provide { std.sys.SimFs } {
+            std.sys.write_text("/tmp/c", "z")
+        }
+        provide { std.sys.DenyAllFs } {
+            std.sys.write_text("/tmp/d", "w")
+        }
+        provide { std.sys.Fs.Empty } {
+            std.sys.write_text("/tmp/e", "v")
+        }
+    }
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.is_empty()
+}
+
+test "ON204 negative: skips comparison, inspection calls, and byte string literals" {
+    let src = """
+namespace sample
+
+test "inspect tmp prefix" {
+    provide { std.sys.SystemFs } {
+        assert p.starts_with("/tmp/blood-")
+        assert p.ends_with("/tmp/tail")
+        assert p.contains("/tmp/mid")
+        assert io_of("/tmp/io") == ok
+        assert p == "/tmp/exact"
+        assert p != "/tmp/other"
+        let raw = b"/tmp/bytes"
+        assert raw.len() > 0
+    }
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.is_empty()
+}
+
+test "ON204 negative: skips dot-segment path traversal fixtures" {
+    let src = """
+namespace sample
+
+test "dot segments" {
+    provide { std.sys.SystemFs } {
+        let bad = ["/tmp/.", "/tmp/..", "/tmp/a/../b", "/tmp/a/./b"]
+        assert bad.len() == 4
+    }
+}
+"""
+    let hits = run_tmp_paths(src)
+    assert hits.is_empty()
+}

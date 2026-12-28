@@ -37,7 +37,7 @@ from = "src/domain/*.blood"
 forbid = ["std.sys.Fs", "std.sys.Net"]
 reason = "domain layer must stay pure"
 """
-    let (cfg, ext) = parse_config_str("oneg.toml", toml_text, default_config())?
+    let (cfg, ext) = parse_config_str("oneg.toml", toml_text)?
     assert ext == .Some("../oneg.toml")
     assert cfg.thresholds.cognitive_complexity == 25
     assert cfg.thresholds.nesting_depth == 6
@@ -60,7 +60,7 @@ reason = "domain layer must stay pure"
 }
 
 test "parse_config_str rejects unknown top-level table" {
-    let res = try parse_config_str("oneg.toml", "[unknown]\nfoo = 1\n", default_config())
+    let res = try parse_config_str("oneg.toml", "[unknown]\nfoo = 1\n")
     assert res.is_err()
     if res is .Err(e) {
         assert e.path == "oneg.toml"
@@ -69,7 +69,7 @@ test "parse_config_str rejects unknown top-level table" {
 }
 
 test "parse_config_str rejects unknown threshold key" {
-    let res = try parse_config_str("oneg.toml", "[thresholds]\nmax_lines = 100\n", default_config())
+    let res = try parse_config_str("oneg.toml", "[thresholds]\nmax_lines = 100\n")
     assert res.is_err()
     if res is .Err(e) {
         assert e.message.contains("max_lines")
@@ -77,12 +77,12 @@ test "parse_config_str rejects unknown threshold key" {
 }
 
 test "parse_config_str rejects negative threshold" {
-    let res = try parse_config_str("oneg.toml", "[thresholds]\nnesting_depth = -1\n", default_config())
+    let res = try parse_config_str("oneg.toml", "[thresholds]\nnesting_depth = -1\n")
     assert res.is_err()
 }
 
 test "parse_config_str rejects invalid rule code" {
-    let res = try parse_config_str("oneg.toml", "[rules]\nallow = [\"ON999\"]\n", default_config())
+    let res = try parse_config_str("oneg.toml", "[rules]\nallow = [\"ON999\"]\n")
     assert res.is_err()
     if res is .Err(e) {
         assert e.message.contains("ON999")
@@ -90,7 +90,7 @@ test "parse_config_str rejects invalid rule code" {
 }
 
 test "parse_config_str rejects invalid rule code in per-file-ignores" {
-    let res = try parse_config_str("oneg.toml", "[per-file-ignores]\n\"*_tests.blood\" = [\"ON999\"]\n", default_config())
+    let res = try parse_config_str("oneg.toml", "[per-file-ignores]\n\"*_tests.blood\" = [\"ON999\"]\n")
     assert res.is_err()
 }
 
@@ -100,7 +100,7 @@ test "parse_config_str rejects boundary missing reason" {
 from = "src/domain/*.blood"
 forbid = ["std.sys.Fs"]
 """
-    let res = try parse_config_str("oneg.toml", text, default_config())
+    let res = try parse_config_str("oneg.toml", text)
     assert res.is_err()
     if res is .Err(e) {
         assert e.message.contains("reason")
@@ -286,7 +286,7 @@ from = "src/domain/*.blood"
 forbid = []
 reason = "domain layer must stay pure"
 """
-    let res = try parse_config_str("oneg.toml", text, default_config())
+    let res = try parse_config_str("oneg.toml", text)
     assert res.is_err()
     if res is .Err(e) {
         assert e.message.contains("forbid")
@@ -312,9 +312,9 @@ exclude = ["gen/**"]
         assert config_match_path(cfg, "/other/src/domain/order.blood") == "/other/src/domain/order.blood"
         assert config_match_path(cfg, "src/domain/order.blood") == "src/domain/order.blood"
 
-        assert is_rule_id_allowed(cfg, "/repo/pkg/src/domain/order.blood", .ON101)
-        assert !is_rule_id_allowed(cfg, "/repo/pkg/src/domain/order.blood", .ON102)
-        assert !is_rule_id_allowed(cfg, "/other/src/domain/order.blood", .ON101)
+        assert is_rule_allowed(cfg, "/repo/pkg/src/domain/order.blood", .ON101)
+        assert !is_rule_allowed(cfg, "/repo/pkg/src/domain/order.blood", .ON102)
+        assert !is_rule_allowed(cfg, "/other/src/domain/order.blood", .ON101)
 
         assert is_file_excluded(cfg, "/repo/pkg/gen/auto.blood")
         assert !is_file_excluded(cfg, "/repo/pkg/src/main.blood")
@@ -334,23 +334,23 @@ exclude = ["target/**", "*_gen.blood"]
 "*_tests.blood" = ["ON1xx"]
 "src/domain/*.blood" = ["cognitive_complexity"]
 """
-    let (cfg, _) = parse_config_str("oneg.toml", text, default_config())?
+    let (cfg, _) = parse_config_str("oneg.toml", text)?
 
     // Global allow
-    assert is_rule_allowed(cfg, "src/main.blood", "ON304", "bare_item_visibility")
-    assert !is_rule_allowed(cfg, "src/main.blood", "ON101", "cognitive_complexity")
+    assert is_rule_allowed(cfg, "src/main.blood", .ON304)
+    assert !is_rule_allowed(cfg, "src/main.blood", .ON101)
 
     // Per-file ignores via group and slug
-    assert is_rule_allowed(cfg, "src/foo_tests.blood", "ON101", "cognitive_complexity")
-    assert is_rule_allowed(cfg, "src/foo_tests.blood", "ON102", "deep_nesting")
-    assert !is_rule_allowed(cfg, "src/foo_tests.blood", "ON401", "broad_host_effect")
-    assert is_rule_allowed(cfg, "src/domain/order.blood", "ON101", "cognitive_complexity")
-    assert !is_rule_allowed(cfg, "src/domain/order.blood", "ON102", "deep_nesting")
+    assert is_rule_allowed(cfg, "src/foo_tests.blood", .ON101)
+    assert is_rule_allowed(cfg, "src/foo_tests.blood", .ON102)
+    assert !is_rule_allowed(cfg, "src/foo_tests.blood", .ON401)
+    assert is_rule_allowed(cfg, "src/domain/order.blood", .ON101)
+    assert !is_rule_allowed(cfg, "src/domain/order.blood", .ON102)
 
     // Deny
-    assert is_rule_denied(cfg, "ON206", "wall_clock_sleep_in_test")
-    assert is_rule_denied(cfg, "ON303", "str_clear_in_pure")
-    assert !is_rule_denied(cfg, "ON101", "cognitive_complexity")
+    assert is_rule_denied(cfg, .ON206)
+    assert is_rule_denied(cfg, .ON303)
+    assert !is_rule_denied(cfg, .ON101)
 
     // File exclusion
     assert is_file_excluded(cfg, "target/debug/out.blood")

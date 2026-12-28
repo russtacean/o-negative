@@ -15,9 +15,9 @@ test "all_rules has 19 unique non-empty rules" {
         assert !r.rationale.is_empty()
         assert !r.bad_example.is_empty()
         assert !r.good_example.is_empty()
-        assert is_valid_rule_or_group(grp_str)
+        assert parse_rule_spec(grp_str).is_some()
         assert rule_matches_spec(r.id, .Group(r.group))
-        assert matches_rule_spec(r.code, r.slug, grp_str)
+        assert rule_matches_spec(r.id, .Rule(r.id))
         assert codes.insert(r.code.clone())
         assert slugs.insert(r.slug.clone())
     }
@@ -78,35 +78,33 @@ test "find_rule matches by code, slug, and returns None when missing" {
     assert find_rule("ON1xx").is_none()
 }
 
-test "is_valid_rule_or_group validates codes, slugs, groups, and rejects invalid" {
-    assert is_valid_rule_or_group("ON101")
-    assert is_valid_rule_or_group("ON503")
-    assert is_valid_rule_or_group("cognitive_complexity")
-    assert is_valid_rule_or_group("blocking_in_defer")
-    assert is_valid_rule_or_group("ON1xx")
-    assert is_valid_rule_or_group("ON2xx")
-    assert is_valid_rule_or_group("ON3xx")
-    assert is_valid_rule_or_group("ON4xx")
-    assert is_valid_rule_or_group("ON5xx")
+test "parse_rule_spec validates codes, slugs, groups, and rejects invalid" {
+    assert parse_rule_spec("ON101").is_some()
+    assert parse_rule_spec("ON503").is_some()
+    assert parse_rule_spec("cognitive_complexity").is_some()
+    assert parse_rule_spec("blocking_in_defer").is_some()
+    assert parse_rule_spec("ON1xx").is_some()
+    assert parse_rule_spec("ON2xx").is_some()
+    assert parse_rule_spec("ON3xx").is_some()
+    assert parse_rule_spec("ON4xx").is_some()
+    assert parse_rule_spec("ON5xx").is_some()
 
-    assert !is_valid_rule_or_group("ON6xx")
-    assert !is_valid_rule_or_group("ON0xx")
-    assert !is_valid_rule_or_group("ON999")
-    assert !is_valid_rule_or_group("")
-    assert !is_valid_rule_or_group("bogus")
+    assert parse_rule_spec("ON6xx").is_none()
+    assert parse_rule_spec("ON0xx").is_none()
+    assert parse_rule_spec("ON999").is_none()
+    assert parse_rule_spec("").is_none()
+    assert parse_rule_spec("bogus").is_none()
 }
 
-test "matches_rule_spec matches exact code, slug, group prefix, and rejects non-matches" {
-    assert matches_rule_spec("ON101", "cognitive_complexity", "ON101")
-    assert matches_rule_spec("ON101", "cognitive_complexity", "cognitive_complexity")
-    assert matches_rule_spec("ON101", "cognitive_complexity", "ON1xx")
-    assert matches_rule_spec("ON503", "blocking_in_defer", "ON5xx")
+test "rule_matches_spec matches exact rule, group, and rejects non-matches" {
+    assert rule_matches_spec(.ON101, .Rule(.ON101))
+    assert rule_matches_spec(.ON101, .Group(.ON1xx))
+    assert rule_matches_spec(.ON503, .Group(.ON5xx))
 
-    assert !matches_rule_spec("ON101", "cognitive_complexity", "ON102")
-    assert !matches_rule_spec("ON101", "cognitive_complexity", "ON2xx")
-    assert !matches_rule_spec("ON101", "cognitive_complexity", "deep_nesting")
-    assert !matches_rule_spec("ON101", "cognitive_complexity", "")
-    assert !matches_rule_spec("ON101", "cognitive_complexity", "ON6xx")
+    assert !rule_matches_spec(.ON101, .Rule(.ON102))
+    assert !rule_matches_spec(.ON101, .Group(.ON2xx))
+    assert !rule_matches_spec(.ON503, .Rule(.ON101))
+    assert !rule_matches_spec(.ON503, .Group(.ON4xx))
 }
 
 test "severity_str returns lowercase labels" {
@@ -194,12 +192,6 @@ test "find_rule_id and parse_rule_group handle valid and invalid inputs" {
     assert parse_rule_group("ON6xx").is_none()
     assert parse_rule_group("ON101").is_none()
     assert parse_rule_group("").is_none()
-
-    // Synthetic codes still match exact code/slug and group prefix.
-    assert matches_rule_spec("ON999", "synthetic_rule", "ON999")
-    assert matches_rule_spec("ON999", "synthetic_rule", "synthetic_rule")
-    assert matches_rule_spec("ON199", "synthetic_rule", "ON1xx")
-    assert !matches_rule_spec("ON199", "synthetic_rule", "ON2xx")
 }
 
 test "make_finding and emit_finding populate canonical rule fields" {
@@ -225,9 +217,9 @@ test "make_finding and emit_finding populate canonical rule fields" {
     assert out[0].file == "src/ffi.blood"
 }
 
-test "new_file_ctx and emit append findings using ctx.ast.path" {
+test "new_file_context and emit append findings using ctx.ast.path" {
     let ast = parse_file("src/sample.blood", "namespace demo\npub fn f() -> u64 { 1 }\n")
-    let ctx = new_file_ctx(move ast)
+    let ctx = new_file_context(move ast)
     assert ctx.findings.is_empty()
     assert ctx.ast.path == "src/sample.blood"
 

@@ -377,33 +377,6 @@ priv fn find_rule(query: str) -> Option<RuleMeta> {
     find_rule_id(query).map { move id => rule_meta(id) }
 }
 
-/// Returns true if `spec` is a valid rule code, slug, or group prefix (`"ON1xx"`..`"ON5xx"`).
-priv fn is_valid_rule_or_group(spec: str) -> bool {
-    parse_rule_spec(spec).is_some()
-}
-
-/// Returns true if a finding with `code`/`slug` matches `spec` (exact code, exact slug, or group prefix).
-priv fn matches_rule_spec(code: str, slug: str, spec: str) -> bool {
-    if spec == code || spec == slug {
-        return true
-    }
-    if parse_rule_spec(spec) is .Some(parsed) {
-        if find_rule_id(code) is .Some(id) {
-            return rule_matches_spec(id, parsed)
-        }
-        if parsed is .Group(group) {
-            return match group {
-                .ON1xx => code.starts_with("ON1")
-                .ON2xx => code.starts_with("ON2")
-                .ON3xx => code.starts_with("ON3")
-                .ON4xx => code.starts_with("ON4")
-                .ON5xx => code.starts_with("ON5")
-            }
-        }
-    }
-    false
-}
-
 /// Builds a `Finding` with canonical code, slug, and default severity derived from `rule`.
 priv fn make_finding(
     rule: RuleId

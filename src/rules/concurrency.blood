@@ -2,7 +2,7 @@ namespace oneg
 
 /// Context distinguishing blocking-call checks inside a mutex lock (`ON502`) vs `defer`/`errdefer` (`ON503`).
 @derive(Copy, Eq)
-priv enum BlockingCtx {
+priv enum BlockingContext {
     Lock
     Defer
     Errdefer
@@ -50,9 +50,9 @@ priv fn is_param_closure_brace(tokens: Vec<Token>, brace_idx: u64, limit: u64) -
 }
 
 /// Returns the inner token range for a `{ ... }` block starting at `open_b` within `limit`.
-priv fn brace_scan_range(tokens: Vec<Token>, open_b: u64, limit: u64) -> TokRange {
+priv fn brace_scan_range(tokens: Vec<Token>, open_b: u64, limit: u64) -> TokenRange {
     let close_b = find_matching_brace_in(tokens, open_b, limit)
-    TokRange { start: open_b + 1, end: close_b }
+    TokenRange { start: open_b + 1, end: close_b }
 }
 
 /// Validates a `|...|` closure parameter header at `open_pipe` and returns the closing `|` index.
@@ -81,7 +81,7 @@ priv fn find_pipe_closure_end(tokens: Vec<Token>, open_pipe: u64, stop: u64) -> 
 }
 
 /// Resolves the inner token range of a pipe closure body starting after `close_pipe`.
-priv fn pipe_closure_body_range(tokens: Vec<Token>, close_pipe: u64, stop: u64) -> Option<TokRange> {
+priv fn pipe_closure_body_range(tokens: Vec<Token>, close_pipe: u64, stop: u64) -> Option<TokenRange> {
     let body_start = close_pipe + 1
     if body_start >= stop {
         return .None
@@ -102,7 +102,7 @@ priv fn pipe_closure_body_range(tokens: Vec<Token>, close_pipe: u64, stop: u64) 
             }
             .None
         }
-        _ => .Some(TokRange { start: body_start, end: stop })
+        _ => .Some(TokenRange { start: body_start, end: stop })
     }
 }
 
@@ -112,7 +112,7 @@ priv fn try_arg_closure_range(
     arg_start: u64
     stop: u64
     require_param: bool
-) -> Option<TokRange> {
+) -> Option<TokenRange> {
     if arg_start >= stop {
         return .None
     }
@@ -139,7 +139,7 @@ priv fn find_paren_arg_closure(
     open_p: u64
     stop: u64
     require_param: bool
-) -> Option<TokRange> {
+) -> Option<TokenRange> {
     let j = open_p + 1
     if try_arg_closure_range(tokens, j, stop, require_param) is .Some(range) {
         return .Some(range)
@@ -168,7 +168,7 @@ priv fn find_call_closure_range(
     after_name: u64
     limit: u64
     require_param: bool
-) -> Option<TokRange> {
+) -> Option<TokenRange> {
     let pos = skip_generics_in(tokens, after_name, limit)
     if pos >= limit {
         return .None
@@ -222,8 +222,8 @@ priv fn is_blocking_defer_path(path: str) -> bool {
 }
 
 /// Returns true if a qualified dotted path is a blocking call for the given blocking context.
-priv fn is_blocking_path(path: str, bctx: BlockingCtx) -> bool {
-    match bctx {
+priv fn is_blocking_path(path: str, blocking: BlockingContext) -> bool {
+    match blocking {
         .Lock => is_blocking_lock_path(path)
         .Defer | .Errdefer => is_blocking_defer_path(path)
     }
@@ -245,13 +245,13 @@ priv fn is_blocking_method_call_at(tokens: Vec<Token>, j: u64, scan_end: u64) ->
 
 /// Emits an `ON502` (lock) or `ON503` (defer) finding for a detected blocking call.
 priv fn emit_blocking_finding(
-    mut ctx: FileCtx
+    mut ctx: FileContext
     item_name: str
-    bctx: BlockingCtx
+    blocking: BlockingContext
     span: Span
     call_desc: str
 ) {
-    let defer_kw = match bctx {
+    let defer_kw = match blocking {
         .Lock => {
             emit(
                 mut ctx
@@ -278,35 +278,34 @@ priv fn emit_blocking_finding(
 
 /// Scans tokens inside `range` for blocking calls inside a lock (`ON502`) or `defer`/`errdefer` (`ON503`).
 priv fn scan_range_for_blocking(
-    mut ctx: FileCtx
+    mut ctx: FileContext
     item_name: str
-    bctx: BlockingCtx
-    range: TokRange
+    blocking: BlockingContext
+    range: TokenRange
 ) {
     let j = range.start
     while j < range.end {
         if is_blocking_method_call_at(ctx.ast.tokens, j, range.end) {
             let desc = ".${ctx.ast.tokens[j + 1].text}(...)"
             let span = merge_span(ctx.ast.tokens[j].span, ctx.ast.tokens[j + 1].span)
-            emit_blocking_finding(mut ctx, item_name, bctx, span, desc)
+            emit_blocking_finding(mut ctx, item_name, blocking, span, desc)
             j += 2
             continue
         }
 
         if is_dotted_chain_at(ctx.ast.tokens, j, range.start, range.end) {
             let start_span = ctx.ast.tokens[j].span
-            let (path, next_j) = read_dotted_path_in(ctx.ast.tokens, j, range.end)
-            let span = merge_span(start_span, ctx.ast.tokens[next_j - 1].span)
-            j = next_j
+            let path = parse_dotted_path_in(ctx.ast.tokens, mut j, range.end)
+            let span = merge_span(start_span, ctx.ast.tokens[j - 1].span)
             let after_generics = skip_generics_in(ctx.ast.tokens, j, range.end)
             let is_call = after_generics < range.end && ctx.ast.tokens[after_generics].kind == TokenKind.LParen
-            if is_call && is_blocking_path(path, bctx) {
-                emit_blocking_finding(mut ctx, item_name, bctx, span, path)
+            if is_call && is_blocking_path(path, blocking) {
+                emit_blocking_finding(mut ctx, item_name, blocking, span, path)
             } else if is_call {
                 let seg: view str = path_last_segment(path)
                 if seg == "send" || seg == "recv" {
                     let desc = ".$seg(...)"
-                    emit_blocking_finding(mut ctx, item_name, bctx, span, desc)
+                    emit_blocking_finding(mut ctx, item_name, blocking, span, desc)
                 }
             }
             continue
@@ -317,7 +316,7 @@ priv fn scan_range_for_blocking(
 }
 
 /// Locates the scan range of a mutex lock closure at token index `i`, if any.
-priv fn find_lock_closure_range(tokens: Vec<Token>, i: u64, limit: u64) -> Option<TokRange> {
+priv fn find_lock_closure_range(tokens: Vec<Token>, i: u64, limit: u64) -> Option<TokenRange> {
     if tokens[i].kind == TokenKind.Dot && is_ident_text(tokens, i + 1, "with_mutex") {
         return find_call_closure_range(tokens, i + 2, limit, false)
     }
@@ -331,7 +330,7 @@ priv fn find_lock_closure_range(tokens: Vec<Token>, i: u64, limit: u64) -> Optio
 }
 
 /// Checks a single function or test body for `ON502` (`blocking_in_lock`).
-priv fn check_on502_body(mut ctx: FileCtx, item_name: str, body: TokRange) {
+priv fn check_on502_body(mut ctx: FileContext, item_name: str, body: TokenRange) {
     let i = body.start
     while i < body.end {
         if find_lock_closure_range(ctx.ast.tokens, i, body.end) is .Some(scan) {
@@ -363,10 +362,10 @@ priv fn find_defer_expr_end(tokens: Vec<Token>, start: u64, limit: u64, defer_li
 }
 
 /// Checks a single function or test body for `ON503` (`blocking_in_defer`).
-priv fn check_on503_body(mut ctx: FileCtx, item_name: str, body: TokRange) {
+priv fn check_on503_body(mut ctx: FileContext, item_name: str, body: TokenRange) {
     let i = body.start
     while i < body.end {
-        let bctx: BlockingCtx = match ctx.ast.tokens[i].kw {
+        let blocking: BlockingContext = match ctx.ast.tokens[i].kw {
             .Defer => .Defer
             .Errdefer => .Errdefer
             _ => {
@@ -377,33 +376,31 @@ priv fn check_on503_body(mut ctx: FileCtx, item_name: str, body: TokRange) {
         let defer_line = ctx.ast.tokens[i].span.start_line
         if i + 1 < body.end && ctx.ast.tokens[i + 1].kind == TokenKind.LBrace {
             let scan = brace_scan_range(ctx.ast.tokens, i + 1, body.end)
-            scan_range_for_blocking(mut ctx, item_name, bctx, scan)
+            scan_range_for_blocking(mut ctx, item_name, blocking, scan)
             i = if scan.end < body.end { scan.end + 1 } else { body.end }
             continue
         }
         let expr_end = find_defer_expr_end(ctx.ast.tokens, i + 1, body.end, defer_line)
-        scan_range_for_blocking(mut ctx, item_name, bctx, TokRange { start: i + 1, end: expr_end })
+        scan_range_for_blocking(mut ctx, item_name, blocking, TokenRange { start: i + 1, end: expr_end })
         i = expr_end
     }
 }
 
 priv struct ConcurrencyBody {
     name: str
-    range: TokRange
+    range: TokenRange
 }
 
 priv fn concurrency_body_range(tokens: Vec<Token>, item: Item) -> Option<ConcurrencyBody> {
     match item {
-        .Fn(f) if f.has_body => {
-            let .Some(range) = inner_body_range(tokens, f.body_tok_start, f.body_tok_end) else {
-                return .None
-            }
+        .Fn(f) => {
+            let .Some(body) = f.body else { return .None }
+            let .Some(range) = inner_body_range(tokens, body) else { return .None }
             .Some(ConcurrencyBody { name: f.name.clone(), range: range })
         }
         .Test(t) => {
-            let .Some(range) = inner_body_range(tokens, t.body_tok_start, t.body_tok_end) else {
-                return .None
-            }
+            let .Some(body) = t.body else { return .None }
+            let .Some(range) = inner_body_range(tokens, body) else { return .None }
             .Some(ConcurrencyBody { name: t.name.clone(), range: range })
         }
         _ => .None
@@ -411,7 +408,7 @@ priv fn concurrency_body_range(tokens: Vec<Token>, item: Item) -> Option<Concurr
 }
 
 /// Evaluates `ON502` (`blocking_in_lock`) and `ON503` (`blocking_in_defer`) on `ctx`.
-priv fn run_concurrency_rules(mut ctx: FileCtx) {
+priv fn run_concurrency_rules(mut ctx: FileContext) {
     let n = ctx.ast.items.len()
     for i in 0..n {
         if concurrency_body_range(ctx.ast.tokens, ctx.ast.items[i]) is .Some(body) {

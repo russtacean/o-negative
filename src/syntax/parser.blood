@@ -327,13 +327,13 @@ priv fn parse_fn_clauses(tokens: Vec<Token>, mut pos: u64, mut needs: Vec<str>, 
     }
 }
 
-priv fn consume_braced_body(tokens: Vec<Token>, mut pos: u64) -> Option<TokRange> {
+priv fn consume_braced_body(tokens: Vec<Token>, mut pos: u64) -> Option<TokenRange> {
     if tok_kind(tokens, pos) != TokenKind.LBrace {
         return .None
     }
     let start = pos
     pos = advance_past_delim(tokens, pos, tokens.len(), .LBrace, .RBrace)
-    .Some(TokRange { start: start, end: pos })
+    .Some(TokenRange { start: start, end: pos })
 }
 
 priv fn parse_fn(
@@ -353,17 +353,13 @@ priv fn parse_fn(
     let fails: Vec<str> = []
     parse_fn_clauses(tokens, mut pos, mut needs, mut fails)
 
-    let has_body = false
-    let body_tok_start: u64 = 0
-    let body_tok_end: u64 = 0
-    if consume_braced_body(tokens, mut pos) is .Some(body) {
-        has_body = true
-        body_tok_start = body.start
-        body_tok_end = body.end
-    } else if tok_kind(tokens, pos) == TokenKind.Semi {
-        pos += 1
-    } else if tok_kind(tokens, pos) == TokenKind.Eq {
-        skip_non_braced_decl_tail(tokens, mut pos)
+    let body = consume_braced_body(tokens, mut pos)
+    if body.is_none() {
+        match tok_kind(tokens, pos) {
+            .Semi => pos += 1
+            .Eq => skip_non_braced_decl_tail(tokens, mut pos)
+            _ => ()
+        }
     }
     let end_span = if pos > 0 { tok_span(tokens, pos - 1) } else { start_span }
 
@@ -377,9 +373,7 @@ priv fn parse_fn(
         return_type: return_type
         needs: needs
         fails: fails
-        has_body: has_body
-        body_tok_start: body_tok_start
-        body_tok_end: body_tok_end
+        body: body
         span: merge_span(start_span, end_span)
     }
 }
@@ -400,20 +394,14 @@ priv fn parse_test(tokens: Vec<Token>, mut pos: u64, start_span: Span, move attr
     let ignored_fails: Vec<str> = []
     parse_fn_clauses(tokens, mut pos, mut ignored_needs, mut ignored_fails)
 
-    let body_tok_start: u64 = 0
-    let body_tok_end: u64 = 0
-    if consume_braced_body(tokens, mut pos) is .Some(body) {
-        body_tok_start = body.start
-        body_tok_end = body.end
-    }
+    let body = consume_braced_body(tokens, mut pos)
     let end_span = if pos > 0 { tok_span(tokens, pos - 1) } else { start_span }
 
     TestItem {
         name: name
         attrs: attrs
         params: params
-        body_tok_start: body_tok_start
-        body_tok_end: body_tok_end
+        body: body
         span: merge_span(start_span, end_span)
     }
 }
@@ -477,12 +465,12 @@ priv fn is_fn_decl_at(tokens: Vec<Token>, pos: u64, limit: u64) -> bool {
     pos + 1 < limit && is_tok_kw(tokens, pos, .Fn) && tok_kind(tokens, pos + 1) == TokenKind.Ident
 }
 
-priv fn parse_member_fns(tokens: Vec<Token>, body_start: u64, body_end: u64, ctx: FnContext, mut items: Vec<Item>) {
-    let .Some(body) = inner_body_range(tokens, body_start, body_end) else {
+priv fn parse_member_fns(tokens: Vec<Token>, body: TokenRange, ctx: FnContext, mut items: Vec<Item>) {
+    let .Some(inner) = inner_body_range(tokens, body) else {
         return
     }
-    let limit = body.end
-    let pos = body.start
+    let limit = inner.end
+    let pos = inner.start
     while pos < limit {
         let before = pos
         let start_span = tok_span(tokens, pos)
@@ -566,16 +554,12 @@ priv fn parse_decl(
         n
     }
 
-    let body_tok_start: u64 = 0
-    let body_tok_end: u64 = 0
-    if kind == DeclKind.Const || kind == DeclKind.TypeAlias {
+    let body: Option<TokenRange> = if kind == DeclKind.Const || kind == DeclKind.TypeAlias {
         skip_non_braced_decl_tail(tokens, mut pos)
+        .None
     } else {
         skip_decl_header_to_body(tokens, mut pos)
-        if consume_braced_body(tokens, mut pos) is .Some(body) {
-            body_tok_start = body.start
-            body_tok_end = body.end
-        }
+        consume_braced_body(tokens, mut pos)
     }
 
     let end_span = if pos > 0 { tok_span(tokens, pos - 1) } else { start_span }
@@ -584,15 +568,16 @@ priv fn parse_decl(
         name: name
         visibility: vis
         attrs: attrs
-        body_tok_start: body_tok_start
-        body_tok_end: body_tok_end
+        body: body
         span: merge_span(start_span, end_span)
     }
     items.push(.Decl(decl))
 
-    if decl_has_members(kind) && body_tok_end > body_tok_start {
-        let member_ctx = if kind == DeclKind.ExternService { FnContext.ExternMember } else { FnContext.Member }
-        parse_member_fns(tokens, body_tok_start, body_tok_end, member_ctx, mut items)
+    if decl_has_members(kind) {
+        if body is .Some(b) {
+            let member_ctx = if kind == DeclKind.ExternService { FnContext.ExternMember } else { FnContext.Member }
+            parse_member_fns(tokens, b, member_ctx, mut items)
+        }
     }
 }
 

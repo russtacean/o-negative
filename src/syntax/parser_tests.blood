@@ -1,23 +1,71 @@
 namespace oneg
 
 priv fn assert_decl_item(item: Item, kind: DeclKind, name: str, vis: Visibility) {
-    if item is .Decl(d) {
-        assert d.kind == kind
-        assert d.name == name
-        assert d.visibility == vis
-    } else {
+    let .Decl(d) = item else {
         assert false
+        return
+    }
+    assert d.kind == kind
+    assert d.name == name
+    assert d.visibility == vis
+}
+
+priv fn assert_braced_body(tokens: Vec<Token>, body: Option<TokenRange>) {
+    let .Some(b) = body else {
+        assert false
+        return
+    }
+    assert b.start < b.end
+    assert tokens[b.start].kind == TokenKind.LBrace
+    assert tokens[b.end - 1].kind == TokenKind.RBrace
+}
+
+priv fn assert_braced_body_first_tok(tokens: Vec<Token>, body: Option<TokenRange>, first_text: str) {
+    assert_braced_body(tokens, body)
+    if body is .Some(b) {
+        assert b.start + 1 < b.end
+        assert tokens[b.start + 1].text == first_text
     }
 }
 
-priv fn assert_top_fn_item(item: Item, name: str, vis: Visibility) {
-    if item is .Fn(f) {
-        assert f.name == name
-        assert f.visibility == vis
-        assert !f.is_member
-    } else {
+priv fn assert_decl_braced(item: Item, tokens: Vec<Token>, kind: DeclKind, name: str, vis: Visibility) {
+    assert_decl_item(item, kind, name, vis)
+    let .Decl(d) = item else {
         assert false
+        return
     }
+    assert_braced_body(tokens, d.body)
+}
+
+priv fn assert_top_fn_item(item: Item, name: str, vis: Visibility) {
+    let .Fn(f) = item else {
+        assert false
+        return
+    }
+    assert f.name == name
+    assert f.visibility == vis
+    assert !f.is_member
+}
+
+priv fn assert_member_fn_sig(item: Item, name: str, return_type: str) {
+    let .Fn(f) = item else {
+        assert false
+        return
+    }
+    assert f.name == name
+    assert f.is_member
+    assert f.body.is_none()
+    assert f.return_type == return_type
+}
+
+priv fn assert_fn_flags(item: Item, name: str, is_member: bool, is_extern: bool) {
+    let .Fn(f) = item else {
+        assert false
+        return
+    }
+    assert f.name == name
+    assert f.is_member == is_member
+    assert f.is_extern == is_extern
 }
 
 test "parse namespace and visibility across top-level declarations" {
@@ -41,62 +89,35 @@ fn bare_fn() -> u64 { 3 }
     // 9 top-level items + 2 member fns inside Helper and BareService
     assert ast.items.len() == 11
 
-    if ast.items[0] is .Decl(d) {
-        assert d.kind == DeclKind.Struct
-        assert d.name == "PublicStruct"
-        assert d.visibility == Visibility.Pub
-        assert ast.tokens[d.body_tok_start].kind == TokenKind.LBrace
-        assert ast.tokens[d.body_tok_end - 1].kind == TokenKind.RBrace
-    } else {
-        assert false
-    }
-
-    assert_decl_item(ast.items[1], DeclKind.Enum, "PrivateEnum", Visibility.Priv)
+    assert_decl_braced(ast.items[0], ast.tokens, .Struct, "PublicStruct", .Pub)
+    assert_decl_item(ast.items[1], .Enum, "PrivateEnum", .Priv)
 
     if ast.items[2] is .Decl(d) {
         assert d.kind == DeclKind.Const
         assert d.name == "BARE_CONST"
         assert d.visibility == Visibility.Bare
-        assert d.body_tok_start == 0
-        assert d.body_tok_end == 0
+        assert d.body.is_none()
     } else {
         assert false
     }
 
-    assert_decl_item(ast.items[3], DeclKind.TypeAlias, "Alias", Visibility.Pub)
-    assert_decl_item(ast.items[4], DeclKind.Trait, "Helper", Visibility.Priv)
-
-    if ast.items[5] is .Fn(f) {
-        assert f.name == "run"
-        assert f.is_member
-        assert !f.has_body
-        assert f.return_type == "u64"
-    } else {
-        assert false
-    }
-
-    assert_decl_item(ast.items[6], DeclKind.Service, "BareService", Visibility.Bare)
-
-    if ast.items[7] is .Fn(f) {
-        assert f.name == "ping"
-        assert f.is_member
-        assert !f.has_body
-        assert f.return_type == "bool"
-    } else {
-        assert false
-    }
+    assert_decl_item(ast.items[3], .TypeAlias, "Alias", .Pub)
+    assert_decl_item(ast.items[4], .Trait, "Helper", .Priv)
+    assert_member_fn_sig(ast.items[5], "run", "u64")
+    assert_decl_item(ast.items[6], .Service, "BareService", .Bare)
+    assert_member_fn_sig(ast.items[7], "ping", "bool")
 
     if ast.items[8] is .Fn(f) {
         assert f.name == "exported"
         assert f.visibility == Visibility.Pub
         assert !f.is_member
-        assert f.has_body
+        assert f.body.is_some()
     } else {
         assert false
     }
 
-    assert_top_fn_item(ast.items[9], "hidden", Visibility.Priv)
-    assert_top_fn_item(ast.items[10], "bare_fn", Visibility.Bare)
+    assert_top_fn_item(ast.items[9], "hidden", .Priv)
+    assert_top_fn_item(ast.items[10], "bare_fn", .Bare)
 }
 
 test "parse linear types, extern service, and bundle" {
@@ -114,45 +135,11 @@ pub bundle Host = std.sys.Fs + std.sys.Clock
     assert ast.ns == "sys.io"
     assert ast.items.len() == 5
 
-    if ast.items[0] is .Decl(d) {
-        assert d.kind == DeclKind.Struct
-        assert d.name == "Handle"
-        assert d.visibility == Visibility.Pub
-    } else {
-        assert false
-    }
-
-    if ast.items[1] is .Decl(d) {
-        assert d.kind == DeclKind.Enum
-        assert d.name == "State"
-        assert d.visibility == Visibility.Priv
-    } else {
-        assert false
-    }
-
-    if ast.items[2] is .Decl(d) {
-        assert d.kind == DeclKind.ExternService
-        assert d.name == "NativeFs"
-        assert d.visibility == Visibility.Pub
-    } else {
-        assert false
-    }
-
-    if ast.items[3] is .Fn(f) {
-        assert f.name == "open"
-        assert f.is_member
-        assert !f.has_body
-    } else {
-        assert false
-    }
-
-    if ast.items[4] is .Decl(d) {
-        assert d.kind == DeclKind.Bundle
-        assert d.name == "Host"
-        assert d.visibility == Visibility.Pub
-    } else {
-        assert false
-    }
+    assert_decl_item(ast.items[0], .Struct, "Handle", .Pub)
+    assert_decl_item(ast.items[1], .Enum, "State", .Priv)
+    assert_decl_item(ast.items[2], .ExternService, "NativeFs", .Pub)
+    assert_member_fn_sig(ast.items[3], "open", "u64")
+    assert_decl_item(ast.items[4], .Bundle, "Host", .Pub)
 }
 
 test "parse full fn signature with companion name, generics, clauses, and body slice" {
@@ -213,11 +200,7 @@ pub fn Store.fetch<T: Copy + Eq, U>(mut a: Vec<Option<u64>>, move b: str, c: std
         assert f.fails[0] == "std.sys.IoError"
         assert f.fails[1] == "std.Malformed"
 
-        assert f.has_body
-        assert f.body_tok_start < f.body_tok_end
-        assert ast.tokens[f.body_tok_start].kind == TokenKind.LBrace
-        assert ast.tokens[f.body_tok_end - 1].kind == TokenKind.RBrace
-        assert ast.tokens[f.body_tok_start + 1].text == "let"
+        assert_braced_body_first_tok(ast.tokens, f.body, "let")
     } else {
         assert false
     }
@@ -246,8 +229,7 @@ test "roundtrip" (seed: u64, mut t: std.Tape) {
         assert t.attrs.is_empty()
         assert t.params.is_empty()
         assert !has_tag(t.attrs, "integration")
-        assert ast.tokens[t.body_tok_start].kind == TokenKind.LBrace
-        assert ast.tokens[t.body_tok_end - 1].kind == TokenKind.RBrace
+        assert_braced_body(ast.tokens, t.body)
     } else {
         assert false
     }
@@ -292,34 +274,23 @@ pub layer MemClock: std.sys.Clock {
     let ast = parse_file("impls.blood", src)
     assert ast.items.len() == 5
 
-    if ast.items[0] is .Decl(d) {
-        assert d.kind == DeclKind.Impl
-        assert d.name == "Show for Foo"
-    } else {
-        assert false
-    }
+    assert_decl_item(ast.items[0], .Impl, "Show for Foo", .Bare)
 
     if ast.items[1] is .Fn(f) {
         assert f.name == "show"
         assert f.is_member
-        assert f.has_body
+        assert f.body.is_some()
         assert f.return_type == "str"
     } else {
         assert false
     }
 
-    if ast.items[2] is .Decl(d) {
-        assert d.kind == DeclKind.Layer
-        assert d.name == "MemClock"
-        assert d.visibility == Visibility.Pub
-    } else {
-        assert false
-    }
+    assert_decl_item(ast.items[2], .Layer, "MemClock", .Pub)
 
     if ast.items[3] is .Fn(f) {
         assert f.name == "now"
         assert f.is_member
-        assert f.has_body
+        assert f.body.is_some()
     } else {
         assert false
     }
@@ -328,7 +299,7 @@ pub layer MemClock: std.sys.Clock {
         assert f.name == "tick"
         assert f.is_member
         assert f.visibility == Visibility.Priv
-        assert f.has_body
+        assert f.body.is_some()
     } else {
         assert false
     }
@@ -354,17 +325,18 @@ pub fn unclosed(a: u64) {
 
     if ast.items[0] is .Fn(f) {
         assert f.name == "recovered"
-        assert f.has_body
-        assert ast.tokens[f.body_tok_start].kind == TokenKind.LBrace
-        assert ast.tokens[f.body_tok_end - 1].kind == TokenKind.RBrace
+        assert_braced_body(ast.tokens, f.body)
     } else {
         assert false
     }
 
     if ast.items[1] is .Fn(f) {
         assert f.name == "unclosed"
-        assert f.has_body
-        assert ast.tokens[f.body_tok_start].kind == TokenKind.LBrace
+        let .Some(b) = f.body else {
+            assert false
+            return
+        }
+        assert ast.tokens[b.start].kind == TokenKind.LBrace
     } else {
         assert false
     }
@@ -433,7 +405,7 @@ priv fn find_rule(query: str) -> Option<RuleMeta> {
         assert f.name == "severity_str"
         assert f.visibility == Visibility.Priv
         assert f.return_type == "str"
-        assert f.has_body
+        assert f.body.is_some()
     } else {
         assert false
     }
@@ -442,7 +414,7 @@ priv fn find_rule(query: str) -> Option<RuleMeta> {
         assert f.name == "find_rule"
         assert f.visibility == Visibility.Priv
         assert f.return_type == "Option<RuleMeta>"
-        assert f.has_body
+        assert f.body.is_some()
     } else {
         assert false
     }
@@ -463,11 +435,8 @@ pub fn bounded(i: u64, n: u64) -> u64
     assert ast.items.len() == 1
     if ast.items[0] is .Fn(f) {
         assert f.name == "bounded"
-        assert f.has_body
         assert !f.is_extern
-        assert ast.tokens[f.body_tok_start].kind == TokenKind.LBrace
-        assert ast.tokens[f.body_tok_start + 1].text == "i"
-        assert ast.tokens[f.body_tok_end - 1].kind == TokenKind.RBrace
+        assert_braced_body_first_tok(ast.tokens, f.body, "i")
     } else {
         assert false
     }
@@ -486,19 +455,12 @@ pub layer S.Wrap(x: u64 = 0): S needs { S } {
 """
     let ast = parse_file("layer_wrap.blood", src)
     assert ast.items.len() == 2
-    if ast.items[0] is .Decl(d) {
-        assert d.kind == DeclKind.Layer
-        assert d.name == "S.Wrap"
-        assert ast.tokens[d.body_tok_start].kind == TokenKind.LBrace
-        assert ast.tokens[d.body_tok_end - 1].kind == TokenKind.RBrace
-    } else {
-        assert false
-    }
+    assert_decl_braced(ast.items[0], ast.tokens, .Layer, "S.Wrap", .Pub)
     if ast.items[1] is .Fn(f) {
         assert f.name == "op"
         assert f.is_member
         assert !f.is_extern
-        assert f.has_body
+        assert f.body.is_some()
     } else {
         assert false
     }
@@ -516,33 +478,10 @@ priv fn local_helper() -> u64 { 0 }
 """
     let ast = parse_file("ffi.blood", src)
     assert ast.items.len() == 4
-    if ast.items[0] is .Fn(f) {
-        assert f.name == "c_puts"
-        assert !f.is_member
-        assert f.is_extern
-    } else {
-        assert false
-    }
-    if ast.items[1] is .Decl(d) {
-        assert d.kind == DeclKind.ExternService
-        assert d.name == "Native"
-    } else {
-        assert false
-    }
-    if ast.items[2] is .Fn(f) {
-        assert f.name == "open"
-        assert f.is_member
-        assert f.is_extern
-    } else {
-        assert false
-    }
-    if ast.items[3] is .Fn(f) {
-        assert f.name == "local_helper"
-        assert !f.is_member
-        assert !f.is_extern
-    } else {
-        assert false
-    }
+    assert_fn_flags(ast.items[0], "c_puts", false, true)
+    assert_decl_item(ast.items[1], .ExternService, "Native", .Pub)
+    assert_fn_flags(ast.items[2], "open", true, true)
+    assert_fn_flags(ast.items[3], "local_helper", false, false)
 }
 
 test "unquote_str_lit handles malformed unclosed UTF-8 raw string without trapping" {
@@ -568,25 +507,10 @@ priv shareable service LocalSvc {
     assert ast.ns == "sys.fs"
     assert ast.items.len() == 4
 
-    assert_decl_item(ast.items[0], DeclKind.Service, "Fs", Visibility.Pub)
-    if ast.items[1] is .Fn(f) {
-        assert f.name == "read_text"
-        assert f.is_member
-        assert !f.has_body
-        assert f.return_type == "str"
-    } else {
-        assert false
-    }
-
-    assert_decl_item(ast.items[2], DeclKind.Service, "LocalSvc", Visibility.Priv)
-    if ast.items[3] is .Fn(f) {
-        assert f.name == "ping"
-        assert f.is_member
-        assert !f.has_body
-        assert f.return_type == "bool"
-    } else {
-        assert false
-    }
+    assert_decl_item(ast.items[0], .Service, "Fs", .Pub)
+    assert_member_fn_sig(ast.items[1], "read_text", "str")
+    assert_decl_item(ast.items[2], .Service, "LocalSvc", .Priv)
+    assert_member_fn_sig(ast.items[3], "ping", "bool")
 }
 
 test "parse fn = @intrinsic does not leak onto following item" {
@@ -608,7 +532,7 @@ pub struct Beta { pub x: u64 }
         assert f.name == "grow"
         assert f.visibility == Visibility.Priv
         assert !f.is_member
-        assert !f.has_body
+        assert f.body.is_none()
         assert f.return_type == ""
         assert f.span.start_line == f.span.end_line
     } else {
@@ -628,14 +552,14 @@ pub struct Beta { pub x: u64 }
     if ast.items[2] is .Fn(f) {
         assert f.name == "len"
         assert f.visibility == Visibility.Pub
-        assert !f.has_body
+        assert f.body.is_none()
         assert f.return_type == "u64"
         assert f.span.start_line == f.span.end_line
     } else {
         assert false
     }
 
-    assert_decl_item(ast.items[3], DeclKind.Struct, "Beta", Visibility.Pub)
+    assert_decl_item(ast.items[3], .Struct, "Beta", .Pub)
 }
 
 test "parse params with less-than comparison and struct literal in default values" {
@@ -657,7 +581,7 @@ pub fn f(ok: bool = a < b, cfg: Cfg = Cfg { x: 1, y: 2 }, s: str) -> bool {
         assert f.params[1].type_text == "Cfg"
         assert f.params[2].name == "s"
         assert f.params[2].type_text == "str"
-        assert f.has_body
+        assert f.body.is_some()
     } else {
         assert false
     }
@@ -710,10 +634,7 @@ pub fn run() -> u64
         assert f.needs[1] == "std.sys.Clock"
         assert f.fails.len() == 1
         assert f.fails[0] == "MyErr"
-        assert f.has_body
-        assert ast.tokens[f.body_tok_start].kind == TokenKind.LBrace
-        assert ast.tokens[f.body_tok_start + 1].text == "42"
-        assert ast.tokens[f.body_tok_end - 1].kind == TokenKind.RBrace
+        assert_braced_body_first_tok(ast.tokens, f.body, "42")
     } else {
         assert false
     }
@@ -734,11 +655,11 @@ pub fn make_cb() ->
 """
     let ast = parse_file("fn_types.blood", src)
     assert ast.items.len() == 2
-    assert_decl_item(ast.items[0], DeclKind.TypeAlias, "Cb", Visibility.Pub)
+    assert_decl_item(ast.items[0], .TypeAlias, "Cb", .Pub)
     if ast.items[1] is .Fn(f) {
         assert f.name == "make_cb"
         assert f.return_type == "fn(u64) -> u64"
-        assert f.has_body
+        assert f.body.is_some()
     } else {
         assert false
     }
@@ -757,26 +678,19 @@ pub fn after_impl() -> u64 { 1 }
     let ast = parse_file("impl_intrinsic.blood", src)
     assert ast.items.len() == 3
 
-    if ast.items[0] is .Decl(d) {
-        assert d.kind == DeclKind.Impl
-        assert d.name == "Buf"
-        assert ast.tokens[d.body_tok_start].kind == TokenKind.LBrace
-        assert ast.tokens[d.body_tok_end - 1].kind == TokenKind.RBrace
-    } else {
-        assert false
-    }
+    assert_decl_braced(ast.items[0], ast.tokens, .Impl, "Buf", .Bare)
 
     if ast.items[1] is .Fn(f) {
         assert f.name == "len"
         assert f.is_member
-        assert !f.has_body
+        assert f.body.is_none()
         assert f.return_type == "u64"
         assert f.span.start_line == f.span.end_line
     } else {
         assert false
     }
 
-    assert_top_fn_item(ast.items[2], "after_impl", Visibility.Pub)
+    assert_top_fn_item(ast.items[2], "after_impl", .Pub)
 }
 
 test "parse extern fn member inside trait and service preserves visibility, attrs, and is_extern" {
@@ -796,7 +710,7 @@ pub service NativeSvc {
     let ast = parse_file("extern_member.blood", src)
     assert ast.items.len() == 5
 
-    assert_decl_item(ast.items[0], DeclKind.Trait, "LowLevel", Visibility.Pub)
+    assert_decl_item(ast.items[0], .Trait, "LowLevel", .Pub)
     if ast.items[1] is .Fn(f) {
         assert f.name == "raw"
         assert f.visibility == Visibility.Pub
@@ -807,14 +721,8 @@ pub service NativeSvc {
     } else {
         assert false
     }
-    if ast.items[2] is .Fn(f) {
-        assert f.name == "safe_wrap"
-        assert f.is_member
-        assert !f.is_extern
-    } else {
-        assert false
-    }
-    assert_decl_item(ast.items[3], DeclKind.Service, "NativeSvc", Visibility.Pub)
+    assert_fn_flags(ast.items[2], "safe_wrap", true, false)
+    assert_decl_item(ast.items[3], .Service, "NativeSvc", .Pub)
     if ast.items[4] is .Fn(f) {
         assert f.name == "close_fd"
         assert f.visibility == Visibility.Priv

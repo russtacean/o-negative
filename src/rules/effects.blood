@@ -29,7 +29,7 @@ priv fn is_live_layer_path(path: str) -> bool {
     path == "std.sys.Host" || path.ends_with(".Live")
 }
 
-priv fn check_fn_effect_rules(mut ctx: FileCtx, f: FnItem) {
+priv fn check_fn_effect_rules(mut ctx: FileContext, f: FnItem) {
     if !is_main_fn_name(f.name) {
         for need in f.needs {
             if is_broad_host_need(need, ctx.ast.ns) {
@@ -63,11 +63,12 @@ priv fn check_fn_effect_rules(mut ctx: FileCtx, f: FnItem) {
     }
 }
 
-priv fn check_test_live_layers(mut ctx: FileCtx, t: TestItem) {
-    if has_tag(t.attrs, "integration") || t.body_tok_end <= t.body_tok_start {
+priv fn check_test_live_layers(mut ctx: FileContext, t: TestItem) {
+    if has_tag(t.attrs, "integration") {
         return
     }
-    let blocks = find_provide_blocks(ctx.ast.tokens, t.body_tok_start, t.body_tok_end)
+    let .Some(body) = t.body else { return }
+    let blocks = find_provide_blocks(ctx.ast.tokens, body)
     for block in blocks {
         for entry in block.layers {
             if is_live_layer_path(entry.path) {
@@ -85,7 +86,7 @@ priv fn check_test_live_layers(mut ctx: FileCtx, t: TestItem) {
 }
 
 /// Evaluates ON401-ON403 effect and capability hygiene rules on `ctx.ast`, appending into `ctx.findings`.
-priv fn run_effect_rules(mut ctx: FileCtx) {
+priv fn run_effect_rules(mut ctx: FileContext) {
     for i in 0..ctx.ast.items.len() {
         match ctx.ast.items[i] {
             .Fn(f) => check_fn_effect_rules(mut ctx, f)

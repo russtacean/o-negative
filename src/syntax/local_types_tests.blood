@@ -4,7 +4,9 @@ priv fn parse_first_fn_types(src: str) -> LocalTypes {
     let ast = parse_file("test.blood", src)
     for item in ast.items {
         if item is .Fn(f) {
-            return collect_local_types(f.params, ast.tokens, f.body_tok_start, f.body_tok_end)
+            if f.body is .Some(b) {
+                return collect_local_types(f.params, ast.tokens, b)
+            }
         }
     }
     LocalTypes { types: Map.new() }

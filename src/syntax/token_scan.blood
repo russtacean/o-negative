@@ -13,7 +13,7 @@ pub struct ProvideLayerEntry {
 pub struct ProvideBlock {
     pub header_open: u64
     pub header_close: u64
-    pub body_range: Option<TokRange>
+    pub body_range: Option<TokenRange>
     pub layers: Vec<ProvideLayerEntry>
 }
 
@@ -97,16 +97,16 @@ priv fn clamp_tok_end(tokens: Vec<Token>, end: u64) -> u64 {
     if end < tokens.len() { end } else { tokens.len() }
 }
 
-/// Returns the inner token range of a braced body `[start, end)`, clamping `end` and stripping outer `{`/`}`.
-priv fn inner_body_range(tokens: Vec<Token>, start: u64, end: u64) -> Option<TokRange> {
-    let limit = clamp_tok_end(tokens, end)
-    if start >= limit {
+/// Returns the inner token range of a braced body `range`, clamping `range.end` and stripping outer `{`/`}`.
+priv fn inner_body_range(tokens: Vec<Token>, range: TokenRange) -> Option<TokenRange> {
+    let limit = clamp_tok_end(tokens, range.end)
+    if range.start >= limit {
         return .None
     }
-    let inner_start = start
+    let inner_start = range.start
     let inner_end = limit
-    if tokens[start].kind == TokenKind.LBrace {
-        inner_start = start + 1
+    if tokens[range.start].kind == TokenKind.LBrace {
+        inner_start = range.start + 1
         if inner_end > inner_start && tokens[inner_end - 1].kind == TokenKind.RBrace {
             inner_end -= 1
         }
@@ -114,11 +114,11 @@ priv fn inner_body_range(tokens: Vec<Token>, start: u64, end: u64) -> Option<Tok
     if inner_start >= inner_end {
         return .None
     }
-    .Some(TokRange { start: inner_start, end: inner_end })
+    .Some(TokenRange { start: inner_start, end: inner_end })
 }
 
 /// Returns true if `idx` falls inside any half-open range `[r.start, r.end)`.
-priv fn in_any_tok_range(idx: u64, ranges: Vec<TokRange>) -> bool {
+priv fn in_any_token_range(idx: u64, ranges: Vec<TokenRange>) -> bool {
     ranges.any { r => idx >= r.start && idx < r.end }
 }
 
@@ -265,10 +265,10 @@ priv fn needs_space_between(prev: TokenKind, cur: TokenKind) -> bool {
 
 /// Joins tokens in `[start, end)` into normalized source text.
 priv fn join_tokens(tokens: Vec<Token>, start: u64, end: u64) -> str {
-    if start >= end || start >= tokens.len() {
+    let limit = clamp_tok_end(tokens, end)
+    if start >= limit {
         return ""
     }
-    let limit = if end > tokens.len() { tokens.len() } else { end }
     let out: str = ""
     let i = start
     while i < limit {
@@ -374,13 +374,6 @@ priv fn skip_generics_in(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
     if depth == 0 { pos } else { start }
 }
 
-/// Reads `Ident (. Ident)*` starting at `start` within `[start, limit)`, returning `(path, next_idx)`.
-priv fn read_dotted_path_in(tokens: Vec<Token>, start: u64, limit: u64) -> (str, u64) {
-    let pos = start
-    let path = parse_dotted_path_in(tokens, mut pos, limit)
-    (path, pos)
-}
-
 priv fn dotted_path_leaf_view(path: str, followed_by_paren: bool) -> view str {
     let n = path.len()
     let prev_dot: Option<u64> = .None
@@ -407,11 +400,6 @@ priv fn dotted_path_leaf_view(path: str, followed_by_paren: bool) -> view str {
 /// Returns the zero-alloc provider leaf name for a parsed `provide` layer entry.
 priv fn provide_entry_leaf(entry: ProvideLayerEntry) -> view str {
     dotted_path_leaf_view(entry.path, entry.followed_by_paren)
-}
-
-/// Returns the provider leaf name of a dotted path, stripping a lowercase ctor method name when followed by `(`.
-priv fn dotted_path_leaf(path: str, followed_by_paren: bool) -> str {
-    dotted_path_leaf_view(path, followed_by_paren).to_owned()
 }
 
 priv fn skip_provide_chain_tail(tokens: Vec<Token>, mut pos: u64, limit: u64) {
@@ -503,14 +491,14 @@ priv fn parse_provide_block_at(tokens: Vec<Token>, mut pos: u64, limit: u64) -> 
     let header_open = pos + 1
     let header_close = find_matching_brace_in(tokens, header_open, limit)
     let layers = parse_provide_header_layers(tokens, header_open, header_close)
-    let body_range: Option<TokRange> = if header_close + 1 < limit
+    let body_range: Option<TokenRange> = if header_close + 1 < limit
         && tokens[header_close].kind == TokenKind.RBrace
         && tokens[header_close + 1].kind == TokenKind.LBrace {
         let body_open = header_close + 1
         let body_close = find_matching_brace_in(tokens, body_open, limit)
         let body_start = body_open + 1
         let body_end = if body_close >= body_start { body_close } else { body_start }
-        .Some(TokRange { start: body_start, end: body_end })
+        .Some(TokenRange { start: body_start, end: body_end })
     } else {
         .None
     }
@@ -523,14 +511,14 @@ priv fn parse_provide_block_at(tokens: Vec<Token>, mut pos: u64, limit: u64) -> 
     }
 }
 
-/// Finds all `provide { layers... } { body... }` blocks (including nested ones) within `[start, end)`.
-priv fn find_provide_blocks(tokens: Vec<Token>, start: u64, end: u64) -> Vec<ProvideBlock> {
+/// Finds all `provide { layers... } { body... }` blocks (including nested ones) within `range`.
+priv fn find_provide_blocks(tokens: Vec<Token>, range: TokenRange) -> Vec<ProvideBlock> {
     let blocks: Vec<ProvideBlock> = []
-    let limit = clamp_tok_end(tokens, end)
-    let i = start
+    let limit = clamp_tok_end(tokens, range.end)
+    let i = range.start
     while i < limit {
         if is_tok_kw(tokens, i, .Provide)
-            && !is_prev_dot(tokens, i, start)
+            && !is_prev_dot(tokens, i, range.start)
             && i + 1 < limit
             && tokens[i + 1].kind == TokenKind.LBrace {
             blocks.push(parse_provide_block_at(tokens, mut i, limit))

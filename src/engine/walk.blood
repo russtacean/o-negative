@@ -104,10 +104,6 @@ priv fn parse_git_file_list_rooted(stdout: str, root: str, mut out: Set<str>) {
     }
 }
 
-priv fn parse_git_file_list(stdout: str, mut out: Set<str>) {
-    parse_git_file_list_rooted(stdout, "", mut out)
-}
-
 priv fn run_git_stdout(move args: Vec<str>, desc: str, err_path: str) -> str needs { std.sys.Process } fails { WalkError } {
     let cmd = std.sys.command("git")
     cmd.args = move args

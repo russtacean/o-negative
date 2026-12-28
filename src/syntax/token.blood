@@ -193,7 +193,7 @@ pub struct LexResult {
 
 /// Half-open token index range `[start, end)`.
 @derive(Copy, Eq, Show)
-pub struct TokRange {
+pub struct TokenRange {
     pub start: u64
     pub end: u64
 }

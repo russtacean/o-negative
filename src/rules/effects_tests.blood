@@ -2,7 +2,7 @@ namespace oneg
 
 priv fn run_effects(path: str, src: str) -> Vec<Finding> {
     let ast = parse_file(path, src)
-    let ctx = new_file_ctx(move ast)
+    let ctx = new_file_context(move ast)
     run_effect_rules(mut ctx)
     ctx.findings
 }

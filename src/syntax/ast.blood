@@ -53,9 +53,7 @@ pub struct FnItem {
     pub return_type: str
     pub needs: Vec<str>
     pub fails: Vec<str>
-    pub has_body: bool
-    pub body_tok_start: u64
-    pub body_tok_end: u64
+    pub body: Option<TokenRange>
     pub span: Span
 }
 
@@ -65,8 +63,7 @@ pub struct TestItem {
     pub name: str
     pub attrs: Vec<Attr>
     pub params: Vec<Param>
-    pub body_tok_start: u64
-    pub body_tok_end: u64
+    pub body: Option<TokenRange>
     pub span: Span
 }
 
@@ -77,8 +74,7 @@ pub struct DeclItem {
     pub name: str
     pub visibility: Visibility
     pub attrs: Vec<Attr>
-    pub body_tok_start: u64
-    pub body_tok_end: u64
+    pub body: Option<TokenRange>
     pub span: Span
 }
 

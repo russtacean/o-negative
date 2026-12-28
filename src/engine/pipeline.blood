@@ -2,19 +2,19 @@ namespace oneg
 
 /// Per-file analysis context holding the owned AST and accumulated findings.
 @derive(Eq, Show)
-pub struct FileCtx {
+pub struct FileContext {
     pub ast: FileAst
     pub findings: Vec<Finding> = []
 }
 
 /// Creates a fresh per-file analysis context taking ownership of `ast`.
-priv fn new_file_ctx(move ast: FileAst) -> FileCtx {
-    FileCtx { ast: ast }
+priv fn new_file_context(move ast: FileAst) -> FileContext {
+    FileContext { ast: ast }
 }
 
 /// Appends a finding for `rule` into `ctx.findings` using `ctx.ast.path`.
 priv fn emit(
-    mut ctx: FileCtx
+    mut ctx: FileContext
     rule: RuleId
     span: Span
     symbol: str
@@ -25,14 +25,14 @@ priv fn emit(
 }
 
 priv fn apply_finding_policy(cfg: Config, move f: Finding) -> Option<Finding> {
-    if is_rule_id_cli_denied(cfg, f.rule) {
+    if is_rule_cli_denied(cfg, f.rule) {
         f.severity = .Warn
         return .Some(move f)
     }
-    if is_rule_id_allowed(cfg, f.file, f.rule) {
+    if is_rule_allowed(cfg, f.file, f.rule) {
         return .None
     }
-    if is_rule_id_denied(cfg, f.rule) {
+    if is_rule_denied(cfg, f.rule) {
         f.severity = .Warn
     }
     .Some(move f)
@@ -91,7 +91,7 @@ priv fn file_in_changed_set(path: str, changed: Set<str>, cwd: str) -> bool {
     false
 }
 
-priv fn run_file_rules(mut ctx: FileCtx, cfg: Config) {
+priv fn run_file_rules(mut ctx: FileContext, cfg: Config) {
     run_complexity_rules(mut ctx, cfg)
     run_tmp_path_rules(mut ctx)
     run_verify_and_sleep_rules(mut ctx)
@@ -122,7 +122,7 @@ priv fn check_sources_with_cwd(
             continue
         }
         let sup_res = parse_suppressions(ast)
-        let ctx = new_file_ctx(move ast)
+        let ctx = new_file_context(move ast)
         ctx.findings.append_move(move sup_res.findings)
         run_file_rules(mut ctx, cfg)
         if dup_by_file.remove(ctx.ast.path) is .Some(file_dups) {

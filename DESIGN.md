@@ -40,7 +40,7 @@ o-negative/
 │   ├── diagnostic.blood          # RuleId, RuleGroup, RuleSpec, Finding, Severity, Span, RuleMeta
 │   ├── *_tests.blood             # cli_tests, diagnostic_tests, verify_tests (property fuzzing)
 │   ├── syntax/
-│   │   ├── token.blood           # TokenKind, Keyword, Token, TokRange, DelimDepth, Comment, LexResult
+│   │   ├── token.blood           # TokenKind, Keyword, Token, TokenRange, DelimDepth, Comment, LexResult
 │   │   ├── token_scan.blood      # Shared delimiter, dotted-chain, generic, and provide-block helpers
 │   │   ├── lexer.blood           # Full Blood lexer (tokens, spans, // and /// comments)
 │   │   ├── ast.blood             # FileAst, Item, FnItem, TestItem, DeclItem, Attr, Param
@@ -50,16 +50,17 @@ o-negative/
 │   ├── config/
 │   │   ├── config.blood          # Layered oneg.toml loader, extend chain, boundary rules
 │   │   ├── glob.blood            # Pure glob matcher
-│   │   └── config_tests.blood    # Layered config, glob, and boundary tests
+│   │   ├── config_tests.blood    # Layered config and boundary tests
+│   │   └── glob_tests.blood      # Glob matcher tests
 │   ├── engine/
 │   │   ├── walk.blood            # .blood file discovery (via walk) + git --diff
 │   │   ├── suppress.blood        # Inline `// oneg: allow(...)` & `allow-file(...)` (ON201–ON203)
-│   │   ├── index.blood           # Cross-file duplicate function index (ON103)
 │   │   ├── pipeline.blood        # End-to-end analysis pipeline, policy filtering, and report state
 │   │   ├── report.blood          # Compact terminal + versioned --json + --max-findings cap
-│   │   └── *_tests.blood         # Sibling index, pipeline, suppress, and walk tests
+│   │   └── *_tests.blood         # Sibling pipeline_tests, report_tests, suppress_tests, and walk_tests
 │   └── rules/
 │       ├── complexity.blood      # ON101–ON102
+│       ├── duplicates.blood      # Cross-file duplicate function index (ON103)
 │       ├── tmp_paths.blood       # ON204
 │       ├── verify_calls.blood    # ON205–ON206
 │       ├── ownership.blood       # ON301–ON304

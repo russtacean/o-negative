@@ -19,8 +19,17 @@ priv enum LetBinding {
     LetVar(str)
 }
 
-priv fn delim_is_zero(d: DelimDepth) -> bool {
-    d.paren == 0 && d.bracket == 0 && d.brace == 0
+@derive(Copy, Eq)
+priv enum LetScanPhase {
+    Rhs
+    Lhs
+}
+
+@derive(Eq)
+priv enum LetStep {
+    Continue
+    Abort
+    Found(LetBinding)
 }
 
 priv fn step_back_paren_or_bracket(kind: TokenKind, mut d: DelimDepth) -> BackStep {
@@ -47,7 +56,7 @@ priv fn step_back_paren_or_bracket(kind: TokenKind, mut d: DelimDepth) -> BackSt
             }
             .UnmatchedLBracket
         }
-        _ => if delim_is_zero(d) { .TopLevel } else { .Inside }
+        _ => if delim_depth_is_zero(d) { .TopLevel } else { .Inside }
     }
 }
 
@@ -123,18 +132,11 @@ priv fn verify_call_label(tokens: Vec<Token>, i: u64) -> str {
 }
 
 priv fn skip_trailing_closure(tokens: Vec<Token>, idx: u64, limit: u64) -> u64 {
-    if idx < limit && idx < tokens.len() && tokens[idx].kind == TokenKind.LBrace {
-        let cb = find_matching_brace(tokens, idx)
-        if cb < limit {
-            return cb + 1
-        }
-        return limit
-    }
-    idx
+    advance_past_delim(tokens, idx, limit, .LBrace, .RBrace)
 }
 
 priv fn chain_has_verify_assert(tokens: Vec<Token>, start_idx: u64, limit: u64) -> bool {
-    let end = if limit < tokens.len() { limit } else { tokens.len() }
+    let end = clamp_tok_end(tokens, limit)
     let cur = start_idx
     while cur < end {
         let k = tokens[cur].kind
@@ -151,10 +153,7 @@ priv fn chain_has_verify_assert(tokens: Vec<Token>, start_idx: u64, limit: u64) 
             return true
         }
         cur += 2
-        if cur < end && tokens[cur].kind == TokenKind.LParen {
-            let cp = find_matching_paren_in(tokens, cur, end)
-            cur = if cp < end { cp + 1 } else { end }
-        }
+        cur = advance_past_delim(tokens, cur, end, .LParen, .RParen)
         cur = skip_trailing_closure(tokens, cur, end)
     }
     false
@@ -223,24 +222,53 @@ priv fn extract_let_binding(tokens: Vec<Token>, let_idx: u64, call_start: u64) -
 priv fn can_continue_let_scan(
     tokens: Vec<Token>
     k: u64
-    saw_eq: bool
+    phase: LetScanPhase
     allow_args: bool
     d: DelimDepth
 ) -> bool {
-    if !delim_is_zero(d) {
+    if !delim_depth_is_zero(d) {
         return true
     }
-    if saw_eq {
-        return is_let_lhs_continuation(tokens, k, k + 1)
+    match phase {
+        .Lhs => is_let_lhs_continuation(tokens, k, k + 1)
+        .Rhs => is_let_rhs_continuation(tokens, k, k + 1, allow_args)
     }
-    is_let_rhs_continuation(tokens, k, k + 1, allow_args)
 }
 
-priv fn step_allows_let_scan(step: BackStep, saw_eq: bool, allow_args: bool) -> bool {
+priv fn step_allows_let_scan(step: BackStep, phase: LetScanPhase, allow_args: bool) -> bool {
     match step {
         .TopLevel => true
-        .UnmatchedLParen | .UnmatchedLBracket => !saw_eq && allow_args
+        .UnmatchedLParen | .UnmatchedLBracket => phase == LetScanPhase.Rhs && allow_args
         _ => false
+    }
+}
+
+priv fn step_let_phase(
+    tokens: Vec<Token>
+    k: u64
+    body_start: u64
+    call_start: u64
+    mut phase: LetScanPhase
+) -> LetStep {
+    let tk = tokens[k].kind
+    match phase {
+        .Rhs => {
+            if tk == TokenKind.Eq {
+                phase = .Lhs
+            } else if is_verify_stmt_start_kw(tokens, k, body_start) {
+                return .Abort
+            }
+            .Continue
+        }
+        .Lhs => {
+            if tk == TokenKind.Eq {
+                return .Abort
+            }
+            if is_tok_kw(tokens, k, .Let) && !is_prev_dot(tokens, k, body_start) {
+                return .Found(extract_let_binding(tokens, k, call_start))
+            }
+            .Continue
+        }
     }
 }
 
@@ -250,38 +278,25 @@ priv fn find_let_binding(
     call_start: u64
     allow_args: bool
 ) -> LetBinding {
-    let saw_eq = false
+    let phase = LetScanPhase.Rhs
     let d = DelimDepth {}
     let k = call_start
     while k > body_start {
         k -= 1
-        if !can_continue_let_scan(tokens, k, saw_eq, allow_args, d) {
+        if !can_continue_let_scan(tokens, k, phase, allow_args, d) {
             return .None
         }
         let step = step_back_delim(tokens[k].kind, mut d)
         if step == BackStep.Inside {
             continue
         }
-        if !step_allows_let_scan(step, saw_eq, allow_args) {
+        if !step_allows_let_scan(step, phase, allow_args) || tokens[k].kind == TokenKind.Semi {
             return .None
         }
-        let tk = tokens[k].kind
-        if tk == TokenKind.Semi {
-            return .None
-        }
-        if !saw_eq {
-            if tk == TokenKind.Eq {
-                saw_eq = true
-            } else if is_verify_stmt_start_kw(tokens, k, body_start) {
-                return .None
-            }
-            continue
-        }
-        if tk == TokenKind.Eq {
-            return .None
-        }
-        if is_tok_kw(tokens, k, .Let) && !is_prev_dot(tokens, k, body_start) {
-            return extract_let_binding(tokens, k, call_start)
+        match step_let_phase(tokens, k, body_start, call_start, mut phase) {
+            .Continue => ()
+            .Abort => return .None
+            .Found(binding) => return binding
         }
     }
     .None
@@ -298,36 +313,43 @@ priv fn is_verify_expr_continuation(tokens: Vec<Token>, prev_idx: u64, next_idx:
     }
 }
 
-priv fn has_preceding_kw(tokens: Vec<Token>, start_bound: u64, pos: u64, kw: Keyword) -> bool {
+priv fn find_preceding_verify_kw(tokens: Vec<Token>, start_bound: u64, pos: u64) -> Option<Keyword> {
     let d = DelimDepth {}
     let k = pos
     while k > start_bound {
         k -= 1
-        if delim_is_zero(d) && !is_verify_expr_continuation(tokens, k, k + 1) {
-            return false
+        if delim_depth_is_zero(d) && !is_verify_expr_continuation(tokens, k, k + 1) {
+            return .None
         }
         let step = step_back_delim(tokens[k].kind, mut d)
         if step == BackStep.Inside {
             continue
         }
         if step == BackStep.UnmatchedLBrace {
-            return false
+            return .None
         }
         match tokens[k].kind {
-            .Semi | .Eq => return false
+            .Semi | .Eq => return .None
             _ => ()
         }
-        if is_tok_kw(tokens, k, kw) && !is_prev_dot(tokens, k, start_bound) {
-            return true
+        if is_prev_dot(tokens, k, start_bound) {
+            continue
+        }
+        match tokens[k].kw {
+            .Assert | .Match | .If => return .Some(tokens[k].kw)
+            _ => ()
         }
     }
-    false
+    .None
 }
 
-priv fn has_following_is(tokens: Vec<Token>, pos: u64, limit: u64) -> bool {
-    let end = if limit < tokens.len() { limit } else { tokens.len() }
-    let line = tokens[pos].span.start_line
-    let k = pos + 1
+priv fn has_following_is(tokens: Vec<Token>, after_expr: u64, limit: u64) -> bool {
+    let end = clamp_tok_end(tokens, limit)
+    if after_expr == 0 || after_expr >= end {
+        return false
+    }
+    let line = tokens[after_expr - 1].span.end_line
+    let k = after_expr
     while k < end {
         match tokens[k].kind {
             .LBrace | .RBrace | .Semi => return false
@@ -336,12 +358,29 @@ priv fn has_following_is(tokens: Vec<Token>, pos: u64, limit: u64) -> bool {
         if tokens[k].span.start_line > line {
             return false
         }
-        if is_tok_kw(tokens, k, .Is) && !is_prev_dot(tokens, k, pos) {
+        if is_tok_kw(tokens, k, .Is) && !is_prev_dot(tokens, k, after_expr) {
             return true
         }
         k += 1
     }
     false
+}
+
+priv fn preceding_verify_kw_consumes(
+    tokens: Vec<Token>
+    start_bound: u64
+    pos: u64
+    after_expr: u64
+    limit: u64
+) -> bool {
+    let .Some(kw) = find_preceding_verify_kw(tokens, start_bound, pos) else {
+        return false
+    }
+    match kw {
+        .Assert | .Match => true
+        .If => has_following_is(tokens, after_expr, limit)
+        _ => false
+    }
 }
 
 priv fn is_consuming_verify_callee(tokens: Vec<Token>, bound: u64, lparen_idx: u64) -> bool {
@@ -388,24 +427,16 @@ priv fn in_consuming_verify_call(tokens: Vec<Token>, start_bound: u64, pos: u64)
 }
 
 priv fn var_occurrence_is_asserted(tokens: Vec<Token>, after_idx: u64, j: u64, limit: u64) -> bool {
-    if chain_has_verify_assert(tokens, j + 1, limit) {
+    if chain_has_verify_assert(tokens, j + 1, limit)
+        || find_let_binding(tokens, after_idx, j, true) == LetBinding.LetAssert
+        || in_consuming_verify_call(tokens, after_idx, j) {
         return true
     }
-    if find_let_binding(tokens, after_idx, j, true) == LetBinding.LetAssert {
-        return true
-    }
-    if in_consuming_verify_call(tokens, after_idx, j) {
-        return true
-    }
-    if has_preceding_kw(tokens, after_idx, j, .Assert)
-        || has_preceding_kw(tokens, after_idx, j, .Match) {
-        return true
-    }
-    has_preceding_kw(tokens, after_idx, j, .If) && has_following_is(tokens, j, limit)
+    preceding_verify_kw_consumes(tokens, after_idx, j, j + 1, limit)
 }
 
 priv fn bound_var_is_asserted(tokens: Vec<Token>, var_name: str, after_idx: u64, limit: u64) -> bool {
-    let end = if limit < tokens.len() { limit } else { tokens.len() }
+    let end = clamp_tok_end(tokens, limit)
     let j = after_idx
     while j < end {
         if tokens[j].kind == TokenKind.Ident
@@ -426,18 +457,9 @@ priv fn verify_call_is_consumed(
     after: u64
     limit: u64
 ) -> bool {
-    if is_nested_in_arg_or_list(tokens, body_start, call_start) {
-        return true
-    }
-    if chain_has_verify_assert(tokens, after, limit) {
-        return true
-    }
-    if has_preceding_kw(tokens, body_start, call_start, .Assert)
-        || has_preceding_kw(tokens, body_start, call_start, .Match) {
-        return true
-    }
-    if has_preceding_kw(tokens, body_start, call_start, .If)
-        && has_following_is(tokens, call_start, limit) {
+    if is_nested_in_arg_or_list(tokens, body_start, call_start)
+        || chain_has_verify_assert(tokens, after, limit)
+        || preceding_verify_kw_consumes(tokens, body_start, call_start, after, limit) {
         return true
     }
     match find_let_binding(tokens, body_start, call_start, false) {
@@ -447,16 +469,16 @@ priv fn verify_call_is_consumed(
     }
 }
 
-priv fn check_test_verify_calls(mut ctx: FileCtx, t: TestItem) {
-    let tok_len = ctx.ast.tokens.len()
-    let limit = if t.body_tok_end < tok_len { t.body_tok_end } else { tok_len }
-    let i = t.body_tok_start
+priv fn check_test_verify_calls(mut ctx: FileContext, t: TestItem) {
+    let .Some(body) = t.body else { return }
+    let limit = clamp_tok_end(ctx.ast.tokens, body.end)
+    let i = body.start
     while i < limit {
         if match_verify_call(ctx.ast.tokens, i, limit) is .Some(open_paren) {
             let close_paren = find_matching_paren_in(ctx.ast.tokens, open_paren, limit)
             let raw_after = if close_paren < limit { close_paren + 1 } else { limit }
             let after = skip_trailing_closure(ctx.ast.tokens, raw_after, limit)
-            if !verify_call_is_consumed(ctx.ast.tokens, t.body_tok_start, i, after, limit) {
+            if !verify_call_is_consumed(ctx.ast.tokens, body.start, i, after, limit) {
                 let label = verify_call_label(ctx.ast.tokens, i)
                 let span = merge_span(ctx.ast.tokens[i].span, tok_span(ctx.ast.tokens, close_paren))
                 emit(
@@ -482,21 +504,21 @@ priv fn is_deterministic_tasks_layer(path: str) -> bool {
         || path.contains(".Tasks.Deterministic.")
 }
 
-priv fn check_test_wall_clock_sleep(mut ctx: FileCtx, t: TestItem) {
+priv fn check_test_wall_clock_sleep(mut ctx: FileContext, t: TestItem) {
     if has_tag(t.attrs, "integration") {
         return
     }
-    let det_ranges: Vec<TokRange> = []
-    for block in find_provide_blocks(ctx.ast.tokens, t.body_tok_start, t.body_tok_end) {
+    let .Some(body) = t.body else { return }
+    let det_ranges: Vec<TokenRange> = []
+    for block in find_provide_blocks(ctx.ast.tokens, body) {
         let .Some(body_range) = block.body_range else { continue }
         let has_det = block.layers.any { entry => is_deterministic_tasks_layer(entry.path) }
         if has_det {
             det_ranges.push(body_range)
         }
     }
-    let tok_len = ctx.ast.tokens.len()
-    let limit = if t.body_tok_end < tok_len { t.body_tok_end } else { tok_len }
-    let i = t.body_tok_start
+    let limit = clamp_tok_end(ctx.ast.tokens, body.end)
+    let i = body.start
     while i + 5 < limit {
         if is_ident_text(ctx.ast.tokens, i, "std")
             && ctx.ast.tokens[i + 1].kind == TokenKind.Dot
@@ -504,7 +526,7 @@ priv fn check_test_wall_clock_sleep(mut ctx: FileCtx, t: TestItem) {
             && ctx.ast.tokens[i + 3].kind == TokenKind.Dot
             && is_ident_text(ctx.ast.tokens, i + 4, "sleep")
             && ctx.ast.tokens[i + 5].kind == TokenKind.LParen
-            && !in_any_tok_range(i, det_ranges) {
+            && !in_any_token_range(i, det_ranges) {
             let close_paren = find_matching_paren_in(ctx.ast.tokens, i + 5, limit)
             let span = merge_span(ctx.ast.tokens[i].span, tok_span(ctx.ast.tokens, close_paren))
             emit(
@@ -521,7 +543,7 @@ priv fn check_test_wall_clock_sleep(mut ctx: FileCtx, t: TestItem) {
 }
 
 /// Evaluates ON205 (`unasserted_verify_call`) and ON206 (`wall_clock_sleep_in_test`) across tests in `ctx.ast`.
-priv fn run_verify_and_sleep_rules(mut ctx: FileCtx) {
+priv fn run_verify_and_sleep_rules(mut ctx: FileContext) {
     let n = ctx.ast.items.len()
     for idx in 0..n {
         if ctx.ast.items[idx] is .Test(t) {

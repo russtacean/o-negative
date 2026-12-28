@@ -1,7 +1,7 @@
 namespace oneg
 
 priv fn run_complexity(move ast: FileAst, cfg: Config) -> Vec<Finding> {
-    let ctx = new_file_ctx(move ast)
+    let ctx = new_file_context(move ast)
     run_complexity_rules(mut ctx, cfg)
     ctx.findings
 }

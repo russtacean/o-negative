@@ -8,14 +8,14 @@ priv struct FsProvideKind {
     has_mock: bool
 }
 
-priv fn is_host_fs_leaf(leaf: str) -> bool {
+priv fn is_host_fs_leaf(leaf: view str) -> bool {
     match leaf {
         "SystemFs" | "Host" | "FsSys" | "Libc" => true
         _ => false
     }
 }
 
-priv fn is_mock_fs_leaf(leaf: str) -> bool {
+priv fn is_mock_fs_leaf(leaf: view str) -> bool {
     match leaf {
         "MemFs" | "SimFs" | "DenyAllFs" | "Empty" => true
         _ => false
@@ -26,7 +26,7 @@ priv fn classify_fs_provide_layers(layers: Vec<ProvideLayerEntry>) -> FsProvideK
     let has_host = false
     let has_mock = false
     for entry in layers {
-        let leaf = dotted_path_leaf(entry.path, entry.followed_by_paren)
+        let leaf: view str = provide_entry_leaf(entry)
         if is_host_fs_leaf(leaf) {
             has_host = true
         }
@@ -82,10 +82,11 @@ priv fn should_skip_tmp_literal(tokens: Vec<Token>, idx: u64, body_start: u64, l
     is_tmp_inspection_context(tokens, idx, body_start, limit)
 }
 
-priv fn check_test_tmp_paths(mut ctx: FileCtx, t: TestItem) {
-    let host_ranges: Vec<TokRange> = []
-    let mock_ranges: Vec<TokRange> = []
-    for block in find_provide_blocks(ctx.ast.tokens, t.body_tok_start, t.body_tok_end) {
+priv fn check_test_tmp_paths(mut ctx: FileContext, t: TestItem) {
+    let .Some(body) = t.body else { return }
+    let host_ranges: Vec<TokenRange> = []
+    let mock_ranges: Vec<TokenRange> = []
+    for block in find_provide_blocks(ctx.ast.tokens, body) {
         let .Some(body_range) = block.body_range else { continue }
         let kind = classify_fs_provide_layers(block.layers)
         if kind.has_host {
@@ -98,15 +99,14 @@ priv fn check_test_tmp_paths(mut ctx: FileCtx, t: TestItem) {
     if host_ranges.is_empty() {
         return
     }
-    let tok_len = ctx.ast.tokens.len()
-    let limit = if t.body_tok_end < tok_len { t.body_tok_end } else { tok_len }
-    let i = t.body_tok_start
+    let limit = clamp_tok_end(ctx.ast.tokens, body.end)
+    let i = body.start
     while i < limit {
         if ctx.ast.tokens[i].kind == TokenKind.StrLit
-            && in_any_tok_range(i, host_ranges)
-            && !in_any_tok_range(i, mock_ranges) {
+            && in_any_token_range(i, host_ranges)
+            && !in_any_token_range(i, mock_ranges) {
             let unquoted = unquote_str_lit(ctx.ast.tokens[i].text)
-            if !should_skip_tmp_literal(ctx.ast.tokens, i, t.body_tok_start, t.body_tok_end, unquoted) {
+            if !should_skip_tmp_literal(ctx.ast.tokens, i, body.start, limit, unquoted) {
                 let span = ctx.ast.tokens[i].span
                 emit(
                     mut ctx
@@ -123,7 +123,7 @@ priv fn check_test_tmp_paths(mut ctx: FileCtx, t: TestItem) {
 }
 
 /// Evaluates ON204 (`hardcoded_tmp_path`) across tests in `ctx.ast`.
-priv fn run_tmp_path_rules(mut ctx: FileCtx) {
+priv fn run_tmp_path_rules(mut ctx: FileContext) {
     let n = ctx.ast.items.len()
     for idx in 0..n {
         if ctx.ast.items[idx] is .Test(t) {

@@ -468,13 +468,13 @@ priv fn step_local_type_token(
     }
 }
 
-/// Collects known local variable types from function parameters and bindings in `tokens[body_start..body_end]`.
-priv fn collect_local_types(params: Vec<Param>, tokens: Vec<Token>, body_start: u64, body_end: u64) -> LocalTypes {
+/// Collects known local variable types from function parameters and bindings in `range`.
+priv fn collect_local_types(params: Vec<Param>, tokens: Vec<Token>, range: TokenRange) -> LocalTypes {
     let types: Map<str, KnownType> = Map.new()
     for p in params {
         record_local_type(mut types, p.name, infer_type_text(p.type_text))
     }
-    let .Some(body) = inner_body_range(tokens, body_start, body_end) else {
+    let .Some(body) = inner_body_range(tokens, range) else {
         return LocalTypes { types: types }
     }
     let i = body.start

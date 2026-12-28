@@ -1,18 +1,18 @@
 namespace oneg
 
-test "parse_git_file_list handles empty and whitespace-only output" {
+test "parse_git_file_list_rooted handles empty and whitespace-only output" {
     let out: Set<str> = Set.new()
-    parse_git_file_list("", mut out)
+    parse_git_file_list_rooted("", "", mut out)
     assert out.len() == 0
 
-    parse_git_file_list("   \n\t\r\n\n  \r\n", mut out)
+    parse_git_file_list_rooted("   \n\t\r\n\n  \r\n", "", mut out)
     assert out.len() == 0
 }
 
-test "parse_git_file_list handles LF, CRLF, blank lines, and path normalization" {
+test "parse_git_file_list_rooted handles LF, CRLF, blank lines, and path normalization" {
     let out: Set<str> = Set.new()
     let raw = "./src/a.blood\n\n  \t  \r\nsrc//b.blood\r\n  pkg/sub/../c.blood  \r\n"
-    parse_git_file_list(raw, mut out)
+    parse_git_file_list_rooted(raw, "", mut out)
 
     assert out.len() == 3
     assert out.contains("src/a.blood")
@@ -20,13 +20,13 @@ test "parse_git_file_list handles LF, CRLF, blank lines, and path normalization"
     assert out.contains("pkg/c.blood")
 }
 
-test "parse_git_file_list deduplicates across repeated calls" {
+test "parse_git_file_list_rooted deduplicates across repeated calls" {
     let out: Set<str> = Set.new()
     let diff_out = "./src/a.blood\nsrc/b.blood\nsrc//a.blood\n"
     let untracked_out = "src/b.blood\r\n./src/c.blood\r\n"
 
-    parse_git_file_list(diff_out, mut out)
-    parse_git_file_list(untracked_out, mut out)
+    parse_git_file_list_rooted(diff_out, "", mut out)
+    parse_git_file_list_rooted(untracked_out, "", mut out)
 
     assert out.len() == 3
     assert out.contains("src/a.blood")

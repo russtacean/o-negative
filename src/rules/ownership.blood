@@ -2,8 +2,7 @@ namespace oneg
 
 priv struct OwnershipBody {
     symbol: str
-    start: u64
-    end: u64
+    range: TokenRange
     lt: LocalTypes
 }
 
@@ -50,9 +49,9 @@ priv fn is_unannotated_slice_start(tokens: Vec<Token>, i: u64) -> bool {
         && tokens[i + 4].kind == TokenKind.LBracket
 }
 
-priv fn check_on301_body(mut ctx: FileCtx, body: OwnershipBody) {
-    let limit = if body.end > ctx.ast.tokens.len() { ctx.ast.tokens.len() } else { body.end }
-    let i = body.start
+priv fn check_on301_body(mut ctx: FileContext, body: OwnershipBody) {
+    let limit = clamp_tok_end(ctx.ast.tokens, body.range.end)
+    let i = body.range.start
     while i + 4 < limit {
         if !is_unannotated_slice_start(ctx.ast.tokens, i) {
             i += 1
@@ -148,9 +147,9 @@ priv fn should_skip_on302_receiver(
     }
 }
 
-priv fn check_on302_body(mut ctx: FileCtx, body: OwnershipBody) {
-    let limit = if body.end > ctx.ast.tokens.len() { ctx.ast.tokens.len() } else { body.end }
-    let i = body.start
+priv fn check_on302_body(mut ctx: FileContext, body: OwnershipBody) {
+    let limit = clamp_tok_end(ctx.ast.tokens, body.range.end)
+    let i = body.range.start
     while i + 2 < limit {
         if ctx.ast.tokens[i].kind != TokenKind.Dot
             || ctx.ast.tokens[i + 1].kind != TokenKind.Ident
@@ -160,7 +159,7 @@ priv fn check_on302_body(mut ctx: FileCtx, body: OwnershipBody) {
         }
         let method = ctx.ast.tokens[i + 1].text
         if !is_borrowed_key_method(method)
-            || should_skip_on302_receiver(ctx.ast.tokens, i, body.start, method, body.lt) {
+            || should_skip_on302_receiver(ctx.ast.tokens, i, body.range.start, method, body.lt) {
             i += 1
             continue
         }
@@ -191,11 +190,11 @@ priv fn is_qualified_str_clear(tokens: Vec<Token>, i: u64, body_start: u64, limi
         && tokens[i + 5].kind == TokenKind.LParen
 }
 
-priv fn check_on303_body(mut ctx: FileCtx, body: OwnershipBody) {
-    let limit = if body.end > ctx.ast.tokens.len() { ctx.ast.tokens.len() } else { body.end }
-    let i = body.start
+priv fn check_on303_body(mut ctx: FileContext, body: OwnershipBody) {
+    let limit = clamp_tok_end(ctx.ast.tokens, body.range.end)
+    let i = body.range.start
     while i + 4 < limit {
-        if is_qualified_str_clear(ctx.ast.tokens, i, body.start, limit) {
+        if is_qualified_str_clear(ctx.ast.tokens, i, body.range.start, limit) {
             let close = find_matching_paren_in(ctx.ast.tokens, i + 5, limit)
             let end_idx = if close < limit && ctx.ast.tokens[close].kind == TokenKind.RParen {
                 close
@@ -215,7 +214,7 @@ priv fn check_on303_body(mut ctx: FileCtx, body: OwnershipBody) {
             continue
         }
         let is_clear_call = ctx.ast.tokens[i].kind == TokenKind.Ident
-            && !is_prev_dot(ctx.ast.tokens, i, body.start)
+            && !is_prev_dot(ctx.ast.tokens, i, body.range.start)
             && ctx.ast.tokens[i + 1].kind == TokenKind.Dot
             && ctx.ast.tokens[i + 2].kind == TokenKind.Ident
             && ctx.ast.tokens[i + 2].text == "clear"
@@ -265,17 +264,15 @@ priv fn decl_kind_label(kind: DeclKind) -> str {
 }
 
 priv fn check_body_ownership_rules(
-    mut ctx: FileCtx
+    mut ctx: FileContext
     symbol: str
     params: Vec<Param>
-    body_start: u64
-    body_end: u64
+    range: TokenRange
 ) {
     let body = OwnershipBody {
         symbol: symbol.clone()
-        start: body_start
-        end: body_end
-        lt: collect_local_types(params, ctx.ast.tokens, body_start, body_end)
+        range: range
+        lt: collect_local_types(params, ctx.ast.tokens, range)
     }
     check_on301_body(mut ctx, body)
     check_on302_body(mut ctx, body)
@@ -283,7 +280,7 @@ priv fn check_body_ownership_rules(
 }
 
 /// Evaluates zero-RC ownership and bare-visibility rules (ON301-ON304) on `ctx.ast`, appending into `ctx.findings`.
-priv fn run_ownership_rules(mut ctx: FileCtx) {
+priv fn run_ownership_rules(mut ctx: FileContext) {
     for i in 0..ctx.ast.items.len() {
         match ctx.ast.items[i] {
             .Fn(f) => {
@@ -297,12 +294,14 @@ priv fn run_ownership_rules(mut ctx: FileCtx) {
                         "mark exports `pub` and internal items `priv` (bare items are currently public)"
                     )
                 }
-                if f.has_body {
-                    check_body_ownership_rules(mut ctx, f.name, f.params, f.body_tok_start, f.body_tok_end)
+                if f.body is .Some(body) {
+                    check_body_ownership_rules(mut ctx, f.name, f.params, body)
                 }
             }
             .Test(t) => {
-                check_body_ownership_rules(mut ctx, t.name, t.params, t.body_tok_start, t.body_tok_end)
+                if t.body is .Some(body) {
+                    check_body_ownership_rules(mut ctx, t.name, t.params, body)
+                }
             }
             .Decl(d) => {
                 if d.visibility == Visibility.Bare && decl_requires_visibility(d.kind) {

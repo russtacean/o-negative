@@ -312,7 +312,7 @@ provide { std.sys.Host } {
 }
 """
     let lexed = lex(src)
-    let blocks = find_provide_blocks(lexed.tokens, 0, lexed.tokens.len())
+    let blocks = find_provide_blocks(lexed.tokens, TokenRange { start: 0, end: lexed.tokens.len() })
     assert blocks.len() == 3
 
     assert blocks[0].layers.len() == 1
@@ -351,7 +351,7 @@ provide { std.sys.MemFs.new().with_file("a", "b").with_file("c", "d") } {
 }
 """
     let lexed = lex(src)
-    let blocks = find_provide_blocks(lexed.tokens, 0, lexed.tokens.len())
+    let blocks = find_provide_blocks(lexed.tokens, TokenRange { start: 0, end: lexed.tokens.len() })
     assert blocks.len() == 3
 
     assert blocks[0].layers.len() == 1
@@ -371,7 +371,7 @@ provide { std.sys.MemFs.new().with_file("a", "b").with_file("c", "d") } {
 
     let sub_lexed = lex("provide { A } { let x = 1 }")
     let sub_limit: u64 = 7
-    let clamped = find_provide_blocks(sub_lexed.tokens, 0, sub_limit)
+    let clamped = find_provide_blocks(sub_lexed.tokens, TokenRange { start: 0, end: sub_limit })
     assert clamped.len() == 1
     if clamped[0].body_range is .Some(r) {
         assert r.start <= r.end
@@ -381,7 +381,7 @@ provide { std.sys.MemFs.new().with_file("a", "b").with_file("c", "d") } {
     }
 
     let unclosed = lex("provide { A } {")
-    let unclosed_blocks = find_provide_blocks(unclosed.tokens, 0, unclosed.tokens.len())
+    let unclosed_blocks = find_provide_blocks(unclosed.tokens, TokenRange { start: 0, end: unclosed.tokens.len() })
     assert unclosed_blocks.len() == 1
     if unclosed_blocks[0].body_range is .Some(r) {
         assert r.start <= r.end
@@ -400,8 +400,8 @@ test "unquote_str_lit preserves unclosed triple-quoted strings" {
 
 test "token_scan shared primitives handle bounds, braces, dotted chains, and DelimDepth" {
     let lexed = lex("{ a.b(c) }")
-    assert inner_body_range(lexed.tokens, 0, 999) is .Some(_)
-    if inner_body_range(lexed.tokens, 0, 8) is .Some(r) {
+    assert inner_body_range(lexed.tokens, TokenRange { start: 0, end: 999 }) is .Some(_)
+    if inner_body_range(lexed.tokens, TokenRange { start: 0, end: 8 }) is .Some(r) {
         assert r.start == 1
         assert r.end == 7
         assert is_dotted_chain_at(lexed.tokens, r.start, r.start, r.end)
@@ -411,8 +411,8 @@ test "token_scan shared primitives handle bounds, braces, dotted chains, and Del
     }
 
     let empty_braces = lex("{}")
-    assert inner_body_range(empty_braces.tokens, 0, 2).is_none()
-    assert inner_body_range(empty_braces.tokens, 5, 2).is_none()
+    assert inner_body_range(empty_braces.tokens, TokenRange { start: 0, end: 2 }).is_none()
+    assert inner_body_range(empty_braces.tokens, TokenRange { start: 5, end: 2 }).is_none()
 
     let d = DelimDepth {}
     assert delim_depth_is_zero(d)

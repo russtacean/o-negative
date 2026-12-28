@@ -111,43 +111,36 @@ priv fn push_normalized_ident(
 }
 
 @derive(Copy, Eq)
-priv enum FpBraceKind {
+priv enum BraceKind {
     Normal
     MatchPattern
     MatchArmExpr
 }
 
 @derive(Copy)
-priv struct FpBraceFrame {
-    kind: FpBraceKind
+priv struct BraceFrame {
+    kind: BraceKind
     paren_depth: u64
     bracket_depth: u64
 }
 
 @derive(Copy)
-priv struct FpBracketFrame {
+priv struct BracketFrame {
     brace_depth: u64
     after_semi: bool
 }
 
-@derive(Copy, Eq)
-priv struct FpDepth {
-    paren: u64
-    bracket: u64
-    brace: u64
-}
-
-priv struct FpState {
+priv struct FingerprintState {
     id_map: Map<str, u64> = Map.new()
     next_id: u64 = 0
     paren_depth: u64 = 0
-    brace_stack: Vec<FpBraceFrame> = []
-    bracket_stack: Vec<FpBracketFrame> = []
-    pending_match: Option<FpDepth> = .None
+    brace_stack: Vec<BraceFrame> = []
+    bracket_stack: Vec<BracketFrame> = []
+    pending_match: Option<DelimDepth> = .None
 }
 
-priv fn fp_current_depth(st: FpState) -> FpDepth {
-    FpDepth {
+priv fn dup_current_depth(st: FingerprintState) -> DelimDepth {
+    DelimDepth {
         paren: st.paren_depth
         bracket: st.bracket_stack.len()
         brace: st.brace_stack.len()
@@ -261,11 +254,8 @@ priv fn is_eligible_body(tokens: Vec<Token>, f: FnItem, start: u64, end: u64, mi
     if raw_count == 0 || raw_count < min_tokens {
         return false
     }
-    let lines = body_line_span(tokens, start, end)
-    if lines < 5 {
-        return false
-    }
-    if is_export_or_c_fn(f.attrs) && lines <= 5 {
+    let min_lines: u64 = if is_export_or_c_fn(f.attrs) { 6 } else { 5 }
+    if body_line_span(tokens, start, end) < min_lines {
         return false
     }
     if is_pure_struct_literal_body(tokens, start, end) {
@@ -274,12 +264,12 @@ priv fn is_eligible_body(tokens: Vec<Token>, f: FnItem, start: u64, end: u64, mi
     has_enough_semantic_tokens(tokens, start, end)
 }
 
-priv fn fp_in_match_pattern(st: FpState) -> bool {
+priv fn in_match_pattern(st: FingerprintState) -> bool {
     !st.brace_stack.is_empty()
-        && st.brace_stack[st.brace_stack.len() - 1].kind == FpBraceKind.MatchPattern
+        && st.brace_stack[st.brace_stack.len() - 1].kind == BraceKind.MatchPattern
 }
 
-priv fn fp_in_array_repeat_len(st: FpState) -> bool {
+priv fn in_array_repeat_len(st: FingerprintState) -> bool {
     if st.bracket_stack.is_empty() {
         return false
     }
@@ -287,7 +277,7 @@ priv fn fp_in_array_repeat_len(st: FpState) -> bool {
     top.after_semi && st.brace_stack.len() == top.brace_depth
 }
 
-priv fn fp_is_binary_op(kind: TokenKind) -> bool {
+priv fn is_fingerprint_binary_op(kind: TokenKind) -> bool {
     match kind {
         .AmpAmp | .PipePipe | .EqEq | .BangEq | .Lt | .LtEq | .Gt | .GtEq
         | .Plus | .Minus | .Star | .Slash | .Percent | .Amp | .Pipe | .Caret
@@ -296,7 +286,7 @@ priv fn fp_is_binary_op(kind: TokenKind) -> bool {
     }
 }
 
-priv fn fp_is_arm_continuation(prev: Token, cur: Token) -> bool {
+priv fn is_arm_continuation(prev: Token, cur: Token) -> bool {
     if prev.kind == TokenKind.FatArrow || cur.kind == TokenKind.RBrace {
         return true
     }
@@ -304,10 +294,10 @@ priv fn fp_is_arm_continuation(prev: Token, cur: Token) -> bool {
         .Else | .Catch => return true
         _ => ()
     }
-    fp_is_binary_op(prev.kind) || fp_is_binary_op(cur.kind)
+    is_fingerprint_binary_op(prev.kind) || is_fingerprint_binary_op(cur.kind)
 }
 
-priv fn fp_is_scrutinee_brace(tokens: Vec<Token>, i: u64, start: u64, end: u64) -> bool {
+priv fn is_scrutinee_brace(tokens: Vec<Token>, i: u64, start: u64, end: u64) -> bool {
     if i <= start || tokens[i - 1].kind != TokenKind.Ident {
         return false
     }
@@ -324,7 +314,7 @@ priv fn fp_is_scrutinee_brace(tokens: Vec<Token>, i: u64, start: u64, end: u64) 
     false
 }
 
-priv fn fp_replace_top_brace(mut st: FpState, new_kind: FpBraceKind) {
+priv fn set_top_brace_kind(mut st: FingerprintState, new_kind: BraceKind) {
     if st.brace_stack.is_empty() {
         return
     }
@@ -332,12 +322,12 @@ priv fn fp_replace_top_brace(mut st: FpState, new_kind: FpBraceKind) {
     st.brace_stack[last].kind = new_kind
 }
 
-priv fn fp_maybe_reset_match_arm(tokens: Vec<Token>, i: u64, start: u64, mut st: FpState) {
+priv fn maybe_reset_match_arm(tokens: Vec<Token>, i: u64, start: u64, mut st: FingerprintState) {
     if i <= start || st.brace_stack.is_empty() {
         return
     }
     let top = st.brace_stack[st.brace_stack.len() - 1]
-    if top.kind != FpBraceKind.MatchArmExpr {
+    if top.kind != BraceKind.MatchArmExpr {
         return
     }
     if st.paren_depth != top.paren_depth || st.bracket_stack.len() != top.bracket_depth {
@@ -346,33 +336,33 @@ priv fn fp_maybe_reset_match_arm(tokens: Vec<Token>, i: u64, start: u64, mut st:
     if tokens[i].span.start_line <= tokens[i - 1].span.end_line {
         return
     }
-    if !fp_is_arm_continuation(tokens[i - 1], tokens[i]) {
-        fp_replace_top_brace(mut st, .MatchPattern)
+    if !is_arm_continuation(tokens[i - 1], tokens[i]) {
+        set_top_brace_kind(mut st, .MatchPattern)
     }
 }
 
-priv fn fp_handle_lbrace(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: FpState) {
+priv fn dup_handle_lbrace(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: FingerprintState) {
     let is_match_open = st.pending_match is .Some(pm)
-        && pm == fp_current_depth(st)
-        && !fp_is_scrutinee_brace(tokens, i, start, end)
+        && pm == dup_current_depth(st)
+        && !is_scrutinee_brace(tokens, i, start, end)
     if is_match_open {
         st.pending_match = .None
-        st.brace_stack.push(FpBraceFrame {
+        st.brace_stack.push(BraceFrame {
             kind: .MatchPattern
             paren_depth: st.paren_depth
             bracket_depth: st.bracket_stack.len()
         })
         return
     }
-    let kind = if fp_in_match_pattern(st) { FpBraceKind.MatchPattern } else { FpBraceKind.Normal }
-    st.brace_stack.push(FpBraceFrame {
+    let kind = if in_match_pattern(st) { BraceKind.MatchPattern } else { BraceKind.Normal }
+    st.brace_stack.push(BraceFrame {
         kind: kind
         paren_depth: st.paren_depth
         bracket_depth: st.bracket_stack.len()
     })
 }
 
-priv fn fp_handle_rbrace(mut st: FpState) {
+priv fn dup_handle_rbrace(mut st: FingerprintState) {
     if !st.brace_stack.is_empty() {
         st.brace_stack.truncate(st.brace_stack.len() - 1)
     }
@@ -381,7 +371,7 @@ priv fn fp_handle_rbrace(mut st: FpState) {
     }
 }
 
-priv fn fp_handle_rbracket(mut st: FpState) {
+priv fn dup_handle_rbracket(mut st: FingerprintState) {
     if !st.bracket_stack.is_empty() {
         st.bracket_stack.truncate(st.bracket_stack.len() - 1)
     }
@@ -390,7 +380,7 @@ priv fn fp_handle_rbracket(mut st: FpState) {
     }
 }
 
-priv fn fp_handle_semi(mut st: FpState) {
+priv fn dup_handle_semi(mut st: FingerprintState) {
     if st.bracket_stack.is_empty() {
         return
     }
@@ -400,39 +390,46 @@ priv fn fp_handle_semi(mut st: FpState) {
     }
 }
 
-priv fn fp_handle_fat_arrow(mut st: FpState) {
+priv fn dup_handle_fat_arrow(mut st: FingerprintState) {
     if st.brace_stack.is_empty() {
         return
     }
     let top = st.brace_stack[st.brace_stack.len() - 1]
-    if top.kind == FpBraceKind.MatchPattern
+    if top.kind == BraceKind.MatchPattern
         && st.paren_depth == top.paren_depth
         && st.bracket_stack.len() == top.bracket_depth {
-        fp_replace_top_brace(mut st, .MatchArmExpr)
+        set_top_brace_kind(mut st, .MatchArmExpr)
     }
 }
 
-priv fn fp_handle_comma(mut st: FpState) {
+priv fn dup_handle_comma(mut st: FingerprintState) {
     if st.brace_stack.is_empty() {
         return
     }
     let top = st.brace_stack[st.brace_stack.len() - 1]
-    if top.kind == FpBraceKind.MatchArmExpr
+    if top.kind == BraceKind.MatchArmExpr
         && st.paren_depth == top.paren_depth
         && st.bracket_stack.len() == top.bracket_depth {
-        fp_replace_top_brace(mut st, .MatchPattern)
+        set_top_brace_kind(mut st, .MatchPattern)
     }
 }
 
-priv fn fp_handle_ident(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: FpState, mut out: std.bytes.Bytes) {
+priv fn dup_handle_ident(
+    tokens: Vec<Token>
+    i: u64
+    start: u64
+    end: u64
+    mut st: FingerprintState
+    mut out: std.bytes.Bytes
+) {
     if !is_prev_dot(tokens, i, start) && tokens[i].kw == Keyword.Match {
-        st.pending_match = .Some(fp_current_depth(st))
+        st.pending_match = .Some(dup_current_depth(st))
     }
     let preserve = should_preserve_ident(tokens, i, start, end, st.brace_stack.len())
     push_normalized_ident(mut out, tokens[i].text, preserve, mut st.id_map, mut st.next_id)
 }
 
-priv fn fp_handle_rparen(mut st: FpState) {
+priv fn dup_handle_rparen(mut st: FingerprintState) {
     if st.paren_depth > 0 {
         st.paren_depth -= 1
     }
@@ -441,7 +438,7 @@ priv fn fp_handle_rparen(mut st: FpState) {
     }
 }
 
-priv fn fp_emit_literal(tok: Token, keep: bool, placeholder: str, mut out: std.bytes.Bytes) {
+priv fn dup_emit_literal(tok: Token, keep: bool, placeholder: str, mut out: std.bytes.Bytes) {
     if keep {
         out.push_str(tok.text)
     } else {
@@ -449,15 +446,22 @@ priv fn fp_emit_literal(tok: Token, keep: bool, placeholder: str, mut out: std.b
     }
 }
 
-priv fn fp_emit_token(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: FpState, mut out: std.bytes.Bytes) {
+priv fn dup_emit_token(
+    tokens: Vec<Token>
+    i: u64
+    start: u64
+    end: u64
+    mut st: FingerprintState
+    mut out: std.bytes.Bytes
+) {
     match tokens[i].kind {
-        .Ident => fp_handle_ident(tokens, i, start, end, mut st, mut out)
+        .Ident => dup_handle_ident(tokens, i, start, end, mut st, mut out)
         .LBrace => {
-            fp_handle_lbrace(tokens, i, start, end, mut st)
+            dup_handle_lbrace(tokens, i, start, end, mut st)
             out.push_str(tokens[i].text)
         }
         .RBrace => {
-            fp_handle_rbrace(mut st)
+            dup_handle_rbrace(mut st)
             out.push_str(tokens[i].text)
         }
         .LParen => {
@@ -465,36 +469,36 @@ priv fn fp_emit_token(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: 
             out.push_str(tokens[i].text)
         }
         .RParen => {
-            fp_handle_rparen(mut st)
+            dup_handle_rparen(mut st)
             out.push_str(tokens[i].text)
         }
         .LBracket => {
-            st.bracket_stack.push(FpBracketFrame {
+            st.bracket_stack.push(BracketFrame {
                 brace_depth: st.brace_stack.len()
                 after_semi: false
             })
             out.push_str(tokens[i].text)
         }
         .RBracket => {
-            fp_handle_rbracket(mut st)
+            dup_handle_rbracket(mut st)
             out.push_str(tokens[i].text)
         }
         .Semi => {
-            fp_handle_semi(mut st)
+            dup_handle_semi(mut st)
             out.push_str(tokens[i].text)
         }
         .FatArrow => {
-            fp_handle_fat_arrow(mut st)
+            dup_handle_fat_arrow(mut st)
             out.push_str(tokens[i].text)
         }
         .Comma => {
-            fp_handle_comma(mut st)
+            dup_handle_comma(mut st)
             out.push_str(tokens[i].text)
         }
-        .IntLit => fp_emit_literal(tokens[i], fp_in_match_pattern(st) || fp_in_array_repeat_len(st), "$$INT", mut out)
-        .FloatLit => fp_emit_literal(tokens[i], fp_in_match_pattern(st), "$$FLT", mut out)
-        .StrLit => fp_emit_literal(tokens[i], fp_in_match_pattern(st), "$$STR", mut out)
-        .CharLit => fp_emit_literal(tokens[i], fp_in_match_pattern(st), "$$CHR", mut out)
+        .IntLit => dup_emit_literal(tokens[i], in_match_pattern(st) || in_array_repeat_len(st), "$$INT", mut out)
+        .FloatLit => dup_emit_literal(tokens[i], in_match_pattern(st), "$$FLT", mut out)
+        .StrLit => dup_emit_literal(tokens[i], in_match_pattern(st), "$$STR", mut out)
+        .CharLit => dup_emit_literal(tokens[i], in_match_pattern(st), "$$CHR", mut out)
         _ => out.push_str(tokens[i].text)
     }
 }
@@ -502,13 +506,13 @@ priv fn fp_emit_token(tokens: Vec<Token>, i: u64, start: u64, end: u64, mut st: 
 /// Builds a canonical normalized token fingerprint for `tokens[start..end]`.
 priv fn fingerprint_body(tokens: Vec<Token>, start: u64, end: u64) -> str {
     let out = std.bytes.Bytes.with_capacity((end - start) * 4)
-    let st = FpState {}
+    let st = FingerprintState {}
     for i in start..end {
-        fp_maybe_reset_match_arm(tokens, i, start, mut st)
+        maybe_reset_match_arm(tokens, i, start, mut st)
         if i > start {
             out.push_byte(' ')
         }
-        fp_emit_token(tokens, i, start, end, mut st, mut out)
+        dup_emit_token(tokens, i, start, end, mut st, mut out)
     }
     std.bytes.Bytes.into_str_lossy(move out)
 }
@@ -572,12 +576,8 @@ priv fn check_duplicate_functions(asts: Vec<FileAst>, cfg: Config) -> Vec<Findin
     for ast in asts {
         for item in ast.items {
             let .Fn(f) = item else { continue }
-            if !f.has_body {
-                continue
-            }
-            let .Some(body) = inner_body_range(ast.tokens, f.body_tok_start, f.body_tok_end) else {
-                continue
-            }
+            let .Some(raw_body) = f.body else { continue }
+            let .Some(body) = inner_body_range(ast.tokens, raw_body) else { continue }
             if !is_eligible_body(ast.tokens, f, body.start, body.end, cfg.thresholds.duplicate_tokens) {
                 continue
             }

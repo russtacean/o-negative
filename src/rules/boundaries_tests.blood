@@ -1,0 +1,154 @@
+namespace oneg
+
+priv fn make_boundary_config() -> Config {
+    let cfg = default_config()
+    cfg.boundaries.push(BoundaryRule {
+        from_pattern: "src/domain/*.blood"
+        forbid: ["std.sys.Fs", "sql.*", "http.*"]
+        reason: "domain layer must stay pure and I/O-free"
+    })
+    cfg
+}
+
+priv fn run_boundaries(move ast: FileAst, cfg: Config) -> Vec<Finding> {
+    let ctx = new_file_context(move ast)
+    run_boundary_rules(mut ctx, cfg)
+    ctx.findings
+}
+
+// =========================================================================
+// ON501 — boundary_violation
+// =========================================================================
+
+test "ON501 positive: exact forbid matches member call and needs clause" {
+    let src = """
+namespace domain.order
+
+pub fn load_order(p: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(p)
+}
+"""
+    let ast = parse_file("src/domain/order.blood", src)
+    let findings = run_boundaries(move ast, make_boundary_config())
+    assert findings.len() == 2
+    assert findings[0].code == "ON501"
+    assert findings[0].slug == "boundary_violation"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].hint == "domain layer must stay pure and I/O-free"
+    assert findings[0].span.start_line == 3
+    assert findings[1].span.start_line == 4
+
+    let rooted_cfg = make_boundary_config()
+    rooted_cfg.root_dir = .Some("/repo")
+    let abs_ast = parse_file("/repo/src/domain/order.blood", src)
+    let abs_findings = run_boundaries(move abs_ast, rooted_cfg)
+    assert abs_findings.len() == 2
+    assert abs_findings[0].file == "/repo/src/domain/order.blood"
+    assert abs_findings[0].code == "ON501"
+}
+
+test "ON501 positive: wildcard forbid matches nested package paths" {
+    let src = """
+namespace domain.repo
+
+pub fn query() {
+    sql.exec("SELECT 1")
+    let mem = sql.sqlite.Memory
+    http.get("https://example.com")
+}
+"""
+    let ast = parse_file("src/domain/repo.blood", src)
+    let findings = run_boundaries(move ast, make_boundary_config())
+    assert findings.len() == 3
+    assert findings[0].hint == "domain layer must stay pure and I/O-free"
+    assert findings[1].span.start_line == 5
+    assert findings[2].span.start_line == 6
+}
+
+test "ON501 negative: non-matching from glob emits no findings" {
+    let src = """
+namespace infra.store
+
+pub fn load_order(p: str) -> str needs { std.sys.Fs } {
+    sql.exec("SELECT 1")
+    std.sys.Fs.read_text(p)
+}
+"""
+    let ast = parse_file("src/infra/store.blood", src)
+    let findings = run_boundaries(move ast, make_boundary_config())
+    assert findings.is_empty()
+}
+
+test "ON501 negative: namespace declaration line does not trigger boundary violation" {
+    let cfg = default_config()
+    cfg.boundaries.push(BoundaryRule {
+        from_pattern: "src/domain/*.blood"
+        forbid: ["sql.*", "domain.*"]
+        reason: "no sql in domain"
+    })
+    let src = """
+namespace sql.domain
+
+pub fn compute(x: u64) -> u64 {
+    x + 1
+}
+"""
+    let ast = parse_file("src/domain/pure.blood", src)
+    let findings = run_boundaries(move ast, cfg)
+    assert findings.is_empty()
+}
+
+test "ON501 negative: shadowed parameter and let local do not trigger boundary violation" {
+    let src = """
+namespace domain.parser
+
+pub fn parse(sql: str) -> u64 {
+    sql.len()
+}
+
+pub fn local_shadow() -> u64 {
+    let http = "https://example.com"
+    http.len()
+}
+"""
+    let ast = parse_file("src/domain/parser.blood", src)
+    let findings = run_boundaries(move ast, make_boundary_config())
+    assert findings.is_empty()
+}
+
+test "ON501 negative: for, loop, is-pattern, and closure binders shadow package names" {
+    let src = """
+namespace domain.binders
+
+pub fn for_shadow(xs: Vec<str>) -> u64 {
+    let total: u64 = 0
+    for sql in xs {
+        total += sql.len()
+    }
+    total
+}
+
+pub fn loop_shadow() -> u64 {
+    loop (http = 0) {
+        if http.is_zero() {
+            break http
+        }
+        continue(http + 1)
+    }
+}
+
+pub fn is_pattern_shadow(opt: Option<str>) -> u64 {
+    if opt is .Some(sql) {
+        return sql.len()
+    }
+    0
+}
+
+pub fn closure_shadow(xs: Vec<str>) -> Vec<u64> {
+    xs.map { sql => sql.len() }
+}
+"""
+    let ast = parse_file("src/domain/binders.blood", src)
+    let findings = run_boundaries(move ast, make_boundary_config())
+    assert findings.is_empty()
+}
