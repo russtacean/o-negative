@@ -152,3 +152,39 @@ priv fn destructure(opt: Option<str>, pair: (str, u64)) {
     assert lookup_local_type(lt, "v") == KnownType.Unknown
     assert lookup_local_type(lt, "a") == KnownType.Unknown
 }
+
+test "collect_local_types fails closed on inner-scope shadowing conflict and for binder" {
+    let src = """
+namespace sample
+
+priv fn conflicts(cond: bool, xs: Vec<u64>, s: str) {
+    let x: u64 = 1
+    if cond {
+        let x = "inner_str"
+        let _ = x
+    }
+    for s in xs {
+        let _ = s
+    }
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "x") == KnownType.Unknown
+    assert lookup_local_type(lt, "s") == KnownType.Unknown
+}
+
+test "collect_local_types rejects binary ops and try prefix in chain inference" {
+    let src = """
+namespace sample
+
+priv fn expr_chains(a: str, b: Bytes, s: str) {
+    let eq = a == s.trim()
+    let r = try b.to_str()
+    let ok = s.trim()
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "eq") == KnownType.Unknown
+    assert lookup_local_type(lt, "r") == KnownType.Unknown
+    assert lookup_local_type(lt, "ok") == KnownType.Str
+}

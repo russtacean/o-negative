@@ -47,6 +47,7 @@ pub struct FnItem {
     pub name: str
     pub visibility: Visibility
     pub is_member: bool
+    pub is_extern: bool = false
     pub attrs: Vec<Attr>
     pub params: Vec<Param>
     pub return_type: str
@@ -103,7 +104,9 @@ pub struct FileAst {
 @derive(Copy, Eq)
 priv enum FnContext {
     TopLevel
+    ExternTopLevel
     Member
+    ExternMember
 }
 
 priv fn tok_kind(tokens: Vec<Token>, pos: u64) -> TokenKind {
@@ -261,6 +264,20 @@ priv fn join_tokens(tokens: Vec<Token>, start: u64, end: u64) -> str {
     out
 }
 
+priv fn has_raw_str_close(raw: str, close_quote: u64, hashes: u64) -> bool {
+    if raw.byte(close_quote) != 34 {
+        return false
+    }
+    let j: u64 = 0
+    while j < hashes {
+        if raw.byte(close_quote + 1 + j) != 35 {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
 priv fn unquote_str_lit(raw: str) -> str {
     let n = raw.len()
     if n >= 6 && raw.starts_with("\"\"\"") && raw.ends_with("\"\"\"") {
@@ -274,8 +291,11 @@ priv fn unquote_str_lit(raw: str) -> str {
         }
         let open = 1 + hashes
         if open < n && raw.byte(open) == 34 && n >= open + 2 + hashes {
-            let v: view str = raw[(open + 1)..(n - 1 - hashes)]
-            return v.to_owned()
+            let close_quote = n - 1 - hashes
+            if has_raw_str_close(raw, close_quote, hashes) {
+                let v: view str = raw[(open + 1)..close_quote]
+                return v.to_owned()
+            }
         }
     }
     if n >= 3 && raw.starts_with("b\"") && raw.ends_with("\"") {
@@ -532,6 +552,16 @@ priv fn parse_return_type(tokens: Vec<Token>, mut pos: u64) -> str {
     join_tokens(tokens, start, pos)
 }
 
+priv fn step_expr_delim_depth(k: TokenKind, depth: u64) -> u64 {
+    if k == TokenKind.LParen || k == TokenKind.LBracket {
+        return depth + 1
+    }
+    if k == TokenKind.RParen || k == TokenKind.RBracket {
+        return if depth > 0 { depth - 1 } else { 0 }
+    }
+    depth
+}
+
 priv fn skip_clause_expr(tokens: Vec<Token>, mut pos: u64) {
     if tok_kind(tokens, pos) == TokenKind.LBrace {
         let close = find_matching_brace(tokens, pos)
@@ -547,7 +577,7 @@ priv fn skip_clause_expr(tokens: Vec<Token>, mut pos: u64) {
         if depth == 0 && is_fn_header_clause_stop(tokens, pos, true) {
             break
         }
-        depth = step_type_delim_depth(k, depth)
+        depth = step_expr_delim_depth(k, depth)
         pos += 1
     }
 }
@@ -616,7 +646,8 @@ priv fn parse_fn(
     FnItem {
         name: name
         visibility: vis
-        is_member: ctx == FnContext.Member
+        is_member: ctx == FnContext.Member || ctx == FnContext.ExternMember
+        is_extern: ctx == FnContext.ExternTopLevel || ctx == FnContext.ExternMember
         attrs: attrs
         params: params
         return_type: return_type
@@ -725,7 +756,7 @@ priv fn decl_has_members(kind: DeclKind) -> bool {
         || kind == DeclKind.Service || kind == DeclKind.ExternService
 }
 
-priv fn parse_member_fns(tokens: Vec<Token>, body_start: u64, body_end: u64, mut items: Vec<Item>) {
+priv fn parse_member_fns(tokens: Vec<Token>, body_start: u64, body_end: u64, ctx: FnContext, mut items: Vec<Item>) {
     if body_end <= body_start + 2 {
         return
     }
@@ -739,8 +770,8 @@ priv fn parse_member_fns(tokens: Vec<Token>, body_start: u64, body_end: u64, mut
             break
         }
         let vis = parse_visibility(tokens, mut pos)
-        if pos < limit && is_kw(tokens, pos, "fn") {
-            let f = parse_fn(tokens, mut pos, start_span, vis, .Member, move attrs)
+        if pos < limit && is_kw(tokens, pos, "fn") && pos + 1 < limit && tok_kind(tokens, pos + 1) == TokenKind.Ident {
+            let f = parse_fn(tokens, mut pos, start_span, vis, ctx, move attrs)
             items.push(.Fn(f))
         } else if pos < limit && tok_kind(tokens, pos) == TokenKind.LBrace {
             let close = find_matching_brace(tokens, pos)
@@ -751,19 +782,43 @@ priv fn parse_member_fns(tokens: Vec<Token>, body_start: u64, body_end: u64, mut
     }
 }
 
+priv fn skip_decl_clause_block(tokens: Vec<Token>, mut pos: u64) -> bool {
+    if !is_kw(tokens, pos, "needs") && !is_kw(tokens, pos, "fails") {
+        return false
+    }
+    pos += 1
+    if tok_kind(tokens, pos) == TokenKind.LBrace {
+        let close = find_matching_brace(tokens, pos)
+        pos = if tok_kind(tokens, close) == TokenKind.RBrace { close + 1 } else { close }
+    }
+    true
+}
+
+priv fn is_decl_header_stop(tokens: Vec<Token>, pos: u64) -> bool {
+    tokens[pos].kind == TokenKind.LBrace
+        || (starts_new_line(tokens, pos) && is_top_level_starter(tokens, pos))
+}
+
 priv fn skip_decl_header_to_body(tokens: Vec<Token>, mut pos: u64) {
+    let depth: u64 = 0
     while pos < tokens.len() {
         let k = tokens[pos].kind
-        if k == TokenKind.LBrace || k == TokenKind.Eof {
+        if k == TokenKind.Eof {
             break
         }
-        if k == TokenKind.Eq {
-            skip_non_braced_decl_tail(tokens, mut pos)
-            break
+        if depth == 0 {
+            if skip_decl_clause_block(tokens, mut pos) {
+                continue
+            }
+            if is_decl_header_stop(tokens, pos) {
+                break
+            }
+            if k == TokenKind.Eq {
+                skip_non_braced_decl_tail(tokens, mut pos)
+                break
+            }
         }
-        if starts_new_line(tokens, pos) && is_top_level_starter(tokens, pos) {
-            break
-        }
+        depth = step_type_delim_depth(k, depth)
         pos += 1
     }
 }
@@ -823,7 +878,8 @@ priv fn parse_decl(
     items.push(.Decl(decl))
 
     if decl_has_members(kind) && body_tok_end > body_tok_start {
-        parse_member_fns(tokens, body_tok_start, body_tok_end, mut items)
+        let member_ctx = if kind == DeclKind.ExternService { FnContext.ExternMember } else { FnContext.Member }
+        parse_member_fns(tokens, body_tok_start, body_tok_end, member_ctx, mut items)
     }
 }
 
@@ -907,7 +963,7 @@ priv fn parse_top_level_item(tokens: Vec<Token>, mut pos: u64, mut ns: str, mut 
         }
         if is_kw(tokens, pos + 1, "fn") {
             pos += 1
-            let f = parse_fn(tokens, mut pos, start_span, vis, .TopLevel, move attrs)
+            let f = parse_fn(tokens, mut pos, start_span, vis, .ExternTopLevel, move attrs)
             items.push(.Fn(f))
             return
         }

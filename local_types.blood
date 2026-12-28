@@ -181,6 +181,39 @@ priv fn infer_ctor_type(tokens: Vec<Token>, start: u64, end: u64) -> KnownType {
     classify_ctor_path(path)
 }
 
+priv fn is_chain_disqualifying_op(tok: Token) -> bool {
+    let k = tok.kind
+    if k == TokenKind.EqEq || k == TokenKind.BangEq
+        || k == TokenKind.Lt || k == TokenKind.LtEq
+        || k == TokenKind.Gt || k == TokenKind.GtEq
+        || k == TokenKind.AmpAmp || k == TokenKind.PipePipe
+        || k == TokenKind.Plus || k == TokenKind.Minus
+        || k == TokenKind.Star || k == TokenKind.Slash
+        || k == TokenKind.Percent {
+        return true
+    }
+    k == TokenKind.Ident && tok.text == "is"
+}
+
+priv fn has_disqualifying_chain_prefix(tokens: Vec<Token>, start: u64, end: u64) -> bool {
+    if start < end && is_kw(tokens, start, "try") {
+        return true
+    }
+    let paren: u64 = 0
+    let brace: u64 = 0
+    let bracket: u64 = 0
+    let pos = start
+    while pos < end {
+        let k = tokens[pos].kind
+        if paren == 0 && brace == 0 && bracket == 0 && is_chain_disqualifying_op(tokens[pos]) {
+            return true
+        }
+        update_delim_depth(k, mut paren, mut brace, mut bracket)
+        pos += 1
+    }
+    false
+}
+
 priv fn infer_chain_type(tokens: Vec<Token>, start: u64, end: u64) -> KnownType {
     let eff_end = end
     if eff_end > start && tokens[eff_end - 1].kind == TokenKind.Question {
@@ -197,6 +230,9 @@ priv fn infer_chain_type(tokens: Vec<Token>, start: u64, end: u64) -> KnownType 
         return .Unknown
     }
     if tokens[lparen - 2].kind != TokenKind.Dot || tokens[lparen - 1].kind != TokenKind.Ident {
+        return .Unknown
+    }
+    if has_disqualifying_chain_prefix(tokens, start, lparen - 2) {
         return .Unknown
     }
     let method = tokens[lparen - 1].text
@@ -226,44 +262,59 @@ priv fn infer_rhs_type(tokens: Vec<Token>, start: u64, end: u64) -> KnownType {
     infer_chain_type(tokens, start, end)
 }
 
+priv fn record_local_type(mut types: Map<str, KnownType>, name: str, ty: KnownType) {
+    if types.lookup(name) is .Some(existing) {
+        if existing != ty {
+            types.insert(name.clone(), .Unknown)
+        }
+        return
+    }
+    types.insert(name.clone(), ty)
+}
+
+priv fn process_let_binding(tokens: Vec<Token>, i: u64, limit: u64, mut types: Map<str, KnownType>) -> u64 {
+    if i + 1 >= limit || tokens[i + 1].kind != TokenKind.Ident {
+        return i + 1
+    }
+    let pos = i + 2
+    if pos < limit && tokens[pos].kind == TokenKind.Colon {
+        let type_start = pos + 1
+        let type_end = find_let_type_end(tokens, type_start, limit)
+        let type_text = join_tokens(tokens, type_start, type_end)
+        record_local_type(mut types, tokens[i + 1].text, infer_type_text(type_text))
+        return if type_end < limit && tokens[type_end].kind == TokenKind.Eq {
+            type_end + 1
+        } else {
+            type_end
+        }
+    }
+    if pos < limit && tokens[pos].kind == TokenKind.Eq {
+        let rhs_start = pos + 1
+        let rhs_end = find_rhs_end(tokens, rhs_start, limit)
+        record_local_type(mut types, tokens[i + 1].text, infer_rhs_type(tokens, rhs_start, rhs_end))
+        return rhs_start
+    }
+    i + 1
+}
+
 /// Collects known local variable types from function parameters and `let` bindings in `tokens[body_start..body_end]`.
 priv fn collect_local_types(params: Vec<Param>, tokens: Vec<Token>, body_start: u64, body_end: u64) -> LocalTypes {
     let types: Map<str, KnownType> = Map.new()
     for p in params {
-        types.insert(p.name.clone(), infer_type_text(p.type_text))
+        record_local_type(mut types, p.name, infer_type_text(p.type_text))
     }
     let limit = if body_end > tokens.len() { tokens.len() } else { body_end }
     let i = body_start
     while i < limit {
-        if !is_kw(tokens, i, "let") {
+        if is_kw(tokens, i, "for") && i + 2 < limit
+            && tokens[i + 1].kind == TokenKind.Ident && is_kw(tokens, i + 2, "in") {
+            record_local_type(mut types, tokens[i + 1].text, .Unknown)
+            i += 3
+        } else if is_kw(tokens, i, "let") {
+            i = process_let_binding(tokens, i, limit, mut types)
+        } else {
             i += 1
-            continue
         }
-        if i + 1 >= limit || tokens[i + 1].kind != TokenKind.Ident {
-            i += 1
-            continue
-        }
-        let pos = i + 2
-        if pos < limit && tokens[pos].kind == TokenKind.Colon {
-            let type_start = pos + 1
-            let type_end = find_let_type_end(tokens, type_start, limit)
-            let type_text = join_tokens(tokens, type_start, type_end)
-            types.insert(tokens[i + 1].text.clone(), infer_type_text(type_text))
-            i = if type_end < limit && tokens[type_end].kind == TokenKind.Eq {
-                type_end + 1
-            } else {
-                type_end
-            }
-            continue
-        }
-        if pos < limit && tokens[pos].kind == TokenKind.Eq {
-            let rhs_start = pos + 1
-            let rhs_end = find_rhs_end(tokens, rhs_start, limit)
-            types.insert(tokens[i + 1].text.clone(), infer_rhs_type(tokens, rhs_start, rhs_end))
-            i = rhs_start
-            continue
-        }
-        i += 1
     }
     LocalTypes { types: types }
 }

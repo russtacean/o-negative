@@ -230,3 +230,48 @@ test "lex UTF-8, nested interpolation, empty comments, and unknown tokens" {
     assert res.tokens[2].text == "x"
     assert res.tokens[3].kind == TokenKind.Eof
 }
+
+test "lex escaped $$ before brace in regular and multiline strings" {
+    let reg = lex(r#""$${foo}" "$${" next"#)
+    assert reg.tokens.len() == 4
+    assert reg.tokens[0].kind == TokenKind.StrLit
+    assert reg.tokens[0].text == r#""$${foo}""#
+    assert reg.tokens[1].kind == TokenKind.StrLit
+    assert reg.tokens[1].text == r#""$${""#
+    assert reg.tokens[2].kind == TokenKind.Ident
+    assert reg.tokens[2].text == "next"
+
+    let multi = lex(r#""""$${foo}""" """$${""" next"#)
+    assert multi.tokens.len() == 4
+    assert multi.tokens[0].kind == TokenKind.StrLit
+    assert multi.tokens[0].text == r#""""$${foo}""""#
+    assert multi.tokens[1].kind == TokenKind.StrLit
+    assert multi.tokens[1].text == r#""""$${""""#
+    assert multi.tokens[2].kind == TokenKind.Ident
+    assert multi.tokens[2].text == "next"
+}
+
+test "lex raw, byte, and multiline strings inside interpolation" {
+    let raw_in_interp = lex(r##""a ${f(r"}")}" "b ${f(r#"x"}"#)}" next"##)
+    assert raw_in_interp.tokens.len() == 4
+    assert raw_in_interp.tokens[0].kind == TokenKind.StrLit
+    assert raw_in_interp.tokens[0].text == r#""a ${f(r"}")}""#
+    assert raw_in_interp.tokens[1].kind == TokenKind.StrLit
+    assert raw_in_interp.tokens[1].text == r##""b ${f(r#"x"}"#)}""##
+    assert raw_in_interp.tokens[2].kind == TokenKind.Ident
+    assert raw_in_interp.tokens[2].text == "next"
+
+    let byte_in_interp = lex(r#""c ${f(b"}")}" next"#)
+    assert byte_in_interp.tokens.len() == 3
+    assert byte_in_interp.tokens[0].kind == TokenKind.StrLit
+    assert byte_in_interp.tokens[0].text == r#""c ${f(b"}")}""#
+    assert byte_in_interp.tokens[1].kind == TokenKind.Ident
+    assert byte_in_interp.tokens[1].text == "next"
+
+    let multi_in_interp = lex(r#""d ${f("""}""")}" next"#)
+    assert multi_in_interp.tokens.len() == 3
+    assert multi_in_interp.tokens[0].kind == TokenKind.StrLit
+    assert multi_in_interp.tokens[0].text == r#""d ${f("""}""")}""#
+    assert multi_in_interp.tokens[1].kind == TokenKind.Ident
+    assert multi_in_interp.tokens[1].text == "next"
+}

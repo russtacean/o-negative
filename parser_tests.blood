@@ -447,3 +447,107 @@ priv fn find_rule(query: str) -> Option<RuleMeta> {
         assert false
     }
 }
+
+test "parse requires and ensures with less-than comparisons" {
+    let src = """
+namespace app
+
+pub fn bounded(i: u64, n: u64) -> u64
+    requires i < n
+    ensures { r => r < 10 }
+{
+    i
+}
+"""
+    let ast = parse_file("bounded.blood", src)
+    assert ast.items.len() == 1
+    if ast.items[0] is .Fn(f) {
+        assert f.name == "bounded"
+        assert f.has_body
+        assert !f.is_extern
+        assert ast.tokens[f.body_tok_start].kind == TokenKind.LBrace
+        assert ast.tokens[f.body_tok_start + 1].text == "i"
+        assert ast.tokens[f.body_tok_end - 1].kind == TokenKind.RBrace
+    } else {
+        assert false
+    }
+}
+
+test "parse layer with default param, needs block, and fn type annotation" {
+    let src = """
+namespace app
+
+pub layer S.Wrap(x: u64 = 0): S needs { S } {
+    let cb: fn(u64) -> u64 = make_cb()
+    fn op() {
+        let _ = x
+    }
+}
+"""
+    let ast = parse_file("layer_wrap.blood", src)
+    assert ast.items.len() == 2
+    if ast.items[0] is .Decl(d) {
+        assert d.kind == DeclKind.Layer
+        assert d.name == "S.Wrap"
+        assert ast.tokens[d.body_tok_start].kind == TokenKind.LBrace
+        assert ast.tokens[d.body_tok_end - 1].kind == TokenKind.RBrace
+    } else {
+        assert false
+    }
+    if ast.items[1] is .Fn(f) {
+        assert f.name == "op"
+        assert f.is_member
+        assert !f.is_extern
+        assert f.has_body
+    } else {
+        assert false
+    }
+}
+
+test "parse extern fn and extern service set is_extern true" {
+    let src = """
+namespace ffi
+
+pub extern fn c_puts(s: str) -> i32
+pub extern service Native {
+    fn open(path: str) -> u64
+}
+priv fn local_helper() -> u64 { 0 }
+"""
+    let ast = parse_file("ffi.blood", src)
+    assert ast.items.len() == 4
+    if ast.items[0] is .Fn(f) {
+        assert f.name == "c_puts"
+        assert !f.is_member
+        assert f.is_extern
+    } else {
+        assert false
+    }
+    if ast.items[1] is .Decl(d) {
+        assert d.kind == DeclKind.ExternService
+        assert d.name == "Native"
+    } else {
+        assert false
+    }
+    if ast.items[2] is .Fn(f) {
+        assert f.name == "open"
+        assert f.is_member
+        assert f.is_extern
+    } else {
+        assert false
+    }
+    if ast.items[3] is .Fn(f) {
+        assert f.name == "local_helper"
+        assert !f.is_member
+        assert !f.is_extern
+    } else {
+        assert false
+    }
+}
+
+test "unquote_str_lit handles malformed unclosed UTF-8 raw string without trapping" {
+    let malformed = "r#\"café"
+    assert unquote_str_lit(malformed) == malformed
+    let valid_raw = r##"r#"café"#"##
+    assert unquote_str_lit(valid_raw) == "café"
+}

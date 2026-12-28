@@ -234,10 +234,7 @@ priv fn matches_hashes(src: str, sc: Scanner, hashes: u64) -> bool {
     true
 }
 
-priv fn lex_raw_string(src: str, mut sc: Scanner, hashes: u64) -> Token {
-    let start_pos = sc.pos
-    let start_line = sc.line
-    let start_col = sc.col
+priv fn scan_raw_string_body(src: str, mut sc: Scanner, hashes: u64) {
     advance_ascii(src, mut sc, 2 + hashes)
     while sc.pos < src.len() {
         if peek(src, sc) == 34 {
@@ -250,6 +247,13 @@ priv fn lex_raw_string(src: str, mut sc: Scanner, hashes: u64) -> Token {
             advance_char(src, mut sc)
         }
     }
+}
+
+priv fn lex_raw_string(src: str, mut sc: Scanner, hashes: u64) -> Token {
+    let start_pos = sc.pos
+    let start_line = sc.line
+    let start_col = sc.col
+    scan_raw_string_body(src, mut sc, hashes)
     make_token(src, .StrLit, start_pos, start_line, start_col, sc)
 }
 
@@ -281,6 +285,36 @@ priv fn skip_line_comment_inline(src: str, mut sc: Scanner) {
     }
 }
 
+priv fn scan_quote_string(src: str, mut sc: Scanner) {
+    if peek_at(src, sc, 1) == 34 && peek_at(src, sc, 2) == 34 {
+        scan_multiline_string_body(src, mut sc)
+    } else {
+        scan_string_body(src, mut sc)
+    }
+}
+
+priv fn try_scan_interp_prefixed_string(src: str, mut sc: Scanner, b: u8) -> bool {
+    if b == 114 {
+        let next = peek_at(src, sc, 1)
+        if next == 34 {
+            scan_raw_string_body(src, mut sc, 0)
+            return true
+        }
+        if next == 35 {
+            let hashes = count_raw_str_hashes(src, sc)
+            if hashes > 0 {
+                scan_raw_string_body(src, mut sc, hashes)
+                return true
+            }
+        }
+    }
+    if b == 98 && peek_at(src, sc, 1) == 34 {
+        scan_byte_string_body(src, mut sc)
+        return true
+    }
+    false
+}
+
 priv fn skip_interp_brace(src: str, mut sc: Scanner) {
     let depth: u64 = 1
     while sc.pos < src.len() && depth > 0 {
@@ -292,11 +326,15 @@ priv fn skip_interp_brace(src: str, mut sc: Scanner) {
             depth -= 1
             advance_ascii(src, mut sc, 1)
         } else if b == 34 {
-            scan_string_body(src, mut sc)
+            scan_quote_string(src, mut sc)
         } else if b == 39 {
             scan_char_body(src, mut sc)
         } else if b == 47 && peek_at(src, sc, 1) == 47 {
             skip_line_comment_inline(src, mut sc)
+        } else if is_ident_start(b) {
+            if !try_scan_interp_prefixed_string(src, mut sc, b) {
+                consume_ident_chars(src, mut sc)
+            }
         } else {
             advance_char(src, mut sc)
         }
@@ -316,6 +354,8 @@ priv fn scan_string_body(src: str, mut sc: Scanner) {
             if sc.pos < src.len() {
                 advance_char(src, mut sc)
             }
+        } else if b == 36 && peek_at(src, sc, 1) == 36 {
+            advance_ascii(src, mut sc, 2)
         } else if b == 36 && peek_at(src, sc, 1) == 123 {
             advance_ascii(src, mut sc, 2)
             skip_interp_brace(src, mut sc)
@@ -325,18 +365,7 @@ priv fn scan_string_body(src: str, mut sc: Scanner) {
     }
 }
 
-priv fn lex_regular_string(src: str, mut sc: Scanner) -> Token {
-    let start_pos = sc.pos
-    let start_line = sc.line
-    let start_col = sc.col
-    scan_string_body(src, mut sc)
-    make_token(src, .StrLit, start_pos, start_line, start_col, sc)
-}
-
-priv fn lex_multiline_string(src: str, mut sc: Scanner) -> Token {
-    let start_pos = sc.pos
-    let start_line = sc.line
-    let start_col = sc.col
+priv fn scan_multiline_string_body(src: str, mut sc: Scanner) {
     advance_ascii(src, mut sc, 3)
     while sc.pos < src.len() {
         let b = peek(src, sc)
@@ -349,6 +378,8 @@ priv fn lex_multiline_string(src: str, mut sc: Scanner) -> Token {
             if sc.pos < src.len() {
                 advance_char(src, mut sc)
             }
+        } else if b == 36 && peek_at(src, sc, 1) == 36 {
+            advance_ascii(src, mut sc, 2)
         } else if b == 36 && peek_at(src, sc, 1) == 123 {
             advance_ascii(src, mut sc, 2)
             skip_interp_brace(src, mut sc)
@@ -356,13 +387,9 @@ priv fn lex_multiline_string(src: str, mut sc: Scanner) -> Token {
             advance_char(src, mut sc)
         }
     }
-    make_token(src, .StrLit, start_pos, start_line, start_col, sc)
 }
 
-priv fn lex_byte_string(src: str, mut sc: Scanner) -> Token {
-    let start_pos = sc.pos
-    let start_line = sc.line
-    let start_col = sc.col
+priv fn scan_byte_string_body(src: str, mut sc: Scanner) {
     advance_ascii(src, mut sc, 2)
     while sc.pos < src.len() {
         let b = peek(src, sc)
@@ -378,6 +405,24 @@ priv fn lex_byte_string(src: str, mut sc: Scanner) -> Token {
         } else {
             advance_char(src, mut sc)
         }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum StrLitKind {
+    Regular
+    Multiline
+    Byte
+}
+
+priv fn lex_str_token(src: str, mut sc: Scanner, kind: StrLitKind) -> Token {
+    let start_pos = sc.pos
+    let start_line = sc.line
+    let start_col = sc.col
+    match kind {
+        .Regular => scan_string_body(src, mut sc)
+        .Multiline => scan_multiline_string_body(src, mut sc)
+        .Byte => scan_byte_string_body(src, mut sc)
     }
     make_token(src, .StrLit, start_pos, start_line, start_col, sc)
 }
@@ -419,7 +464,7 @@ priv fn lex_ident_or_prefix(src: str, mut sc: Scanner) -> Token {
         }
     }
     if b == 98 && peek_at(src, sc, 1) == 34 {
-        return lex_byte_string(src, mut sc)
+        return lex_str_token(src, mut sc, .Byte)
     }
     let start_pos = sc.pos
     let start_line = sc.line
@@ -672,9 +717,9 @@ priv fn lex_next_token(src: str, mut sc: Scanner) -> Token {
     }
     if b == 34 {
         if peek_at(src, sc, 1) == 34 && peek_at(src, sc, 2) == 34 {
-            return lex_multiline_string(src, mut sc)
+            return lex_str_token(src, mut sc, .Multiline)
         }
-        return lex_regular_string(src, mut sc)
+        return lex_str_token(src, mut sc, .Regular)
     }
     if b == 39 {
         return lex_char_lit(src, mut sc)
