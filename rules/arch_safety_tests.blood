@@ -1,0 +1,246 @@
+namespace oneg
+
+priv fn make_boundary_config() -> Config {
+    let cfg = default_config()
+    cfg.boundaries.push(BoundaryRule {
+        from_pattern: "src/domain/*.blood"
+        forbid: ["std.sys.Fs", "sql.*", "http.*"]
+        reason: "domain layer must stay pure and I/O-free"
+    })
+    cfg
+}
+
+priv fn findings_with_code(findings: Vec<Finding>, code: str) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    for f in findings {
+        if f.code == code {
+            out.push(f.clone())
+        }
+    }
+    out
+}
+
+// =========================================================================
+// ON501 — boundary_violation
+// =========================================================================
+
+test "ON501 positive: exact forbid matches member call and needs clause" {
+    let src = """
+namespace domain.order
+
+pub fn load_order(p: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(p)
+}
+"""
+    let ast = parse_file("src/domain/order.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, make_boundary_config()), "ON501")
+    assert findings.len() == 2
+    assert findings[0].slug == "boundary_violation"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].hint == "domain layer must stay pure and I/O-free"
+    assert findings[0].span.start_line == 3
+    assert findings[1].span.start_line == 4
+}
+
+test "ON501 positive: wildcard forbid matches nested package paths" {
+    let src = """
+namespace domain.repo
+
+pub fn query() {
+    sql.exec("SELECT 1")
+    let mem = sql.sqlite.Memory
+    http.get("https://example.com")
+}
+"""
+    let ast = parse_file("src/domain/repo.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, make_boundary_config()), "ON501")
+    assert findings.len() == 3
+    assert findings[0].hint == "domain layer must stay pure and I/O-free"
+    assert findings[1].span.start_line == 5
+    assert findings[2].span.start_line == 6
+}
+
+test "ON501 negative: non-matching from glob emits no findings" {
+    let src = """
+namespace infra.store
+
+pub fn load_order(p: str) -> str needs { std.sys.Fs } {
+    sql.exec("SELECT 1")
+    std.sys.Fs.read_text(p)
+}
+"""
+    let ast = parse_file("src/infra/store.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, make_boundary_config()), "ON501")
+    assert findings.is_empty()
+}
+
+test "ON501 negative: namespace declaration line does not trigger boundary violation" {
+    let cfg = default_config()
+    cfg.boundaries.push(BoundaryRule {
+        from_pattern: "src/domain/*.blood"
+        forbid: ["sql.*", "domain.*"]
+        reason: "no sql in domain"
+    })
+    let src = """
+namespace sql.domain
+
+pub fn compute(x: u64) -> u64 {
+    x + 1
+}
+"""
+    let ast = parse_file("src/domain/pure.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, cfg), "ON501")
+    assert findings.is_empty()
+}
+
+// =========================================================================
+// ON502 — blocking_in_lock
+// =========================================================================
+
+test "ON502 positive: sleep and fs call inside with_mutex" {
+    let src = """
+namespace app
+
+pub fn bad_lock(shared: Shared<State>, p: str) {
+    shared.with_mutex { state =>
+        std.tasks.sleep(10)
+        let _ = std.sys.Fs.read_text(p)
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    assert findings.len() == 2
+    assert findings[0].slug == "blocking_in_lock"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].span.start_line == 5
+    assert !findings[0].hint.is_empty()
+    assert findings[1].span.start_line == 6
+}
+
+test "ON502 positive: channel send and net call inside Mutex.with and m.with" {
+    let src = """
+namespace app
+
+pub fn bad_mutex(m: Mutex<u64>, ch: Channel<u64>) {
+    m.with { mut v =>
+        ch.send(v)
+    }
+    Mutex.with(m) { v =>
+        let _ = std.sys.Net.connect("127.0.0.1:80")
+        let _ = Channel.recv(ch)
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    assert findings.len() == 3
+    assert findings[0].span.start_line == 5
+    assert findings[1].span.start_line == 8
+    assert findings[2].span.start_line == 9
+}
+
+test "ON502 negative: pure state update inside lock does not trigger" {
+    let src = """
+namespace app
+
+pub fn good_lock(m: Mutex<u64>, shared: Shared<State>) -> u64 {
+    m.with { mut v => v += 1 }
+    shared.with_mutex { state =>
+        state.count += 1
+        state.count
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    assert findings.is_empty()
+}
+
+test "ON502 negative: blocking call after releasing lock does not trigger" {
+    let src = """
+namespace app
+
+pub fn good_snapshot(shared: Shared<State>, ch: Channel<u64>) {
+    let snap = shared.with_mutex { state => state.value }
+    std.tasks.sleep(10)
+    ch.send(snap)
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    assert findings.is_empty()
+}
+
+// =========================================================================
+// ON503 — blocking_in_defer
+// =========================================================================
+
+test "ON503 positive: single-line defer and errdefer with channel send/recv" {
+    let src = """
+namespace app
+
+pub fn bad_defer(ch: Channel<u64>) {
+    defer ch.send(1)
+    errdefer Channel.recv(ch)
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON503")
+    assert findings.len() == 2
+    assert findings[0].slug == "blocking_in_defer"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].span.start_line == 4
+    assert !findings[0].hint.is_empty()
+    assert findings[1].span.start_line == 5
+}
+
+test "ON503 positive: block defer with std.sys.Net blocking wait" {
+    let src = """
+namespace app
+
+pub fn bad_net_defer(sock: u64) {
+    defer {
+        std.sys.Net.write(sock, "bye")
+        Channel.send(done, true)
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON503")
+    assert findings.len() == 2
+    assert findings[0].span.start_line == 5
+    assert findings[1].span.start_line == 6
+}
+
+test "ON503 negative: non-blocking close_quiet and Channel.close in defer" {
+    let src = """
+namespace app
+
+pub fn good_defer(move fd: Fd, ch: Channel<u64>, sock: u64) {
+    defer close_quiet(move fd)
+    defer Channel.close(ch)
+    defer std.sys.Net.close_quiet(sock)
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON503")
+    assert findings.is_empty()
+}
+
+test "ON503 negative: try_send in defer and blocking send outside defer" {
+    let src = """
+namespace app
+
+pub fn good_try_defer(ch: Channel<u64>) {
+    defer {
+        let _ = ch.try_send(1)
+        let _ = ch.try_recv()
+    }
+    ch.send(2)
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON503")
+    assert findings.is_empty()
+}
