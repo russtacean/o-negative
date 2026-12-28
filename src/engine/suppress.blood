@@ -26,56 +26,37 @@ pub struct SuppressionParseResult {
 }
 
 priv fn make_on201_finding(file: str, span: Span) -> Finding {
-    Finding {
-        code: "ON201"
-        slug: "suppression_without_reason"
-        severity: .Warn
-        file: file.clone()
-        span: span
-        symbol: ""
-        message: "inline suppression is missing a `-- <reason>` explanation"
-        hint: "append `-- <reason>` explaining why this suppression is necessary"
-    }
+    make_finding(
+        .ON201
+        file
+        span
+        ""
+        "inline suppression is missing a `-- <reason>` explanation"
+        "append `-- <reason>` explaining why this suppression is necessary"
+    )
 }
 
 priv fn make_on202_finding(file: str, span: Span) -> Finding {
-    Finding {
-        code: "ON202"
-        slug: "blanket_suppression"
-        severity: .Warn
-        file: file.clone()
-        span: span
-        symbol: ""
-        message: "blanket suppression disables all rules without naming explicit codes or groups"
-        hint: "specify explicit rule codes, slugs, or groups such as `allow(ON101)`"
-    }
+    make_finding(
+        .ON202
+        file
+        span
+        ""
+        "blanket suppression disables all rules without naming explicit codes or groups"
+        "specify explicit rule codes, slugs, or groups such as `allow(ON101)`"
+    )
 }
 
 priv fn make_on203_finding(file: str, sup: Suppression) -> Finding {
     let joined = std.text.join(sup.rules, ", ")
-    Finding {
-        code: "ON203"
-        slug: "unused_suppression"
-        severity: .Warn
-        file: file.clone()
-        span: sup.span
-        symbol: ""
-        message: "inline suppression `($joined)` matches zero findings"
-        hint: "remove this unused suppression directive"
-    }
-}
-
-priv fn clone_finding(f: Finding) -> Finding {
-    Finding {
-        code: f.code.clone()
-        slug: f.slug.clone()
-        severity: f.severity
-        file: f.file.clone()
-        span: f.span
-        symbol: f.symbol.clone()
-        message: f.message.clone()
-        hint: f.hint.clone()
-    }
+    make_finding(
+        .ON203
+        file
+        sup.span
+        ""
+        "inline suppression `($joined)` matches zero findings"
+        "remove this unused suppression directive"
+    )
 }
 
 priv fn is_directive_boundary(s: str, idx: u64) -> bool {
@@ -83,7 +64,7 @@ priv fn is_directive_boundary(s: str, idx: u64) -> bool {
         return true
     }
     let b = s.byte(idx)
-    b == 40 || b == 32 || b == 9
+    b == '(' || b == ' ' || b == '\t'
 }
 
 priv fn parse_directive_head(body: str) -> Option<(SuppressionScope, str)> {
@@ -99,12 +80,13 @@ priv fn parse_directive_head(body: str) -> Option<(SuppressionScope, str)> {
 }
 
 priv fn find_close_paren(s: str) -> Option<u64> {
-    let i: u64 = 1
-    while i < s.len() {
-        if s.byte(i) == 41 {
+    if s.len() <= 1 {
+        return .None
+    }
+    for i in 1..s.len() {
+        if s.byte(i) == ')' {
             return .Some(i)
         }
-        i += 1
     }
     .None
 }
@@ -222,7 +204,10 @@ priv fn parse_suppressions(ast: FileAst) -> SuppressionParseResult {
 }
 
 priv fn is_suppression_meta_rule(code: str) -> bool {
-    code == "ON201" || code == "ON202" || code == "ON203"
+    match find_rule_id(code) {
+        .Some(.ON201 | .ON202 | .ON203) => true
+        _ => false
+    }
 }
 
 priv fn suppression_matches_finding(sup: Suppression, f: Finding) -> bool {
@@ -230,24 +215,14 @@ priv fn suppression_matches_finding(sup: Suppression, f: Finding) -> bool {
         .File => true
         .Line => sup.target_line == f.span.start_line
     }
-    if !line_ok {
-        return false
-    }
-    for spec in sup.rules {
-        if matches_rule_spec(f.code, f.slug, spec) {
-            return true
-        }
-    }
-    false
+    line_ok && sup.rules.any { spec => matches_rule_spec(f.code, f.slug, spec) }
 }
 
 priv fn find_matching_suppression(suppressions: Vec<Suppression>, f: Finding) -> Option<u64> {
-    let idx: u64 = 0
-    while idx < suppressions.len() {
+    for idx in 0..suppressions.len() {
         if suppression_matches_finding(suppressions[idx], f) {
             return .Some(idx)
         }
-        idx += 1
     }
     .None
 }
@@ -265,23 +240,21 @@ priv fn apply_suppressions(
 
     for f in findings {
         if is_suppression_meta_rule(f.code) {
-            remaining.push(clone_finding(f))
+            remaining.push(f.clone())
             continue
         }
         if find_matching_suppression(suppressions, f) is .Some(idx) {
             used[idx] = true
             suppressed_count += 1
         } else {
-            remaining.push(clone_finding(f))
+            remaining.push(f.clone())
         }
     }
 
-    let idx: u64 = 0
-    while idx < suppressions.len() {
+    for idx in 0..suppressions.len() {
         if !used[idx] {
             remaining.push(make_on203_finding(file_path, suppressions[idx]))
         }
-        idx += 1
     }
 
     (remaining, suppressed_count)

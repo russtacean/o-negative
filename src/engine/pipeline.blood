@@ -1,0 +1,139 @@
+namespace oneg
+
+priv fn apply_config_policy(cfg: Config, findings: Vec<Finding>) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    for f in findings {
+        if is_rule_cli_denied(cfg, f.code, f.slug) {
+            let item = f.clone()
+            item.severity = .Warn
+            out.push(move item)
+            continue
+        }
+        if is_rule_allowed(cfg, f.file, f.code, f.slug) {
+            continue
+        }
+        let item = f.clone()
+        if is_rule_denied(cfg, item.code, item.slug) {
+            item.severity = .Warn
+        }
+        out.push(move item)
+    }
+    out
+}
+
+priv fn file_in_changed_set(path: str, changed: Set<str>, cwd: str) -> bool {
+    if changed.contains(path) {
+        return true
+    }
+    let norm = std.path.normalize(path)
+    if changed.contains(norm) {
+        return true
+    }
+    if !cwd.is_empty() && !path.starts_with("/") {
+        let abs = std.path.normalize(std.path.join(cwd, path))
+        return changed.contains(abs)
+    }
+    false
+}
+
+/// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
+/// `--diff` file filtering (resolving relative paths against `cwd`) on parsed `FileAst`s.
+priv fn check_sources_with_cwd(
+    asts: Vec<FileAst>
+    cfg: Config
+    changed_files: Option<Set<str>>
+    cwd: str
+) -> (Vec<Finding>, u64) {
+    let all_findings: Vec<Finding> = []
+    let total_suppressed: u64 = 0
+    let dup_findings = check_duplicate_functions(asts, cfg)
+
+    for ast in asts {
+        let include_file = match changed_files {
+            .None => true
+            .Some(changed) => file_in_changed_set(ast.path, changed, cwd)
+        }
+        if !include_file {
+            continue
+        }
+        let sup_res = parse_suppressions(ast)
+        let raw_findings: Vec<Finding> = []
+        raw_findings.append_cloned(sup_res.findings)
+        raw_findings.append_move(check_complexity_rules(ast, cfg))
+        raw_findings.append_move(check_safety_rules(ast))
+        raw_findings.append_move(check_ownership_rules(ast))
+        raw_findings.append_move(check_effect_rules(ast))
+        raw_findings.append_move(check_arch_safety_rules(ast, cfg))
+        for df in dup_findings {
+            if df.file == ast.path {
+                raw_findings.push(df.clone())
+            }
+        }
+        let pre_sup = apply_config_policy(cfg, raw_findings)
+        let (after_sup, file_suppressed) = apply_suppressions(ast.path, sup_res.suppressions, pre_sup)
+        let final_file_findings = apply_config_policy(cfg, after_sup)
+
+        total_suppressed += file_suppressed
+        all_findings.append_move(move final_file_findings)
+    }
+
+    (all_findings, total_suppressed)
+}
+
+/// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
+/// `--diff` file filtering on parsed `FileAst`s. Pure and directly unit-testable.
+priv fn check_sources(
+    asts: Vec<FileAst>
+    cfg: Config
+    changed_files: Option<Set<str>>
+) -> (Vec<Finding>, u64) {
+    check_sources_with_cwd(asts, cfg, changed_files, "")
+}
+
+/// Sorts, summarizes, and optionally truncates findings into the final report state.
+priv fn build_report_state(
+    all_findings: Vec<Finding>
+    files_count: u64
+    suppressed_count: u64
+    max_findings: u64
+    strict: bool
+) -> (Vec<Finding>, ReportSummary, bool) {
+    let sorted = all_findings.clone()
+    sort_findings(mut sorted)
+
+    let warnings: u64 = 0
+    let advice: u64 = 0
+    for f in sorted {
+        match f.severity {
+            .Warn => warnings += 1
+            .Advice => advice += 1
+        }
+    }
+
+    let ok = if strict {
+        warnings == 0 && advice == 0
+    } else {
+        warnings == 0
+    }
+
+    let total = sorted.len()
+    let shown = total
+    let truncated: u64 = 0
+    let emitted = if max_findings > 0 && total > max_findings {
+        shown = max_findings
+        truncated = total - max_findings
+        sorted.slice(0, max_findings)
+    } else {
+        move sorted
+    }
+
+    let summary = ReportSummary {
+        files: files_count
+        warnings: warnings
+        advice: advice
+        suppressed: suppressed_count
+        shown: shown
+        truncated: truncated
+    }
+    (emitted, summary, ok)
+}

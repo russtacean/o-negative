@@ -15,6 +15,63 @@ priv fn severity_str(s: Severity) -> str {
     }
 }
 
+/// Rule family prefix (`ON1xx`..`ON5xx`) used for config and suppression selectors.
+@derive(Copy, Eq, Show)
+pub enum RuleGroup {
+    ON1xx
+    ON2xx
+    ON3xx
+    ON4xx
+    ON5xx
+}
+
+/// Returns the canonical string prefix for a rule group.
+priv fn rule_group_str(g: RuleGroup) -> str {
+    match g {
+        .ON1xx => "ON1xx"
+        .ON2xx => "ON2xx"
+        .ON3xx => "ON3xx"
+        .ON4xx => "ON4xx"
+        .ON5xx => "ON5xx"
+    }
+}
+
+/// Parses a rule group selector (`"ON1xx"`..`"ON5xx"`).
+priv fn parse_rule_group(s: str) -> Option<RuleGroup> {
+    match s {
+        "ON1xx" => .Some(.ON1xx)
+        "ON2xx" => .Some(.ON2xx)
+        "ON3xx" => .Some(.ON3xx)
+        "ON4xx" => .Some(.ON4xx)
+        "ON5xx" => .Some(.ON5xx)
+        _ => .None
+    }
+}
+
+/// Typed identifier for each built-in `oneg` diagnostic rule.
+@derive(Copy, Eq, Show)
+pub enum RuleId {
+    ON101
+    ON102
+    ON103
+    ON201
+    ON202
+    ON203
+    ON204
+    ON205
+    ON206
+    ON301
+    ON302
+    ON303
+    ON304
+    ON401
+    ON402
+    ON403
+    ON501
+    ON502
+    ON503
+}
+
 /// 1-indexed line and column span within a source file.
 @derive(Copy, Eq, Show)
 pub struct Span {
@@ -50,223 +107,269 @@ pub struct RuleMeta {
     pub good_example: str
 }
 
+/// Per-file analysis context passed through file-scoped rule modules.
+@derive(Eq, Show)
+pub struct FileCtx {
+    pub ast: FileAst
+    pub cfg: Config
+    pub findings: Vec<Finding> = []
+}
+
+/// Returns all 19 built-in rule identifiers in canonical code order.
+priv fn all_rule_ids() -> Vec<RuleId> {
+    [
+        .ON101
+        .ON102
+        .ON103
+        .ON201
+        .ON202
+        .ON203
+        .ON204
+        .ON205
+        .ON206
+        .ON301
+        .ON302
+        .ON303
+        .ON304
+        .ON401
+        .ON402
+        .ON403
+        .ON501
+        .ON502
+        .ON503
+    ]
+}
+
+priv fn rule_identity(id: RuleId) -> (str, str) {
+    match id {
+        .ON101 => ("ON101", "cognitive_complexity")
+        .ON102 => ("ON102", "deep_nesting")
+        .ON103 => ("ON103", "duplicate_function_body")
+        .ON201 => ("ON201", "suppression_without_reason")
+        .ON202 => ("ON202", "blanket_suppression")
+        .ON203 => ("ON203", "unused_suppression")
+        .ON204 => ("ON204", "hardcoded_tmp_path")
+        .ON205 => ("ON205", "unasserted_verify_call")
+        .ON206 => ("ON206", "wall_clock_sleep_in_test")
+        .ON301 => ("ON301", "unannotated_str_slice")
+        .ON302 => ("ON302", "clone_on_borrowed_key")
+        .ON303 => ("ON303", "str_clear_in_pure")
+        .ON304 => ("ON304", "bare_item_visibility")
+        .ON401 => ("ON401", "broad_host_effect")
+        .ON402 => ("ON402", "raw_libc_effect")
+        .ON403 => ("ON403", "live_layer_in_test")
+        .ON501 => ("ON501", "boundary_violation")
+        .ON502 => ("ON502", "blocking_in_lock")
+        .ON503 => ("ON503", "blocking_in_defer")
+    }
+}
+
+/// Returns the canonical code string (e.g. `"ON101"`) for a rule identifier.
+priv fn rule_code(id: RuleId) -> str {
+    let (code, _) = rule_identity(id)
+    code
+}
+
+/// Returns the canonical snake_case slug for a rule identifier.
+priv fn rule_slug(id: RuleId) -> str {
+    let (_, slug) = rule_identity(id)
+    slug
+}
+
+/// Returns the rule group family (`ON1xx`..`ON5xx`) for a rule identifier.
+priv fn rule_group(id: RuleId) -> RuleGroup {
+    match id {
+        .ON101 | .ON102 | .ON103 => .ON1xx
+        .ON201 | .ON202 | .ON203 | .ON204 | .ON205 | .ON206 => .ON2xx
+        .ON301 | .ON302 | .ON303 | .ON304 => .ON3xx
+        .ON401 | .ON402 | .ON403 => .ON4xx
+        .ON501 | .ON502 | .ON503 => .ON5xx
+    }
+}
+
+/// Returns the default severity for a rule identifier.
+priv fn rule_default_severity(id: RuleId) -> Severity {
+    match id {
+        .ON206 | .ON303 | .ON402 | .ON403 => .Advice
+        .ON101 | .ON102 | .ON103 | .ON201 | .ON202 | .ON203 | .ON204 | .ON205
+        | .ON301 | .ON302 | .ON304 | .ON401 | .ON501 | .ON502 | .ON503 => .Warn
+    }
+}
+
+priv fn rule_docs(id: RuleId) -> (str, str, str, str) {
+    match id {
+        .ON101 => (
+            "Function or test exceeds the cognitive complexity threshold",
+            "Deeply branching control flow with nested loops, boolean operator switches, and recursion is hard to reason about and maintain. `provide` and `try` wrappers do not add nesting.",
+            "pub fn check(a: bool, b: bool, xs: Vec<u64>) -> u64 {\n    if a {\n        for x in xs {\n            if b && x > 0 || x == 42 { return x }\n        }\n    }\n    0\n}",
+            "pub fn check(a: bool, b: bool, xs: Vec<u64>) -> u64 {\n    if !a { return 0 }\n    find_matching(b, xs)\n}"
+        )
+        .ON102 => (
+            "Control-flow nesting depth exceeds the configured threshold",
+            "Deeply nested `if`, `match`, `for`, `while`, and `loop` blocks obscure the happy path. Flatten with early returns, `let ... else` guard clauses, or helper functions (`provide` and `try` are excluded).",
+            "if a {\n    if b {\n        for x in xs {\n            match x {\n                0 => if c { ... }\n                _ => ()\n            }\n        }\n    }\n}",
+            "if !a || !b { return }\nfor x in xs {\n    handle_item(x, c)\n}"
+        )
+        .ON103 => (
+            "Two functions share an identical normalized body across the project",
+            "Copy-pasted function bodies diverge over time and multiply bug-fix effort. Extract shared logic into a parameterized helper function.",
+            "pub fn parse_a(s: str) -> u64 { ... }\npub fn parse_b(s: str) -> u64 { ... }",
+            "priv fn parse_common(s: str, tag: str) -> u64 { ... }\npub fn parse_a(s: str) -> u64 { parse_common(s, \"a\") }"
+        )
+        .ON201 => (
+            "Inline suppression is missing a `-- <reason>` explanation",
+            "Every suppression must document why the exception is justified so reviewers and future maintainers can audit or remove it.",
+            "// oneg: allow(ON101)\npub fn dispatch() { ... }",
+            "// oneg: allow(ON101) -- flat parser dispatch table\npub fn dispatch() { ... }"
+        )
+        .ON202 => (
+            "Blanket suppression disables all rules without naming codes or groups",
+            "Unscoped `// oneg: allow` or `allow(*)` hides unrelated future regressions. Name the specific rule codes or groups being suppressed.",
+            "// oneg: allow(*) -- skip lints\npub fn f() { ... }",
+            "// oneg: allow(ON101) -- generated state machine\npub fn f() { ... }"
+        )
+        .ON203 => (
+            "Inline suppression matches zero findings",
+            "Stale suppressions mask future regressions once the original issue is fixed. Remove suppressions that no longer apply.",
+            "// oneg: allow(ON101) -- old complexity waiver\npub fn tiny() -> u64 { 1 }",
+            "pub fn tiny() -> u64 { 1 }"
+        )
+        .ON204 => (
+            "Test uses a hardcoded `/tmp/...` path literal with a host filesystem provider",
+            "Hardcoded `/tmp/` paths race across parallel test runs and leak state across invocations when a host filesystem provider (`Host`, `Fs.Live`, etc.) is wired; pure or `MemFs`-backed tests are excluded. Use `std.test.TempDir.with_prefix(...)` with a deferred cleanup.",
+            "test \"writes file\" {\n    provide { std.sys.Host } {\n        let p = \"/tmp/oneg_test.txt\"\n    }\n}",
+            "test \"writes file\" {\n    provide { std.sys.Host } {\n        let dir = std.test.TempDir.with_prefix(\"oneg\")?\n        defer std.test.TempDir.close_quiet(move dir)\n    }\n}"
+        )
+        .ON205 => (
+            "Verification call result is discarded without asserting its verdict",
+            "Calling `verify.simulate`, `verify.campaign`, or `try_explore`/`try_liveness`/`try_conform`/`try_linearizable` without `.assert_ok()` or `.assert_proved()` lets failing models pass silently.",
+            "test \"model holds\" {\n    let _ = verify.simulate(cfg)\n}",
+            "test \"model holds\" {\n    verify.simulate(cfg).assert_ok()\n}"
+        )
+        .ON206 => (
+            "Test calls `std.tasks.sleep` without `Tasks.Deterministic`",
+            "Wall-clock sleeps slow down test suites and introduce timing flakiness. Provide `std.tasks.Tasks.Deterministic` or tag integration tests with `@tag(\"integration\")`.",
+            "test \"retries\" {\n    std.tasks.sleep(100)\n}",
+            "test \"retries\" {\n    provide { std.tasks.Tasks.Deterministic } {\n        std.tasks.sleep(100)\n    }\n}"
+        )
+        .ON301 => (
+            "String slice binding omits `: view str` annotation",
+            "Without an explicit `: view str` annotation, slicing a known `str` synthesizes an owned `str` and allocates on the heap whenever the slice exceeds 23 bytes.",
+            "let tail = s[a..b]",
+            "let tail: view str = s[a..b]"
+        )
+        .ON302 => (
+            "Unnecessary `.clone()` passed to a key-borrowing collection method",
+            "`.contains`, `.contains_str`, `.remove`, and `.shift_remove` borrow their key parameter. Cloning the key allocates unnecessarily.",
+            "if seen.contains(key.clone()) { return }",
+            "if seen.contains(key) { return }"
+        )
+        .ON303 => (
+            "Calling `.clear()` on a `str` demotes reachable tests out of `Pure`",
+            "`std.text.clear` marks callers as host-effectful and disables pure test caching. Reassign `s = \"\"` or accumulate into `std.bytes.Bytes` instead.",
+            "let buf: str = \"abc\"\nbuf.clear()",
+            "let buf: str = \"abc\"\nbuf = \"\""
+        )
+        .ON304 => (
+            "Top-level item omits explicit `pub` or `priv` visibility",
+            "Bare top-level declarations are currently public and will flip under future visibility rules. Always mark exports `pub` and internal items `priv`.",
+            "fn helper(x: u64) -> u64 { x + 1 }",
+            "priv fn helper(x: u64) -> u64 { x + 1 }"
+        )
+        .ON401 => (
+            "Non-`main` function requests the broad `std.sys.Host` capability bundle",
+            "Requesting `std.sys.Host` violates least-privilege capabilities and forces every caller and test to wire the entire host. Declare only the specific services needed.",
+            "pub fn load(p: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {\n    std.sys.Fs.read_text(p)?\n}",
+            "pub fn load(p: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {\n    std.sys.Fs.read_text(p)?\n}"
+        )
+        .ON402 => (
+            "Non-FFI function depends on raw `std.os.Libc`",
+            "`std.os.Libc` sits outside `Host` and cannot be mocked in tests. Prefer `std.sys.Stdio`, `std.sys.Fs`, `std.sys.Env`, or returning `u8` from `main`.",
+            "pub fn greet() needs { std.os.Libc } fails { std.os.Errno } {\n    std.os.print(\"hi\")?\n}",
+            "pub fn greet() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    std.sys.Stdio.write_out(\"hi\")?\n}"
+        )
+        .ON403 => (
+            "Unit test wires `std.sys.Host` or a `*.Live` layer",
+            "Providing live OS layers demotes tests to non-deterministic, uncacheable `HostEffectful`. Use `MemFs`, `Clock.Fixed`, `Env.Test`, `Stdio.Capture`, or `Tasks.Deterministic` (or tag `@tag(\"integration\")`).",
+            "test \"reads config\" {\n    provide { std.sys.Host } { ... }\n}",
+            "test \"reads config\" {\n    provide { std.sys.MemFs } { ... }\n}"
+        )
+        .ON501 => (
+            "File references a symbol forbidden by an architectural boundary rule",
+            "Enforces `[[boundaries]]` rules in `oneg.toml` so layered modules cannot silently depend on forbidden packages or I/O services.",
+            "// in src/domain/order.blood\nlet s = std.sys.Fs.read_text(p)?",
+            "// pass parsed data into src/domain/order.blood from the I/O layer"
+        )
+        .ON502 => (
+            "Blocking sleep, channel, or I/O call inside a mutex lock",
+            "Calling `std.tasks.sleep`, `Channel.send`/`recv`, or `std.sys.{Net,Fs}` inside `Mutex.with` or `Shared.with_mutex` risks deadlocks and severe lock contention.",
+            "shared.with_mutex { state =>\n    std.tasks.sleep(10)\n}",
+            "let snap = shared.with_mutex { state => state.snapshot() }\nstd.tasks.sleep(10)"
+        )
+        .ON503 => (
+            "Blocking channel or network call inside `defer` or `errdefer`",
+            "Cancellation does not wake socket or channel waits inside `defer`/`errdefer`, which can hang shutdown indefinitely. Close handles non-blockingly or flush before exiting.",
+            "defer chan.send(done)",
+            "let _ = chan.try_send(done)"
+        )
+    }
+}
+
+/// Returns complete static metadata for a single built-in rule.
+priv fn rule_meta(id: RuleId) -> RuleMeta {
+    let (code, slug) = rule_identity(id)
+    let (summary, rationale, bad_example, good_example) = rule_docs(id)
+    RuleMeta {
+        code: code
+        slug: slug
+        group: rule_group_str(rule_group(id))
+        default_severity: rule_default_severity(id)
+        summary: summary
+        rationale: rationale
+        bad_example: bad_example
+        good_example: good_example
+    }
+}
+
 /// Returns metadata for all 19 v1 rules in canonical code order.
 priv fn all_rules() -> Vec<RuleMeta> {
-    let rules: Vec<RuleMeta> = Vec.with_capacity(19)
-    rules.push(RuleMeta {
-        code: "ON101"
-        slug: "cognitive_complexity"
-        group: "ON1xx"
-        default_severity: .Warn
-        summary: "Function or test exceeds the cognitive complexity threshold"
-        rationale: "Deeply branching control flow with nested loops, boolean operator switches, and recursion is hard to reason about and maintain. `provide` and `try` wrappers do not add nesting."
-        bad_example: "pub fn check(a: bool, b: bool, xs: Vec<u64>) -> u64 {\n    if a {\n        for x in xs {\n            if b && x > 0 || x == 42 { return x }\n        }\n    }\n    0\n}"
-        good_example: "pub fn check(a: bool, b: bool, xs: Vec<u64>) -> u64 {\n    if !a { return 0 }\n    find_matching(b, xs)\n}"
-    })
-    rules.push(RuleMeta {
-        code: "ON102"
-        slug: "deep_nesting"
-        group: "ON1xx"
-        default_severity: .Warn
-        summary: "Control-flow nesting depth exceeds the configured threshold"
-        rationale: "Deeply nested `if`, `match`, `for`, `while`, and `loop` blocks obscure the happy path. Flatten with early returns, `let ... else` guard clauses, or helper functions (`provide` and `try` are excluded)."
-        bad_example: "if a {\n    if b {\n        for x in xs {\n            match x {\n                0 => if c { ... }\n                _ => ()\n            }\n        }\n    }\n}"
-        good_example: "if !a || !b { return }\nfor x in xs {\n    handle_item(x, c)\n}"
-    })
-    rules.push(RuleMeta {
-        code: "ON103"
-        slug: "duplicate_function_body"
-        group: "ON1xx"
-        default_severity: .Warn
-        summary: "Two functions share an identical normalized body across the project"
-        rationale: "Copy-pasted function bodies diverge over time and multiply bug-fix effort. Extract shared logic into a parameterized helper function."
-        bad_example: "pub fn parse_a(s: str) -> u64 { ... }\npub fn parse_b(s: str) -> u64 { ... }"
-        good_example: "priv fn parse_common(s: str, tag: str) -> u64 { ... }\npub fn parse_a(s: str) -> u64 { parse_common(s, \"a\") }"
-    })
-    rules.push(RuleMeta {
-        code: "ON201"
-        slug: "suppression_without_reason"
-        group: "ON2xx"
-        default_severity: .Warn
-        summary: "Inline suppression is missing a `-- <reason>` explanation"
-        rationale: "Every suppression must document why the exception is justified so reviewers and future maintainers can audit or remove it."
-        bad_example: "// oneg: allow(ON101)\npub fn dispatch() { ... }"
-        good_example: "// oneg: allow(ON101) -- flat parser dispatch table\npub fn dispatch() { ... }"
-    })
-    rules.push(RuleMeta {
-        code: "ON202"
-        slug: "blanket_suppression"
-        group: "ON2xx"
-        default_severity: .Warn
-        summary: "Blanket suppression disables all rules without naming codes or groups"
-        rationale: "Unscoped `// oneg: allow` or `allow(*)` hides unrelated future regressions. Name the specific rule codes or groups being suppressed."
-        bad_example: "// oneg: allow(*) -- skip lints\npub fn f() { ... }"
-        good_example: "// oneg: allow(ON101) -- generated state machine\npub fn f() { ... }"
-    })
-    rules.push(RuleMeta {
-        code: "ON203"
-        slug: "unused_suppression"
-        group: "ON2xx"
-        default_severity: .Warn
-        summary: "Inline suppression matches zero findings"
-        rationale: "Stale suppressions mask future regressions once the original issue is fixed. Remove suppressions that no longer apply."
-        bad_example: "// oneg: allow(ON101) -- old complexity waiver\npub fn tiny() -> u64 { 1 }"
-        good_example: "pub fn tiny() -> u64 { 1 }"
-    })
-    rules.push(RuleMeta {
-        code: "ON204"
-        slug: "hardcoded_tmp_path"
-        group: "ON2xx"
-        default_severity: .Warn
-        summary: "Test uses a hardcoded `/tmp/...` path literal with a host filesystem provider"
-        rationale: "Hardcoded `/tmp/` paths race across parallel test runs and leak state across invocations when a host filesystem provider (`Host`, `Fs.Live`, etc.) is wired; pure or `MemFs`-backed tests are excluded. Use `std.test.TempDir.with_prefix(...)` with a deferred cleanup."
-        bad_example: "test \"writes file\" {\n    provide { std.sys.Host } {\n        let p = \"/tmp/oneg_test.txt\"\n    }\n}"
-        good_example: "test \"writes file\" {\n    provide { std.sys.Host } {\n        let dir = std.test.TempDir.with_prefix(\"oneg\")?\n        defer std.test.TempDir.close_quiet(move dir)\n    }\n}"
-    })
-    rules.push(RuleMeta {
-        code: "ON205"
-        slug: "unasserted_verify_call"
-        group: "ON2xx"
-        default_severity: .Warn
-        summary: "Verification call result is discarded without asserting its verdict"
-        rationale: "Calling `verify.simulate`, `verify.campaign`, or `try_explore`/`try_liveness`/`try_conform`/`try_linearizable` without `.assert_ok()` or `.assert_proved()` lets failing models pass silently."
-        bad_example: "test \"model holds\" {\n    let _ = verify.simulate(cfg)\n}"
-        good_example: "test \"model holds\" {\n    verify.simulate(cfg).assert_ok()\n}"
-    })
-    rules.push(RuleMeta {
-        code: "ON206"
-        slug: "wall_clock_sleep_in_test"
-        group: "ON2xx"
-        default_severity: .Advice
-        summary: "Test calls `std.tasks.sleep` without `Tasks.Deterministic`"
-        rationale: "Wall-clock sleeps slow down test suites and introduce timing flakiness. Provide `std.tasks.Tasks.Deterministic` or tag integration tests with `@tag(\"integration\")`."
-        bad_example: "test \"retries\" {\n    std.tasks.sleep(100)\n}"
-        good_example: "test \"retries\" {\n    provide { std.tasks.Tasks.Deterministic } {\n        std.tasks.sleep(100)\n    }\n}"
-    })
-    rules.push(RuleMeta {
-        code: "ON301"
-        slug: "unannotated_str_slice"
-        group: "ON3xx"
-        default_severity: .Warn
-        summary: "String slice binding omits `: view str` annotation"
-        rationale: "Without an explicit `: view str` annotation, slicing a known `str` synthesizes an owned `str` and allocates on the heap whenever the slice exceeds 23 bytes."
-        bad_example: "let tail = s[a..b]"
-        good_example: "let tail: view str = s[a..b]"
-    })
-    rules.push(RuleMeta {
-        code: "ON302"
-        slug: "clone_on_borrowed_key"
-        group: "ON3xx"
-        default_severity: .Warn
-        summary: "Unnecessary `.clone()` passed to a key-borrowing collection method"
-        rationale: "`.contains`, `.contains_str`, `.remove`, and `.shift_remove` borrow their key parameter. Cloning the key allocates unnecessarily."
-        bad_example: "if seen.contains(key.clone()) { return }"
-        good_example: "if seen.contains(key) { return }"
-    })
-    rules.push(RuleMeta {
-        code: "ON303"
-        slug: "str_clear_in_pure"
-        group: "ON3xx"
-        default_severity: .Advice
-        summary: "Calling `.clear()` on a `str` demotes reachable tests out of `Pure`"
-        rationale: "`std.text.clear` marks callers as host-effectful and disables pure test caching. Reassign `s = \"\"` or accumulate into `std.bytes.Bytes` instead."
-        bad_example: "let buf: str = \"abc\"\nbuf.clear()"
-        good_example: "let buf: str = \"abc\"\nbuf = \"\""
-    })
-    rules.push(RuleMeta {
-        code: "ON304"
-        slug: "bare_item_visibility"
-        group: "ON3xx"
-        default_severity: .Warn
-        summary: "Top-level item omits explicit `pub` or `priv` visibility"
-        rationale: "Bare top-level declarations are currently public and will flip under future visibility rules. Always mark exports `pub` and internal items `priv`."
-        bad_example: "fn helper(x: u64) -> u64 { x + 1 }"
-        good_example: "priv fn helper(x: u64) -> u64 { x + 1 }"
-    })
-    rules.push(RuleMeta {
-        code: "ON401"
-        slug: "broad_host_effect"
-        group: "ON4xx"
-        default_severity: .Warn
-        summary: "Non-`main` function requests the broad `std.sys.Host` capability bundle"
-        rationale: "Requesting `std.sys.Host` violates least-privilege capabilities and forces every caller and test to wire the entire host. Declare only the specific services needed."
-        bad_example: "pub fn load(p: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {\n    std.sys.Fs.read_text(p)?\n}"
-        good_example: "pub fn load(p: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {\n    std.sys.Fs.read_text(p)?\n}"
-    })
-    rules.push(RuleMeta {
-        code: "ON402"
-        slug: "raw_libc_effect"
-        group: "ON4xx"
-        default_severity: .Advice
-        summary: "Non-FFI function depends on raw `std.os.Libc`"
-        rationale: "`std.os.Libc` sits outside `Host` and cannot be mocked in tests. Prefer `std.sys.Stdio`, `std.sys.Fs`, `std.sys.Env`, or returning `u8` from `main`."
-        bad_example: "pub fn greet() needs { std.os.Libc } fails { std.os.Errno } {\n    std.os.print(\"hi\")?\n}"
-        good_example: "pub fn greet() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    std.sys.Stdio.write_out(\"hi\")?\n}"
-    })
-    rules.push(RuleMeta {
-        code: "ON403"
-        slug: "live_layer_in_test"
-        group: "ON4xx"
-        default_severity: .Advice
-        summary: "Unit test wires `std.sys.Host` or a `*.Live` layer"
-        rationale: "Providing live OS layers demotes tests to non-deterministic, uncacheable `HostEffectful`. Use `MemFs`, `Clock.Fixed`, `Env.Test`, `Stdio.Capture`, or `Tasks.Deterministic` (or tag `@tag(\"integration\")`)."
-        bad_example: "test \"reads config\" {\n    provide { std.sys.Host } { ... }\n}"
-        good_example: "test \"reads config\" {\n    provide { std.sys.MemFs } { ... }\n}"
-    })
-    rules.push(RuleMeta {
-        code: "ON501"
-        slug: "boundary_violation"
-        group: "ON5xx"
-        default_severity: .Warn
-        summary: "File references a symbol forbidden by an architectural boundary rule"
-        rationale: "Enforces `[[boundaries]]` rules in `oneg.toml` so layered modules cannot silently depend on forbidden packages or I/O services."
-        bad_example: "// in src/domain/order.blood\nlet s = std.sys.Fs.read_text(p)?"
-        good_example: "// pass parsed data into src/domain/order.blood from the I/O layer"
-    })
-    rules.push(RuleMeta {
-        code: "ON502"
-        slug: "blocking_in_lock"
-        group: "ON5xx"
-        default_severity: .Warn
-        summary: "Blocking sleep, channel, or I/O call inside a mutex lock"
-        rationale: "Calling `std.tasks.sleep`, `Channel.send`/`recv`, or `std.sys.{Net,Fs}` inside `Mutex.with` or `Shared.with_mutex` risks deadlocks and severe lock contention."
-        bad_example: "shared.with_mutex { state =>\n    std.tasks.sleep(10)\n}"
-        good_example: "let snap = shared.with_mutex { state => state.snapshot() }\nstd.tasks.sleep(10)"
-    })
-    rules.push(RuleMeta {
-        code: "ON503"
-        slug: "blocking_in_defer"
-        group: "ON5xx"
-        default_severity: .Warn
-        summary: "Blocking channel or network call inside `defer` or `errdefer`"
-        rationale: "Cancellation does not wake socket or channel waits inside `defer`/`errdefer`, which can hang shutdown indefinitely. Close handles non-blockingly or flush before exiting."
-        bad_example: "defer chan.send(done)"
-        good_example: "let _ = chan.try_send(done)"
-    })
-    rules
+    [rule_meta(id) for id in all_rule_ids()]
+}
+
+/// Finds a rule identifier by exact code (e.g. `"ON101"`) or slug (e.g. `"cognitive_complexity"`).
+priv fn find_rule_id(query: str) -> Option<RuleId> {
+    match query {
+        "ON101" | "cognitive_complexity" => .Some(.ON101)
+        "ON102" | "deep_nesting" => .Some(.ON102)
+        "ON103" | "duplicate_function_body" => .Some(.ON103)
+        "ON201" | "suppression_without_reason" => .Some(.ON201)
+        "ON202" | "blanket_suppression" => .Some(.ON202)
+        "ON203" | "unused_suppression" => .Some(.ON203)
+        "ON204" | "hardcoded_tmp_path" => .Some(.ON204)
+        "ON205" | "unasserted_verify_call" => .Some(.ON205)
+        "ON206" | "wall_clock_sleep_in_test" => .Some(.ON206)
+        "ON301" | "unannotated_str_slice" => .Some(.ON301)
+        "ON302" | "clone_on_borrowed_key" => .Some(.ON302)
+        "ON303" | "str_clear_in_pure" => .Some(.ON303)
+        "ON304" | "bare_item_visibility" => .Some(.ON304)
+        "ON401" | "broad_host_effect" => .Some(.ON401)
+        "ON402" | "raw_libc_effect" => .Some(.ON402)
+        "ON403" | "live_layer_in_test" => .Some(.ON403)
+        "ON501" | "boundary_violation" => .Some(.ON501)
+        "ON502" | "blocking_in_lock" => .Some(.ON502)
+        "ON503" | "blocking_in_defer" => .Some(.ON503)
+        _ => .None
+    }
 }
 
 /// Finds a rule by exact code (e.g. `"ON101"`) or slug (e.g. `"cognitive_complexity"`).
 priv fn find_rule(query: str) -> Option<RuleMeta> {
-    let rules = all_rules()
-    for r in move rules {
-        if r.code == query || r.slug == query {
-            return .Some(r)
-        }
-    }
-    .None
-}
-
-priv fn is_valid_group(spec: str) -> bool {
-    spec == "ON1xx" || spec == "ON2xx" || spec == "ON3xx" || spec == "ON4xx" || spec == "ON5xx"
+    find_rule_id(query).map { move id => rule_meta(id) }
 }
 
 /// Returns true if `spec` is a valid rule code, slug, or group prefix (`"ON1xx"`..`"ON5xx"`).
 priv fn is_valid_rule_or_group(spec: str) -> bool {
-    if is_valid_group(spec) {
-        return true
-    }
-    find_rule(spec).is_some()
+    parse_rule_group(spec).is_some() || find_rule_id(spec).is_some()
 }
 
 /// Returns true if a finding with `code`/`slug` matches `spec` (exact code, exact slug, or group prefix).
@@ -274,10 +377,73 @@ priv fn matches_rule_spec(code: str, slug: str, spec: str) -> bool {
     if spec == code || spec == slug {
         return true
     }
-    if spec == "ON1xx" { return code.starts_with("ON1") }
-    if spec == "ON2xx" { return code.starts_with("ON2") }
-    if spec == "ON3xx" { return code.starts_with("ON3") }
-    if spec == "ON4xx" { return code.starts_with("ON4") }
-    if spec == "ON5xx" { return code.starts_with("ON5") }
-    false
+    let .Some(group) = parse_rule_group(spec) else {
+        return false
+    }
+    if find_rule_id(code) is .Some(id) {
+        return rule_group(id) == group
+    }
+    match group {
+        .ON1xx => code.starts_with("ON1")
+        .ON2xx => code.starts_with("ON2")
+        .ON3xx => code.starts_with("ON3")
+        .ON4xx => code.starts_with("ON4")
+        .ON5xx => code.starts_with("ON5")
+    }
+}
+
+/// Builds a `Finding` with canonical code, slug, and default severity derived from `rule`.
+priv fn make_finding(
+    rule: RuleId
+    file: str
+    span: Span
+    symbol: str
+    message: str
+    hint: str
+) -> Finding {
+    Finding {
+        code: rule_code(rule)
+        slug: rule_slug(rule)
+        severity: rule_default_severity(rule)
+        file: file.clone()
+        span: span
+        symbol: symbol.clone()
+        message: message.clone()
+        hint: hint.clone()
+    }
+}
+
+/// Appends a finding for `rule` into `out`.
+priv fn emit_finding(
+    mut out: Vec<Finding>
+    rule: RuleId
+    file: str
+    span: Span
+    symbol: str
+    message: str
+    hint: str
+) {
+    out.push(make_finding(rule, file, span, symbol, message, hint))
+}
+
+/// Creates a fresh per-file analysis context with an empty findings list.
+priv fn new_file_ctx(ast: FileAst, cfg: Config) -> FileCtx {
+    FileCtx {
+        ast: ast.clone()
+        cfg: cfg.clone()
+        findings: []
+    }
+}
+
+/// Appends a finding for `rule` into `ctx.findings` using `ctx.ast.path`.
+priv fn emit(
+    mut ctx: FileCtx
+    rule: RuleId
+    span: Span
+    symbol: str
+    message: str
+    hint: str
+) {
+    let f = make_finding(rule, ctx.ast.path, span, symbol, message, hint)
+    ctx.findings.push(move f)
 }

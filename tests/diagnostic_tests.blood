@@ -126,3 +126,117 @@ test "Span and Finding construct and compare with Eq" {
     assert f.severity == Severity.Warn
     assert f.code == "ON101"
 }
+
+test "all_rule_ids and typed RuleId metadata helpers stay consistent" {
+    let ids = all_rule_ids()
+    assert ids.len() == 19
+    let seen_codes: Set<str> = Set.new()
+    let seen_slugs: Set<str> = Set.new()
+    let advice_count: u64 = 0
+    for id in ids {
+        let code = rule_code(id)
+        let slug = rule_slug(id)
+        let grp = rule_group(id)
+        let grp_str = rule_group_str(grp)
+        let sev = rule_default_severity(id)
+        let meta = rule_meta(id)
+
+        assert find_rule_id(code) == .Some(id)
+        assert find_rule_id(slug) == .Some(id)
+        assert parse_rule_group(grp_str) == .Some(grp)
+        assert meta.code == code
+        assert meta.slug == slug
+        assert meta.group == grp_str
+        assert meta.default_severity == sev
+        assert seen_codes.insert(code)
+        assert seen_slugs.insert(slug)
+        if sev == Severity.Advice {
+            advice_count += 1
+        }
+    }
+    assert seen_codes.len() == 19
+    assert seen_slugs.len() == 19
+    assert advice_count == 4
+    assert rule_default_severity(.ON206) == Severity.Advice
+    assert rule_default_severity(.ON303) == Severity.Advice
+    assert rule_default_severity(.ON402) == Severity.Advice
+    assert rule_default_severity(.ON403) == Severity.Advice
+    assert rule_default_severity(.ON101) == Severity.Warn
+    assert rule_group(.ON101) == RuleGroup.ON1xx
+    assert rule_group(.ON204) == RuleGroup.ON2xx
+    assert rule_group(.ON301) == RuleGroup.ON3xx
+    assert rule_group(.ON401) == RuleGroup.ON4xx
+    assert rule_group(.ON503) == RuleGroup.ON5xx
+}
+
+test "find_rule_id and parse_rule_group handle valid and invalid inputs" {
+    assert find_rule_id("ON101") == .Some(.ON101)
+    assert find_rule_id("cognitive_complexity") == .Some(.ON101)
+    assert find_rule_id("ON503") == .Some(.ON503)
+    assert find_rule_id("blocking_in_defer") == .Some(.ON503)
+    assert find_rule_id("ON1xx").is_none()
+    assert find_rule_id("ON999").is_none()
+    assert find_rule_id("").is_none()
+
+    assert parse_rule_group("ON1xx") == .Some(.ON1xx)
+    assert parse_rule_group("ON2xx") == .Some(.ON2xx)
+    assert parse_rule_group("ON3xx") == .Some(.ON3xx)
+    assert parse_rule_group("ON4xx") == .Some(.ON4xx)
+    assert parse_rule_group("ON5xx") == .Some(.ON5xx)
+    assert parse_rule_group("ON0xx").is_none()
+    assert parse_rule_group("ON6xx").is_none()
+    assert parse_rule_group("ON101").is_none()
+    assert parse_rule_group("").is_none()
+
+    // Synthetic codes still match exact code/slug and group prefix.
+    assert matches_rule_spec("ON999", "synthetic_rule", "ON999")
+    assert matches_rule_spec("ON999", "synthetic_rule", "synthetic_rule")
+    assert matches_rule_spec("ON199", "synthetic_rule", "ON1xx")
+    assert !matches_rule_spec("ON199", "synthetic_rule", "ON2xx")
+}
+
+test "make_finding and emit_finding populate canonical rule fields" {
+    let span = Span { start_line: 3, start_col: 5, end_line: 3, end_col: 18 }
+    let warn_f = make_finding(.ON302, "src/map.blood", span, "lookup", "unnecessary clone", "drop .clone()")
+    assert warn_f.code == "ON302"
+    assert warn_f.slug == "clone_on_borrowed_key"
+    assert warn_f.severity == Severity.Warn
+    assert warn_f.file == "src/map.blood"
+    assert warn_f.span == span
+    assert warn_f.symbol == "lookup"
+    assert warn_f.message == "unnecessary clone"
+    assert warn_f.hint == "drop .clone()"
+
+    let out: Vec<Finding> = []
+    emit_finding(mut out, .ON402, "src/ffi.blood", span, "raw_call", "depends on Libc", "use Stdio")
+    assert out.len() == 1
+    assert out[0].code == "ON402"
+    assert out[0].slug == "raw_libc_effect"
+    assert out[0].severity == Severity.Advice
+    assert out[0].file == "src/ffi.blood"
+}
+
+test "new_file_ctx and emit append findings using ctx.ast.path" {
+    let ast = parse_file("src/sample.blood", "namespace demo\npub fn f() -> u64 { 1 }\n")
+    let ctx = new_file_ctx(ast, default_config())
+    assert ctx.findings.is_empty()
+    assert ctx.ast.path == "src/sample.blood"
+
+    let span1 = Span { start_line: 2, start_col: 1, end_line: 2, end_col: 10 }
+    let span2 = Span { start_line: 2, start_col: 12, end_line: 2, end_col: 20 }
+    emit(mut ctx, .ON301, span1, "f", "slice missing view str", "add : view str")
+    emit(mut ctx, .ON206, span2, "t", "wall clock sleep", "use Tasks.Deterministic")
+
+    assert ctx.findings.len() == 2
+    assert ctx.findings[0].code == "ON301"
+    assert ctx.findings[0].slug == "unannotated_str_slice"
+    assert ctx.findings[0].severity == Severity.Warn
+    assert ctx.findings[0].file == "src/sample.blood"
+    assert ctx.findings[0].span == span1
+    assert ctx.findings[0].symbol == "f"
+    assert ctx.findings[1].code == "ON206"
+    assert ctx.findings[1].slug == "wall_clock_sleep_in_test"
+    assert ctx.findings[1].severity == Severity.Advice
+    assert ctx.findings[1].file == "src/sample.blood"
+    assert ctx.findings[1].span == span2
+}
