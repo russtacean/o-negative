@@ -189,6 +189,33 @@ test "ignored tmp path by per-file-ignores" {
 """
 }
 
+test "new_file_context and emit append findings using ctx.ast.path" {
+    let ast = parse_file("src/sample.blood", "namespace demo\npub fn f() -> u64 { 1 }\n")
+    let ctx = new_file_context(move ast)
+    assert ctx.findings.is_empty()
+    assert ctx.ast.path == "src/sample.blood"
+
+    let span1 = Span { start_line: 2, start_col: 1, end_line: 2, end_col: 10 }
+    let span2 = Span { start_line: 2, start_col: 12, end_line: 2, end_col: 20 }
+    emit(mut ctx, .ON301, span1, "f", "slice missing view str", "add : view str")
+    emit(mut ctx, .ON206, span2, "t", "wall clock sleep", "use Tasks.Deterministic")
+
+    assert ctx.findings.len() == 2
+    assert ctx.findings[0].rule == RuleId.ON301
+    assert ctx.findings[0].code == "ON301"
+    assert ctx.findings[0].slug == "unannotated_str_slice"
+    assert ctx.findings[0].severity == Severity.Warn
+    assert ctx.findings[0].file == "src/sample.blood"
+    assert ctx.findings[0].span == span1
+    assert ctx.findings[0].symbol == "f"
+    assert ctx.findings[1].rule == RuleId.ON206
+    assert ctx.findings[1].code == "ON206"
+    assert ctx.findings[1].slug == "wall_clock_sleep_in_test"
+    assert ctx.findings[1].severity == Severity.Advice
+    assert ctx.findings[1].file == "src/sample.blood"
+    assert ctx.findings[1].span == span2
+}
+
 test "pipeline: multi-file check_sources triggers all five rule groups" {
     let asts: Vec<FileAst> = [
         parse_file("src/domain/order.blood", pipeline_domain_order_src())

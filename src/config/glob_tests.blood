@@ -1,0 +1,194 @@
+namespace oneg
+
+@derive(Show)
+priv struct GlobCase {
+    pat: str
+    path: str
+}
+
+priv fn ref_strip_dot_slash(s: str) -> view str {
+    let out: view str = s[..]
+    while out.starts_with("./") {
+        out = out[2..]
+    }
+    out
+}
+
+priv fn ref_basename(path: view str) -> view str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' {
+            let tail: view str = path[(i + 1)..]
+            return tail
+        }
+    }
+    path
+}
+
+priv fn ref_match_double_star(
+    pat: view str
+    pi: u64
+    text: view str
+    ti: u64
+    mut memo: Vec<u8>
+) -> bool {
+    let tlen = text.len()
+    let has_slash = pi + 2 < pat.len() && pat.byte(pi + 2) == '/'
+    if has_slash {
+        let at_seg_start = ti == 0 || text.byte(ti - 1) == '/'
+        if at_seg_start && ref_match_at(pat, pi + 3, text, ti, mut memo) {
+            return true
+        }
+        return ti < tlen && ref_match_at(pat, pi, text, ti + 1, mut memo)
+    }
+    if ref_match_at(pat, pi + 2, text, ti, mut memo) {
+        return true
+    }
+    ti < tlen && ref_match_at(pat, pi, text, ti + 1, mut memo)
+}
+
+priv fn ref_match_at(
+    pat: view str
+    pi: u64
+    text: view str
+    ti: u64
+    mut memo: Vec<u8>
+) -> bool {
+    let plen = pat.len()
+    let tlen = text.len()
+    let key = pi * (tlen + 1) + ti
+    if memo[key] != 0 {
+        return memo[key] == 2
+    }
+    let matched = if pi == plen {
+        ti == tlen
+    } else if pat.byte(pi) == '*' && pi + 1 < plen && pat.byte(pi + 1) == '*' {
+        ref_match_double_star(pat, pi, text, ti, mut memo)
+    } else if pat.byte(pi) == '*' {
+        ref_match_at(pat, pi + 1, text, ti, mut memo)
+            || (ti < tlen && text.byte(ti) != '/' && ref_match_at(pat, pi, text, ti + 1, mut memo))
+    } else if pat.byte(pi) == '?' {
+        ti < tlen && text.byte(ti) != '/' && ref_match_at(pat, pi + 1, text, ti + 1, mut memo)
+    } else {
+        ti < tlen && text.byte(ti) == pat.byte(pi) && ref_match_at(pat, pi + 1, text, ti + 1, mut memo)
+    }
+    let cell: u8 = if matched { 2 } else { 1 }
+    memo[key] = cell
+    matched
+}
+
+priv fn ref_match_full(pat: view str, text: view str) -> bool {
+    let zero: u8 = 0
+    let memo = Vec.filled((pat.len() + 1) * (text.len() + 1), zero)
+    ref_match_at(pat, 0, text, 0, mut memo)
+}
+
+priv fn ref_glob_matches(pattern: str, path: str) -> bool {
+    let pat: view str = ref_strip_dot_slash(pattern)
+    let text: view str = ref_strip_dot_slash(path)
+    if ref_match_full(pat, text) {
+        return true
+    }
+    if !pat.contains("/") {
+        let base: view str = ref_basename(text)
+        return ref_match_full(pat, base)
+    }
+    false
+}
+
+priv fn glob_pat_piece(idx: u64) -> str {
+    match idx {
+        0 => "a"
+        1 => "b"
+        2 => "/"
+        3 => "."
+        4 => "*"
+        5 => "?"
+        6 => "**"
+        _ => "**/"
+    }
+}
+
+priv fn draw_dot_slash_prefix(mut t: std.Tape) -> str {
+    match t.pick(3) {
+        0 => ""
+        1 => "./"
+        _ => "././"
+    }
+}
+
+priv fn draw_glob_pattern(mut t: std.Tape) -> str {
+    let out = draw_dot_slash_prefix(mut t)
+    let count = t.uint_span(0, 6)
+    for _ in 0..count {
+        out.push(glob_pat_piece(t.pick(8)))
+    }
+    out
+}
+
+priv fn draw_glob_path(mut t: std.Tape) -> str {
+    let out = draw_dot_slash_prefix(mut t)
+    let len = t.uint_span(0, 12)
+    let alphabet = "ab/."
+    for _ in 0..len {
+        let idx = t.pick(alphabet.len())
+        let ch: view str = alphabet[idx..(idx + 1)]
+        out.push(ch)
+    }
+    out
+}
+
+priv fn draw_glob_case(mut t: std.Tape) -> GlobCase {
+    GlobCase {
+        pat: draw_glob_pattern(mut t)
+        path: draw_glob_path(mut t)
+    }
+}
+
+test "glob_matches supports *, **, ?, and basename matching" {
+    assert glob_matches("*_tests.blood", "config_tests.blood")
+    assert glob_matches("*_tests.blood", "src/rules/config_tests.blood")
+    assert !glob_matches("*_tests.blood", "src/config.blood")
+
+    assert glob_matches("src/domain/*.blood", "src/domain/order.blood")
+    assert !glob_matches("src/domain/*.blood", "src/domain/sub/order.blood")
+    assert !glob_matches("src/domain/*.blood", "src/api/order.blood")
+
+    assert glob_matches("pkg/**/*.blood", "pkg/a/b/c.blood")
+    assert glob_matches("pkg/**/*.blood", "pkg/c.blood")
+    assert !glob_matches("pkg/**/*.blood", "other/pkg/c.blood")
+
+    assert glob_matches("?.blood", "a.blood")
+    assert !glob_matches("?.blood", "ab.blood")
+    assert !glob_matches("?.blood", "/.blood")
+
+    assert glob_matches("src/*.blood", "./src/main.blood")
+    assert glob_matches("././src/*.blood", "./././src/main.blood")
+    assert glob_matches("**/sub/*.blood", "sub/a.blood")
+    assert glob_matches("**/sub/*.blood", "a/b/sub/c.blood")
+    assert !glob_matches("**/sub/*.blood", "a/b/other/c.blood")
+    assert glob_matches("a***/b", "a/b")
+    assert glob_matches("a***/b", "axxx/yyy/b")
+    assert glob_matches("**/", "a/b/")
+    assert !glob_matches("**/", "a/b")
+}
+
+test "pbt: glob_matches matches recursive reference oracle" (seed: u64) {
+    verify.compare(
+        verify.TrialOptions { seed: seed, trials: 40, name: "glob_matches_vs_oracle" }
+        { mut t => draw_glob_case(mut t) }
+        { c => glob_matches(c.pat, c.path) }
+        { c => ref_glob_matches(c.pat, c.path) }
+    )
+}
+
+test "pbt: glob_matches is reflexive on literals and invariant under leading ./" (seed: u64) {
+    verify.property(verify.TrialOptions { seed: seed, trials: 40, name: "glob_matches_properties" }) { mut t =>
+        let c = draw_glob_case(mut t)
+        let direct = glob_matches(c.pat, c.path)
+        let prefixed = glob_matches("././${c.pat}", "././${c.path}")
+        let lit = draw_glob_path(mut t)
+        direct == prefixed && glob_matches(lit, lit)
+    }
+}

@@ -251,34 +251,6 @@ test "discover_config stops at .git and falls back to user home config" {
     }
 }
 
-test "glob_matches supports *, **, ?, and basename matching" {
-    assert glob_matches("*_tests.blood", "config_tests.blood")
-    assert glob_matches("*_tests.blood", "src/rules/config_tests.blood")
-    assert !glob_matches("*_tests.blood", "src/config.blood")
-
-    assert glob_matches("src/domain/*.blood", "src/domain/order.blood")
-    assert !glob_matches("src/domain/*.blood", "src/domain/sub/order.blood")
-    assert !glob_matches("src/domain/*.blood", "src/api/order.blood")
-
-    assert glob_matches("pkg/**/*.blood", "pkg/a/b/c.blood")
-    assert glob_matches("pkg/**/*.blood", "pkg/c.blood")
-    assert !glob_matches("pkg/**/*.blood", "other/pkg/c.blood")
-
-    assert glob_matches("?.blood", "a.blood")
-    assert !glob_matches("?.blood", "ab.blood")
-    assert !glob_matches("?.blood", "/.blood")
-
-    assert glob_matches("src/*.blood", "./src/main.blood")
-    assert glob_matches("././src/*.blood", "./././src/main.blood")
-    assert glob_matches("**/sub/*.blood", "sub/a.blood")
-    assert glob_matches("**/sub/*.blood", "a/b/sub/c.blood")
-    assert !glob_matches("**/sub/*.blood", "a/b/other/c.blood")
-    assert glob_matches("a***/b", "a/b")
-    assert glob_matches("a***/b", "axxx/yyy/b")
-    assert glob_matches("**/", "a/b/")
-    assert !glob_matches("**/", "a/b")
-}
-
 test "parse_config_str rejects empty boundary forbid list" {
     let text = """
 [[boundaries]]

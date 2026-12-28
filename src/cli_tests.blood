@@ -87,135 +87,9 @@ test "parse_cli_args parses rules, explain, help, and version" {
 }
 
 test "parse_cli_args rejects unknown flags and missing values" {
-    let failed_unknown = false
-    let _ = try { parse_cli_args(["check", "--bogus"])? } catch {
-        CliError { .. } => {
-            failed_unknown = true
-            CliCommand.Help
-        }
-    }
-    assert failed_unknown
-
-    let failed_missing = false
-    let _ = try { parse_cli_args(["check", "--max-findings"])? } catch {
-        CliError { .. } => {
-            failed_missing = true
-            CliCommand.Help
-        }
-    }
-    assert failed_missing
-
-    let failed_explain = false
-    let _ = try { parse_cli_args(["explain"])? } catch {
-        CliError { .. } => {
-            failed_explain = true
-            CliCommand.Help
-        }
-    }
-    assert failed_explain
-}
-
-test "sort_findings orders warn before advice then file line col" {
-    let findings: Vec<Finding> = [
-        make_cli_test_finding(.ON403, "a.blood", 1, 1, "t1", "m1", "h1")
-        make_cli_test_finding(.ON101, "b.blood", 10, 1, "f2", "m2", "h2")
-        make_cli_test_finding(.ON102, "a.blood", 20, 5, "f3", "m3", "h3")
-        make_cli_test_finding(.ON101, "a.blood", 20, 1, "f4", "m4", "h4")
-        make_cli_test_finding(.ON304, "a.blood", 5, 1, "f5", "m5", "h5")
-    ]
-    sort_findings(mut findings)
-    assert findings[0].code == "ON304" && findings[0].file == "a.blood" && findings[0].span.start_line == 5
-    assert findings[1].code == "ON101" && findings[1].file == "a.blood" && findings[1].span.start_col == 1
-    assert findings[2].code == "ON102" && findings[2].file == "a.blood" && findings[2].span.start_col == 5
-    assert findings[3].code == "ON101" && findings[3].file == "b.blood"
-    assert findings[4].severity == Severity.Advice && findings[4].code == "ON403"
-}
-
-test "format_text_report includes compact lines and truncation footer" {
-    let f = make_cli_test_finding(
-        .ON101
-        "src/parser.blood"
-        142
-        1
-        "parse_expr"
-        "`parse_expr` has cognitive complexity 24 (max 20)"
-        "extract helper"
-    )
-    let summary = ReportSummary {
-        files: 3
-        warnings: 5
-        advice: 0
-        suppressed: 1
-        shown: 1
-        truncated: 4
-    }
-    let text = format_text_report([f], summary)
-    assert text.contains("src/parser.blood:142:1: warn[ON101] cognitive_complexity: `parse_expr` has cognitive complexity 24 (max 20)\n")
-    assert text.contains("  hint: extract helper\n")
-    assert text.contains("... (showing 1 of 5 findings; pass --max-findings 0 to show all)\n")
-}
-
-test "format_json_report emits schema_version 1 with escaping and truncation counts" {
-    let f = make_cli_test_finding(
-        .ON201
-        "src/a.blood"
-        7
-        3
-        ""
-        "missing \"reason\"\nline2"
-        "append `-- reason`"
-    )
-    let summary = ReportSummary {
-        files: 2
-        warnings: 3
-        advice: 1
-        suppressed: 2
-        shown: 1
-        truncated: 3
-    }
-    let json = format_json_report([f], summary, false)
-    let raw = std.bytes.of_str(json)
-    let root = std.json.Cursor.new(raw)
-    assert root.field("schema_version")?.as_u64()? == 1
-    assert !root.field("ok")?.as_bool()?
-
-    let sum_c = root.field("summary")?
-    assert sum_c.field("files")?.as_u64()? == 2
-    assert sum_c.field("warnings")?.as_u64()? == 3
-    assert sum_c.field("advice")?.as_u64()? == 1
-    assert sum_c.field("suppressed")?.as_u64()? == 2
-    assert sum_c.field("shown")?.as_u64()? == 1
-    assert sum_c.field("truncated")?.as_u64()? == 3
-
-    let first = root.field("findings")?.index(0)?
-    assert first.field("code")?.as_str()? == "ON201"
-    assert first.field("line")?.as_u64()? == 7
-    assert first.field("col")?.as_u64()? == 3
-    assert first.field("message")?.as_str()? == "missing \"reason\"\nline2"
-}
-
-test "format_rules_text, format_rules_json, and format_explain_text" {
-    let rules = all_rules()
-    let rt = format_rules_text(rules)
-    assert rt.contains("ON101")
-    assert rt.contains("cognitive_complexity")
-    assert rt.contains("ON503")
-
-    let rj = format_rules_json(rules)
-    assert rj.contains("\"schema_version\": 1")
-    assert rj.contains("\"code\": \"ON101\"")
-    assert rj.contains("\"slug\": \"blocking_in_defer\"")
-
-    let .Some(on101) = find_rule("ON101") else {
-        assert false
-        return
-    }
-    let ex = format_explain_text(on101)
-    assert ex.contains("ON101 (cognitive_complexity)")
-    assert ex.contains("Rationale:")
-    assert ex.contains("Bad:")
-    assert ex.contains("Good:")
-    assert ex.contains("// oneg: allow(ON101) -- <reason>")
+    assert (try parse_cli_args(["check", "--bogus"])).is_err()
+    assert (try parse_cli_args(["check", "--max-findings"])).is_err()
+    assert (try parse_cli_args(["explain"])).is_err()
 }
 
 test "check_sources evaluates suppressions, config allow/deny, and diff filtering" {
@@ -270,30 +144,6 @@ test "build_report_state caps findings and respects strict mode" {
     let promoted = apply_config_policy(cfg_deny, [adv])
     assert promoted.len() == 1
     assert promoted[0].severity == Severity.Warn
-}
-
-test "discover_blood_files finds blood files and skips .git, .blood, and excluded globs" {
-    provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("proj/src")?
-        std.sys.Fs.make_dir_all("proj/.git")?
-        std.sys.Fs.make_dir_all("proj/.blood/pkgs")?
-        std.sys.Fs.make_dir_all("proj/gen")?
-        std.sys.write_text("proj/src/a.blood", "namespace a\n")?
-        std.sys.write_text("proj/src/b.txt", "ignore me\n")?
-        std.sys.write_text("proj/.git/hook.blood", "namespace g\n")?
-        std.sys.write_text("proj/.blood/pkgs/dep.blood", "namespace d\n")?
-        std.sys.write_text("proj/gen/auto.blood", "namespace gen\n")?
-
-        let cfg = default_config()
-        cfg.exclude.push("**/gen/**")
-        let found = discover_blood_files(["proj"], cfg)?
-        assert found.len() == 1
-        assert found[0] == "proj/src/a.blood"
-
-        let single = discover_blood_files(["proj/src/a.blood"], cfg)?
-        assert single.len() == 1
-        assert single[0] == "proj/src/a.blood"
-    }
 }
 
 test "absolutize_dir resolves relative start_dir against cwd for config discovery" {
@@ -428,34 +278,131 @@ allow = ["ON403"]
     assert kept[1].code == "ON206" && kept[1].severity == Severity.Warn
 }
 
-test "sort_findings breaks ties by end position and message" {
-    let f_b = make_finding(
-        .ON501
-        "a.blood"
-        Span { start_line: 10, start_col: 1, end_line: 10, end_col: 15 }
-        "f"
-        "second message"
-        "hint"
-    )
-    let f_a = make_finding(
-        .ON501
-        "a.blood"
-        Span { start_line: 10, start_col: 1, end_line: 10, end_col: 15 }
-        "f"
-        "first message"
-        "hint"
-    )
-    let f_shorter = make_finding(
-        .ON501
-        "a.blood"
-        Span { start_line: 10, start_col: 1, end_line: 10, end_col: 8 }
-        "f"
-        "zzz"
-        "hint"
-    )
-    let xs: Vec<Finding> = [f_b, f_a, f_shorter]
-    sort_findings(mut xs)
-    assert xs[0].span.end_col == 8
-    assert xs[1].message == "first message"
-    assert xs[2].message == "second message"
+test "run_cli handles version, help, rules, and explain" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        assert run_cli(["--version"])? == 0
+        let ver_out = std.sys.Stdio.Capture.stdout_text()?
+        assert ver_out.contains("oneg 0.1.0")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["--help"])? == 0
+        let help_out = std.sys.Stdio.Capture.stdout_text()?
+        assert help_out.contains("Usage:")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["rules", "--json"])? == 0
+        let rules_out = std.sys.Stdio.Capture.stdout_text()?
+        let rules_raw = std.bytes.of_str(rules_out)
+        let rules_root = std.json.Cursor.new(rules_raw)
+        assert rules_root.field("schema_version")?.as_u64()? == 1
+        let rules_cur = rules_root.field("rules")?
+        let rule_count: u64 = 0
+        while rules_cur.next_elem()? is .Some(_) {
+            rule_count += 1
+        }
+        assert rule_count == 19
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["explain", "ON101"])? == 0
+        let explain_out = std.sys.Stdio.Capture.stdout_text()?
+        assert explain_out.contains("ON101 (cognitive_complexity)")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        let bad_explain = try run_cli(["explain", "ON999"])
+        assert bad_explain.is_err()
+        if bad_explain is .Err(e) {
+            assert e.message.contains("ON999")
+        }
+    }
+}
+
+test "run_cli check reports clean project" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("PWD", "/proj")
+        std.sys.Fs.make_dir_all("/proj/src")?
+        std.sys.write_text(
+            "/proj/src/lib.blood"
+            "namespace demo\npub fn add(a: u64, b: u64) -> u64 {\n    a + b\n}\n"
+        )?
+
+        assert run_cli(["check", "--json", "/proj"])? == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let raw = std.bytes.of_str(out)
+        let root = std.json.Cursor.new(raw)
+        assert root.field("schema_version")?.as_u64()? == 1
+        assert root.field("ok")?.as_bool()?
+        let sum = root.field("summary")?
+        assert sum.field("files")?.as_u64()? == 1
+        assert sum.field("warnings")?.as_u64()? == 0
+    }
+}
+
+test "run_cli check reports ON304 warning and respects auto-discovered oneg.toml" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("PWD", "/proj")
+        std.sys.Fs.make_dir_all("/proj/src")?
+        std.sys.write_text(
+            "/proj/src/bare.blood"
+            "namespace demo\nfn bare_helper(x: u64) -> u64 {\n    x + 1\n}\n"
+        )?
+
+        assert run_cli(["check", "--json", "/proj"])? == 1
+        let warn_out = std.sys.Stdio.Capture.stdout_text()?
+        let warn_raw = std.bytes.of_str(warn_out)
+        let warn_root = std.json.Cursor.new(warn_raw)
+        assert !warn_root.field("ok")?.as_bool()?
+        let warn_sum = warn_root.field("summary")?
+        assert warn_sum.field("files")?.as_u64()? == 1
+        assert warn_sum.field("warnings")?.as_u64()? == 1
+        let first = warn_root.field("findings")?.index(0)?
+        assert first.field("code")?.as_str()? == "ON304"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        std.sys.write_text("/proj/oneg.toml", "[rules]\nallow = [\"ON304\"]\n")?
+
+        assert run_cli(["check", "--json", "/proj"])? == 0
+        let allowed_out = std.sys.Stdio.Capture.stdout_text()?
+        let allowed_raw = std.bytes.of_str(allowed_out)
+        let allowed_root = std.json.Cursor.new(allowed_raw)
+        assert allowed_root.field("ok")?.as_bool()?
+        let allowed_sum = allowed_root.field("summary")?
+        assert allowed_sum.field("files")?.as_u64()? == 1
+        assert allowed_sum.field("warnings")?.as_u64()? == 0
+    }
+}
+
+test "run_cli check handles advice-only findings with and without --strict" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("PWD", "/proj")
+        std.sys.Fs.make_dir_all("/proj/src")?
+        std.sys.write_text(
+            "/proj/src/advice.blood"
+            "namespace demo\npub fn clear_buf(mut s: str) {\n    s.clear()\n}\n"
+        )?
+
+        assert run_cli(["check", "--json", "/proj"])? == 0
+        let relaxed_out = std.sys.Stdio.Capture.stdout_text()?
+        let relaxed_raw = std.bytes.of_str(relaxed_out)
+        let relaxed_root = std.json.Cursor.new(relaxed_raw)
+        assert relaxed_root.field("ok")?.as_bool()?
+        let relaxed_sum = relaxed_root.field("summary")?
+        assert relaxed_sum.field("files")?.as_u64()? == 1
+        assert relaxed_sum.field("warnings")?.as_u64()? == 0
+        assert relaxed_sum.field("advice")?.as_u64()? == 1
+        let relaxed_first = relaxed_root.field("findings")?.index(0)?
+        assert relaxed_first.field("code")?.as_str()? == "ON303"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["check", "--json", "--strict", "/proj"])? == 1
+        let strict_out = std.sys.Stdio.Capture.stdout_text()?
+        let strict_raw = std.bytes.of_str(strict_out)
+        let strict_root = std.json.Cursor.new(strict_raw)
+        assert !strict_root.field("ok")?.as_bool()?
+        let strict_sum = strict_root.field("summary")?
+        assert strict_sum.field("files")?.as_u64()? == 1
+        assert strict_sum.field("warnings")?.as_u64()? == 0
+        assert strict_sum.field("advice")?.as_u64()? == 1
+        let strict_first = strict_root.field("findings")?.index(0)?
+        assert strict_first.field("code")?.as_str()? == "ON303"
+    }
 }

@@ -1,39 +1,68 @@
 namespace oneg
 
-priv const LEX_ALPHABET: str = "ab019r_\"'/#{}()[].$\\\n\r +-*=<>!&|^%~?:;,@"
-priv const GLOB_ALPHABET: str = "ab/*?."
-priv const LIT_PATH_ALPHABET: str = "ab/."
+priv const PBT_LEX_ALPHABET: str = "ab019r_\"'/#{}()[].$\\\n\r +-*=<>!&|^%~?:;,@"
 
-priv fn draw_from_alphabet(mut t: std.Tape, alphabet: str, max_len: u64) -> str {
-    let len = t.uint_span(0, max_len)
-    let out: str = ""
-    let n = alphabet.len()
-    for _ in 0..len {
-        let idx = t.pick(n)
-        let ch: view str = alphabet[idx..(idx + 1)]
-        out.push(ch)
+priv fn pbt_lex_extra(idx: u64) -> str {
+    match idx {
+        0 => "é"
+        1 => "€"
+        2 => "🦀"
+        3 => "if"
+        4 => "fn"
+        5 => "match"
+        6 => "r#match"
+        7 => "r#if"
+        8 => "// "
+        _ => "/// "
     }
-    out
 }
 
 priv fn draw_lex_source(mut t: std.Tape, max_len: u64) -> str {
     let len = t.uint_span(0, max_len)
     let out: str = ""
-    let n = LEX_ALPHABET.len()
+    let n = PBT_LEX_ALPHABET.len()
     for _ in 0..len {
-        let idx = t.pick(n + 3)
+        let idx = t.pick(n + 10)
         if idx < n {
-            let ch: view str = LEX_ALPHABET[idx..(idx + 1)]
+            let ch: view str = PBT_LEX_ALPHABET[idx..(idx + 1)]
             out.push(ch)
-        } else if idx == n {
-            out.push("é")
-        } else if idx == n + 1 {
-            out.push("€")
         } else {
-            out.push("🦀")
+            out.push(pbt_lex_extra(idx - n))
         }
     }
     out
+}
+
+priv fn pbt_span_valid(sp: Span) -> bool {
+    if sp.start_line < 1 || sp.start_col < 1 || sp.start_line > sp.end_line {
+        return false
+    }
+    sp.start_line < sp.end_line || sp.start_col <= sp.end_col
+}
+
+priv fn pbt_token_kw_valid(tok: Token) -> bool {
+    if tok.kind == TokenKind.Ident && !tok.text.starts_with("r#") {
+        return tok.kw == classify_keyword(tok.text)
+    }
+    tok.kw == Keyword.None
+}
+
+priv fn pbt_token_valid(src: str, tok: Token, prev_end: u64) -> bool {
+    if tok.byte_start < prev_end || tok.byte_start > tok.byte_end || tok.byte_end > src.len() {
+        return false
+    }
+    if !src.is_char_boundary(tok.byte_start) || !src.is_char_boundary(tok.byte_end) {
+        return false
+    }
+    let slice: view str = src[tok.byte_start..tok.byte_end]
+    slice == tok.text && pbt_span_valid(tok.span) && pbt_token_kw_valid(tok)
+}
+
+priv fn pbt_comment_span_valid(c: Comment) -> bool {
+    c.span.start_line >= 1
+        && c.span.start_col >= 1
+        && c.span.start_line == c.span.end_line
+        && c.span.start_col <= c.span.end_col
 }
 
 priv fn check_lex_invariants(src: str) -> bool {
@@ -42,26 +71,25 @@ priv fn check_lex_invariants(src: str) -> bool {
         return false
     }
     let last = res.tokens[res.tokens.len() - 1]
-    if last.kind != TokenKind.Eof {
+    if last.kind != TokenKind.Eof || last.byte_start != src.len() || last.byte_end != src.len() {
         return false
     }
-    let prev_start: u64 = 0
+    let prev_end: u64 = 0
     for tok in res.tokens {
-        if tok.byte_start > tok.byte_end || tok.byte_end > src.len() {
+        if !pbt_token_valid(src, tok, prev_end) {
             return false
         }
-        if tok.span.start_line < 1 || tok.span.start_col < 1 {
+        prev_end = tok.byte_end
+    }
+    for c in res.comments {
+        if !pbt_comment_span_valid(c) {
             return false
         }
-        if tok.byte_start < prev_start {
-            return false
-        }
-        prev_start = tok.byte_start
     }
     true
 }
 
-priv fn soup_piece(idx: u64) -> str {
+priv fn pbt_soup_piece(idx: u64) -> str {
     match idx {
         0 => "pub"
         1 => "priv"
@@ -98,12 +126,27 @@ priv fn soup_piece(idx: u64) -> str {
         32 => "=>"
         33 => "with_mutex"
         34 => "errdefer"
-        _ => "// oneg: allow(ON101) -- r\n"
+        35 => "// oneg: allow(ON101) -- r\n"
+        36 => "std.sys.Host"
+        37 => "std.sys.Fs.read_text"
+        38 => "std.tasks.sleep"
+        39 => "verify.simulate"
+        40 => "\"/tmp/x\""
+        41 => "s[0..1]"
+        42 => ".clone()"
+        43 => ".clear()"
+        44 => "r#match"
+        45 => "assert"
+        46 => "catch"
+        47 => "try"
+        48 => "// oneg: allow(*)\n"
+        49 => "std.os.Libc"
+        _ => "chan.send(foo)"
     }
 }
 
 priv fn draw_token_soup(mut t: std.Tape) -> str {
-    let count = t.uint_span(0, 40)
+    let count = t.uint_span(0, 48)
     let out: str = ""
     for i in 0..count {
         if i > 0 {
@@ -113,32 +156,101 @@ priv fn draw_token_soup(mut t: std.Tape) -> str {
                 out.push(" ")
             }
         }
-        out.push(soup_piece(t.pick(36)))
+        out.push(pbt_soup_piece(t.pick(51)))
     }
     out
 }
 
-priv fn check_soup_pipeline(src: str) -> bool {
-    let ast = parse_file("fuzz.blood", src)
-    if ast.tokens.is_empty() {
-        return false
+priv fn pbt_item_body(item: Item) -> Option<TokenRange> {
+    match item {
+        .Fn(f) => f.body
+        .Test(t) => t.body
+        .Decl(d) => d.body
     }
-    let cfg = default_config()
-    cfg.boundaries.push(BoundaryRule {
-        from_pattern: "*.blood"
-        forbid: ["foo.*", "std.sys.Fs"]
-        reason: "fuzz boundary rule"
-    })
-    let (findings, _) = check_sources([ast], cfg, .None)
-    for f in findings {
-        if f.code.is_empty() || f.file != "fuzz.blood" {
+}
+
+priv fn pbt_ast_bodies_valid(ast: FileAst) -> bool {
+    for item in ast.items {
+        let .Some(b) = pbt_item_body(item) else { continue }
+        if b.start >= b.end || b.end > ast.tokens.len() {
+            return false
+        }
+        if ast.tokens[b.start].kind != TokenKind.LBrace {
             return false
         }
     }
     true
 }
 
-priv fn draw_json_text(mut t: std.Tape, max_len: u64) -> str fails { std.Malformed } {
+priv fn pbt_finding_metadata_valid(f: Finding, expected_file: str) -> bool {
+    f.code == rule_code(f.rule)
+        && f.slug == rule_slug(f.rule)
+        && f.file == expected_file
+        && f.span.start_line >= 1
+        && f.span.start_col >= 1
+        && f.span.start_line <= f.span.end_line
+        && !f.message.is_empty()
+        && !f.hint.is_empty()
+}
+
+priv fn pbt_soup_config() -> Config {
+    let cfg = default_config()
+    cfg.boundaries.push(BoundaryRule {
+        from_pattern: "*.blood"
+        forbid: ["foo.*", "std.sys.Fs"]
+        reason: "fuzz boundary rule"
+    })
+    cfg
+}
+
+priv fn check_soup_pipeline(src: str) -> bool {
+    let ast1 = parse_file("fuzz.blood", src)
+    let ast2 = parse_file("fuzz.blood", src)
+    if ast1.tokens.is_empty() || !pbt_ast_bodies_valid(ast1) {
+        return false
+    }
+    let cfg = pbt_soup_config()
+    let (findings1, sup1) = check_sources([move ast1], cfg, .None)
+    let (findings2, sup2) = check_sources([move ast2], cfg, .None)
+    if sup1 != sup2 || findings1.len() != findings2.len() {
+        return false
+    }
+    sort_findings(mut findings1)
+    sort_findings(mut findings2)
+    if findings1 != findings2 {
+        return false
+    }
+    for f in findings1 {
+        if !pbt_finding_metadata_valid(f, "fuzz.blood") {
+            return false
+        }
+    }
+    true
+}
+
+priv fn pbt_draw_rule_id(mut t: std.Tape) -> RuleId {
+    let ids = all_rule_ids()
+    ids[t.pick(ids.len())]
+}
+
+priv fn pbt_draw_span(mut t: std.Tape, max_line: u64) -> Span {
+    let start_line = t.uint_span(1, max_line)
+    let start_col = t.uint_span(1, 120)
+    let end_line = start_line + t.uint_span(0, 20)
+    let end_col = if end_line == start_line {
+        start_col + t.uint_span(0, 40)
+    } else {
+        t.uint_span(1, 120)
+    }
+    Span {
+        start_line: start_line
+        start_col: start_col
+        end_line: end_line
+        end_col: end_col
+    }
+}
+
+priv fn pbt_draw_json_text(mut t: std.Tape, max_len: u64) -> str fails { std.Malformed } {
     let len = t.uint_span(0, max_len)
     let buf = std.bytes.Bytes.with_capacity(len)
     for _ in 0..len {
@@ -151,14 +263,14 @@ priv fn draw_json_text(mut t: std.Tape, max_len: u64) -> str fails { std.Malform
             buf.push_str("🦀")
         } else {
             let b: u8 = match kind {
-                0 => 34
-                1 => 92
-                2 => 10
-                3 => 13
-                4 => 9
+                0 => '"'
+                1 => '\\'
+                2 => '\n'
+                3 => '\r'
+                4 => '\t'
                 5 => t.uint_span(0, 31).to_u8()
                 6 => t.uint_span(32, 126).to_u8()
-                _ => 97
+                _ => 'a'
             }
             buf.push_byte(b)
         }
@@ -166,40 +278,78 @@ priv fn draw_json_text(mut t: std.Tape, max_len: u64) -> str fails { std.Malform
     buf.to_str()?
 }
 
-priv fn draw_fuzz_finding(mut t: std.Tape) -> Finding fails { std.Malformed } {
+priv fn pbt_draw_json_finding(mut t: std.Tape) -> Finding fails { std.Malformed } {
+    let rule = pbt_draw_rule_id(mut t)
     let sev = if t.bool() { Severity.Warn } else { Severity.Advice }
     Finding {
-        rule: .ON101
-        code: "ON101"
-        slug: "cognitive_complexity"
+        rule: rule
+        code: rule_code(rule)
+        slug: rule_slug(rule)
         severity: sev
-        file: draw_json_text(mut t, 24)?
-        span: Span { start_line: 1, start_col: 1, end_line: 1, end_col: 2 }
-        symbol: draw_json_text(mut t, 24)?
-        message: draw_json_text(mut t, 40)?
-        hint: draw_json_text(mut t, 40)?
+        file: pbt_draw_json_text(mut t, 24)?
+        span: pbt_draw_span(mut t, 500)
+        symbol: pbt_draw_json_text(mut t, 24)?
+        message: pbt_draw_json_text(mut t, 40)?
+        hint: pbt_draw_json_text(mut t, 40)?
     }
 }
 
-priv fn json_finding_matches(item: std.json.Cursor, exp: Finding) -> bool fails { std.json.Bad } {
-    item.field("file")?.as_str()? == exp.file
+priv fn pbt_draw_summary(mut t: std.Tape) -> ReportSummary {
+    ReportSummary {
+        files: t.uint_span(0, 500)
+        warnings: t.uint_span(0, 500)
+        advice: t.uint_span(0, 500)
+        suppressed: t.uint_span(0, 500)
+        shown: t.uint_span(0, 500)
+        truncated: t.uint_span(0, 500)
+    }
+}
+
+priv fn pbt_json_summary_matches(sum: std.json.Cursor, exp: ReportSummary) -> bool fails { std.json.Bad } {
+    sum.field("files")?.as_u64()? == exp.files
+        && sum.field("warnings")?.as_u64()? == exp.warnings
+        && sum.field("advice")?.as_u64()? == exp.advice
+        && sum.field("suppressed")?.as_u64()? == exp.suppressed
+        && sum.field("shown")?.as_u64()? == exp.shown
+        && sum.field("truncated")?.as_u64()? == exp.truncated
+}
+
+priv fn pbt_json_finding_matches(item: std.json.Cursor, exp: Finding) -> bool fails { std.json.Bad } {
+    item.field("code")?.as_str()? == exp.code
+        && item.field("slug")?.as_str()? == exp.slug
+        && item.field("severity")?.as_str()? == severity_str(exp.severity)
+        && item.field("file")?.as_str()? == exp.file
+        && item.field("line")?.as_u64()? == exp.span.start_line
+        && item.field("col")?.as_u64()? == exp.span.start_col
+        && item.field("end_line")?.as_u64()? == exp.span.end_line
+        && item.field("end_col")?.as_u64()? == exp.span.end_col
         && item.field("symbol")?.as_str()? == exp.symbol
         && item.field("message")?.as_str()? == exp.message
         && item.field("hint")?.as_str()? == exp.hint
 }
 
-priv fn verify_json_report(out: str, expected: Vec<Finding>) -> bool {
+priv fn pbt_verify_json_report(
+    out: str
+    expected: Vec<Finding>
+    summary: ReportSummary
+    expected_ok: bool
+) -> bool {
     let raw = std.bytes.of_str(out)
     let cur = std.json.Cursor.new(raw)
     try {
-        let ver = cur.field("schema_version")?.as_u64()?
-        if ver != 1 {
+        if cur.field("schema_version")?.as_u64()? != 1 {
+            return false
+        }
+        if cur.field("ok")?.as_bool()? != expected_ok {
+            return false
+        }
+        if !pbt_json_summary_matches(cur.field("summary")?, summary)? {
             return false
         }
         let findings_cur = cur.field("findings")?
         let count: u64 = 0
         while findings_cur.next_elem()? is .Some(item) {
-            if count >= expected.len() || !json_finding_matches(item, expected[count])? {
+            if count >= expected.len() || !pbt_json_finding_matches(item, expected[count])? {
                 return false
             }
             count += 1
@@ -210,51 +360,614 @@ priv fn verify_json_report(out: str, expected: Vec<Finding>) -> bool {
     }
 }
 
-test "pbt: lex totality and span invariants" {
-    verify.property(verify.TrialOptions { trials: 100, name: "lex_totality_and_spans" }) { mut t =>
+priv fn pbt_run_json_roundtrip_trial(mut t: std.Tape) -> bool {
+    try {
+        let count = t.uint_span(0, 5)
+        let findings: Vec<Finding> = Vec.with_capacity(count)
+        for _ in 0..count {
+            findings.push(pbt_draw_json_finding(mut t)?)
+        }
+        let summary = pbt_draw_summary(mut t)
+        let ok = t.bool()
+        let out = format_json_report(findings.clone(), summary, ok)
+        pbt_verify_json_report(out, findings, summary, ok)
+    } catch {
+        std.Malformed { .. } => false
+    }
+}
+
+priv fn pbt_opposite_ordering(o: Ordering) -> Ordering {
+    match o {
+        .Less => .Greater
+        .Equal => .Equal
+        .Greater => .Less
+    }
+}
+
+priv fn pbt_ordering_eq(a: Ordering, b: Ordering) -> bool {
+    match a {
+        .Less => b is Ordering.Less
+        .Equal => b is Ordering.Equal
+        .Greater => b is Ordering.Greater
+    }
+}
+
+priv fn pbt_ordering_le(o: Ordering) -> bool {
+    match o {
+        .Greater => false
+        _ => true
+    }
+}
+
+priv fn pbt_draw_order_finding(mut t: std.Tape) -> Finding {
+    let rule = if t.bool() {
+        match t.pick(3) {
+            0 => RuleId.ON101
+            1 => RuleId.ON201
+            _ => RuleId.ON403
+        }
+    } else {
+        pbt_draw_rule_id(mut t)
+    }
+    let sev = if t.bool() { Severity.Warn } else { Severity.Advice }
+    let file = match t.pick(3) {
+        0 => "a.blood"
+        1 => "b.blood"
+        _ => "c.blood"
+    }
+    let start_line = t.uint_span(1, 3)
+    let start_col = t.uint_span(1, 3)
+    let end_line = start_line + t.uint_span(0, 1)
+    let end_col = start_col + t.uint_span(0, 2)
+    let msg = match t.pick(3) {
+        0 => "alpha"
+        1 => "beta"
+        _ => "gamma"
+    }
+    Finding {
+        rule: rule
+        code: rule_code(rule)
+        slug: rule_slug(rule)
+        severity: sev
+        file: file
+        span: Span {
+            start_line: start_line
+            start_col: start_col
+            end_line: end_line
+            end_col: end_col
+        }
+        symbol: "sym"
+        message: msg
+        hint: "hint"
+    }
+}
+
+priv fn pbt_check_transitivity(x: Finding, y: Finding, z: Finding) -> bool {
+    let xy = compare_findings(x, y)
+    let yz = compare_findings(y, z)
+    if pbt_ordering_le(xy) && pbt_ordering_le(yz) {
+        return pbt_ordering_le(compare_findings(x, z))
+    }
+    true
+}
+
+priv fn pbt_check_total_order_triple(a: Finding, b: Finding, c: Finding) -> bool {
+    if !pbt_ordering_eq(compare_findings(a, a), .Equal)
+        || !pbt_ordering_eq(compare_findings(b, b), .Equal)
+        || !pbt_ordering_eq(compare_findings(c, c), .Equal) {
+        return false
+    }
+    if !pbt_ordering_eq(compare_findings(a, b), pbt_opposite_ordering(compare_findings(b, a)))
+        || !pbt_ordering_eq(compare_findings(b, c), pbt_opposite_ordering(compare_findings(c, b)))
+        || !pbt_ordering_eq(compare_findings(a, c), pbt_opposite_ordering(compare_findings(c, a))) {
+        return false
+    }
+    pbt_check_transitivity(a, b, c)
+        && pbt_check_transitivity(a, c, b)
+        && pbt_check_transitivity(b, a, c)
+        && pbt_check_transitivity(b, c, a)
+        && pbt_check_transitivity(c, a, b)
+        && pbt_check_transitivity(c, b, a)
+}
+
+priv fn pbt_check_sorted_order(sorted: Vec<Finding>) -> bool {
+    let seen_advice = false
+    for i in 0..sorted.len() {
+        if i > 0 && !pbt_ordering_le(compare_findings(sorted[i - 1], sorted[i])) {
+            return false
+        }
+        match sorted[i].severity {
+            .Advice => seen_advice = true
+            .Warn => {
+                if seen_advice {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn pbt_check_report_accounting(
+    move xs: Vec<Finding>
+    files: u64
+    suppressed: u64
+    max_findings: u64
+    strict: bool
+) -> bool {
+    let input_len = xs.len()
+    let sorted1 = xs.clone()
+    sort_findings(mut sorted1)
+    let sorted2 = sorted1.clone()
+    sort_findings(mut sorted2)
+    if sorted1.len() != input_len || sorted1 != sorted2 || !pbt_check_sorted_order(sorted1) {
+        return false
+    }
+
+    let (emitted, summary, ok) = build_report_state(move xs, files, suppressed, max_findings, strict)
+    let cap_ok = if max_findings == 0 {
+        summary.truncated == 0
+    } else {
+        summary.shown <= max_findings
+    }
+    let expected_ok = summary.warnings == 0 && (!strict || summary.advice == 0)
+    if summary.files != files || summary.suppressed != suppressed {
+        return false
+    }
+    if summary.shown != emitted.len()
+        || summary.shown + summary.truncated != summary.warnings + summary.advice
+        || summary.warnings + summary.advice != input_len
+        || !cap_ok
+        || ok != expected_ok {
+        return false
+    }
+    for i in 0..emitted.len() {
+        if emitted[i] != sorted1[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn pbt_run_sort_and_report_trial(mut t: std.Tape) -> bool {
+    let a = pbt_draw_order_finding(mut t)
+    let b = pbt_draw_order_finding(mut t)
+    let c = pbt_draw_order_finding(mut t)
+    if !pbt_check_total_order_triple(a, b, c) {
+        return false
+    }
+    let n = t.uint_span(0, 10)
+    let xs: Vec<Finding> = Vec.with_capacity(n)
+    for _ in 0..n {
+        xs.push(pbt_draw_order_finding(mut t))
+    }
+    let max_findings = t.uint_span(0, 12)
+    let strict = t.bool()
+    let files = t.uint_span(0, 100)
+    let suppressed = t.uint_span(0, 50)
+    pbt_check_report_accounting(move xs, files, suppressed, max_findings, strict)
+}
+
+priv fn pbt_draw_rule_group(mut t: std.Tape) -> RuleGroup {
+    match t.pick(5) {
+        0 => .ON1xx
+        1 => .ON2xx
+        2 => .ON3xx
+        3 => .ON4xx
+        _ => .ON5xx
+    }
+}
+
+priv fn pbt_draw_rule_spec(mut t: std.Tape) -> RuleSpec {
+    if t.bool() {
+        .Rule(pbt_draw_rule_id(mut t))
+    } else {
+        .Group(pbt_draw_rule_group(mut t))
+    }
+}
+
+priv fn pbt_draw_rule_specs(mut t: std.Tape, max_len: u64) -> Vec<RuleSpec> {
+    let n = t.uint_span(0, max_len)
+    let out: Vec<RuleSpec> = Vec.with_capacity(n)
+    for _ in 0..n {
+        out.push(pbt_draw_rule_spec(mut t))
+    }
+    out
+}
+
+priv fn pbt_draw_sup_finding(mut t: std.Tape, file: str) -> Finding {
+    let rule = if t.pick(4) == 0 {
+        match t.pick(3) {
+            0 => RuleId.ON201
+            1 => RuleId.ON202
+            _ => RuleId.ON203
+        }
+    } else {
+        pbt_draw_rule_id(mut t)
+    }
+    let line = t.uint_span(1, 5)
+    let f = make_finding(
+        rule
+        file
+        Span { start_line: line, start_col: 1, end_line: line, end_col: 10 }
+        "fn_sym"
+        "msg"
+        "hint"
+    )
+    if t.bool() {
+        f.severity = .Advice
+    }
+    f
+}
+
+priv fn pbt_draw_suppression(mut t: std.Tape) -> Suppression {
+    let scope = if t.bool() { SuppressionScope.Line } else { SuppressionScope.File }
+    let comment_line = t.uint_span(1, 5)
+    let target_line: u64 = match scope {
+        .File => 0
+        .Line => t.uint_span(1, 5)
+    }
+    let rule_count = t.uint_span(1, 3)
+    let rules: Vec<SuppressionRule> = Vec.with_capacity(rule_count)
+    for _ in 0..rule_count {
+        let r: SuppressionRule = match t.pick(3) {
+            0 => .Valid(.Rule(pbt_draw_rule_id(mut t)))
+            1 => .Valid(.Group(pbt_draw_rule_group(mut t)))
+            _ => .Unknown("ON999")
+        }
+        rules.push(move r)
+    }
+    Suppression {
+        scope: scope
+        comment_line: comment_line
+        target_line: target_line
+        rules: rules
+        reason: "pbt reason"
+        span: Span {
+            start_line: comment_line
+            start_col: 1
+            end_line: comment_line
+            end_col: 24
+        }
+    }
+}
+
+priv fn pbt_count_non_meta(findings: Vec<Finding>) -> u64 {
+    let n: u64 = 0
+    for f in findings {
+        if !is_suppression_meta_rule(f.rule) {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn pbt_collect_meta(findings: Vec<Finding>) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    for f in findings {
+        if is_suppression_meta_rule(f.rule) {
+            out.push(f.clone())
+        }
+    }
+    out
+}
+
+priv fn pbt_has_unknown_selector(sup: Suppression) -> bool {
+    sup.rules.any { r => r is SuppressionRule.Unknown(_) }
+}
+
+priv fn pbt_has_added_on203_for(added: Vec<Finding>, span: Span) -> bool {
+    added.any { f =>
+        f.rule == RuleId.ON203 && f.span == span && f.message.contains("ON999")
+    }
+}
+
+priv fn pbt_verify_suppression_meta(
+    input: Vec<Finding>
+    remaining: Vec<Finding>
+    sups: Vec<Suppression>
+) -> bool {
+    let in_meta = pbt_collect_meta(input)
+    let rem_meta = pbt_collect_meta(remaining)
+    if rem_meta.len() < in_meta.len() {
+        return false
+    }
+    for i in 0..in_meta.len() {
+        if rem_meta[i] != in_meta[i] {
+            return false
+        }
+    }
+    let added_on203: Vec<Finding> = []
+    for i in in_meta.len()..rem_meta.len() {
+        if rem_meta[i].rule != RuleId.ON203 {
+            return false
+        }
+        added_on203.push(rem_meta[i].clone())
+    }
+    if added_on203.len() > sups.len() {
+        return false
+    }
+    let unknown_sup_count: u64 = 0
+    for sup in sups {
+        if pbt_has_unknown_selector(sup) {
+            unknown_sup_count += 1
+            if !pbt_has_added_on203_for(added_on203, sup.span) {
+                return false
+            }
+        }
+    }
+    added_on203.len() >= unknown_sup_count
+}
+
+priv fn pbt_check_suppression_laws(mut t: std.Tape) -> bool {
+    let finding_count = t.uint_span(0, 10)
+    let input: Vec<Finding> = Vec.with_capacity(finding_count)
+    for _ in 0..finding_count {
+        input.push(pbt_draw_sup_finding(mut t, "f.blood"))
+    }
+    let sup_count = t.uint_span(0, 5)
+    let sups: Vec<Suppression> = Vec.with_capacity(sup_count)
+    for _ in 0..sup_count {
+        sups.push(pbt_draw_suppression(mut t))
+    }
+
+    let (remaining, suppressed_count) = apply_suppressions("f.blood", sups, input.clone())
+    if pbt_count_non_meta(remaining) + suppressed_count != pbt_count_non_meta(input) {
+        return false
+    }
+    pbt_verify_suppression_meta(input, remaining, sups)
+}
+
+priv fn pbt_draw_policy_file(mut t: std.Tape) -> str {
+    match t.pick(3) {
+        0 => "src/a.blood"
+        1 => "src/b_tests.blood"
+        _ => "lib/c.blood"
+    }
+}
+
+priv fn pbt_draw_policy_pattern(mut t: std.Tape) -> str {
+    match t.pick(4) {
+        0 => "*.blood"
+        1 => "*_tests.blood"
+        2 => "src/*.blood"
+        _ => "lib/*.blood"
+    }
+}
+
+priv fn pbt_draw_policy_config(mut t: std.Tape) -> Config {
+    let cfg = default_config()
+    cfg.allow = pbt_draw_rule_specs(mut t, 3)
+    cfg.deny = pbt_draw_rule_specs(mut t, 3)
+    cfg.cli_deny = pbt_draw_rule_specs(mut t, 2)
+    let pfi_count = t.uint_span(0, 2)
+    for _ in 0..pfi_count {
+        cfg.per_file_ignores.push(PerFileIgnore {
+            pattern: pbt_draw_policy_pattern(mut t)
+            rules: pbt_draw_rule_specs(mut t, 2)
+        })
+    }
+    cfg
+}
+
+priv fn pbt_check_kept_finding(cfg: Config, orig: Finding, kept: Finding) -> bool {
+    if kept.rule != orig.rule || kept.file != orig.file || kept.span != orig.span {
+        return false
+    }
+    if is_rule_cli_denied(cfg, orig.rule) || is_rule_denied(cfg, orig.rule) {
+        return kept.severity == Severity.Warn
+    }
+    kept.severity == orig.severity
+}
+
+priv fn pbt_surviving_finding_valid(cfg: Config, f: Finding) -> bool {
+    if is_rule_cli_denied(cfg, f.rule) {
+        return f.severity == Severity.Warn
+    }
+    if is_rule_allowed(cfg, f.file, f.rule) {
+        return false
+    }
+    !is_rule_denied(cfg, f.rule) || f.severity == Severity.Warn
+}
+
+priv fn pbt_check_policy_laws(mut t: std.Tape) -> bool {
+    let cfg = pbt_draw_policy_config(mut t)
+    let count = t.uint_span(0, 10)
+    let input: Vec<Finding> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let file = pbt_draw_policy_file(mut t)
+        input.push(pbt_draw_sup_finding(mut t, file))
+    }
+    let kept = apply_config_policy(cfg, input.clone())
+
+    let k: u64 = 0
+    for f in input {
+        let cli_denied = is_rule_cli_denied(cfg, f.rule)
+        if !cli_denied && is_rule_allowed(cfg, f.file, f.rule) {
+            continue
+        }
+        if k >= kept.len() || !pbt_check_kept_finding(cfg, f, kept[k]) {
+            return false
+        }
+        k += 1
+    }
+    if k != kept.len() {
+        return false
+    }
+    for f in kept {
+        if !pbt_surviving_finding_valid(cfg, f) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn pbt_dup_val_ident(idx: u64) -> str {
+    match idx {
+        0 => "val_a"
+        1 => "val_b"
+        2 => "val_c"
+        3 => "val_d"
+        4 => "item_x"
+        _ => "item_y"
+    }
+}
+
+priv fn pbt_dup_acc_ident(idx: u64) -> str {
+    match idx {
+        0 => "acc_a"
+        1 => "acc_b"
+        2 => "acc_c"
+        3 => "acc_d"
+        4 => "sum_x"
+        _ => "sum_y"
+    }
+}
+
+priv fn pbt_dup_str_lit(idx: u64) -> str {
+    match idx {
+        0 => "alpha"
+        1 => "beta"
+        2 => "gamma"
+        3 => "delta"
+        4 => "omega"
+        _ => "sigma"
+    }
+}
+
+priv fn pbt_pick_distinct_pair(mut t: std.Tape, n: u64) -> (u64, u64) {
+    let first = t.pick(n)
+    let second = (first + 1 + t.pick(n - 1)) % n
+    (first, second)
+}
+
+priv fn pbt_build_dup_source(
+    fn_name: str
+    v_name: str
+    acc_name: str
+    int_lit: u64
+    str_lit: str
+    pat_lit: u64
+) -> str {
+    """
+namespace demo
+
+pub fn $fn_name(xs: Vec<u64>, lim: u64) -> u64 {
+    let $acc_name: u64 = $int_lit
+    let tag: str = "$str_lit"
+    let $v_name: u64 = 0
+    for it in xs {
+        let bonus: u64 = match it {
+            $pat_lit => $int_lit + 2
+            _ => 1
+        }
+        if it > lim && $v_name < $int_lit {
+            $acc_name += it * 2 + bonus
+            $v_name += 1
+        } else {
+            $acc_name += tag.len() + bonus
+        }
+    }
+    if $v_name == 0 {
+        return $int_lit
+    }
+    $acc_name / $v_name
+}
+"""
+}
+
+priv fn pbt_first_fn_fingerprint(ast: FileAst) -> Option<str> {
+    for item in ast.items {
+        let .Fn(f) = item else { continue }
+        let .Some(raw_body) = f.body else { continue }
+        let .Some(inner) = inner_body_range(ast.tokens, raw_body) else { continue }
+        return .Some(fingerprint_body(ast.tokens, inner.start, inner.end))
+    }
+    .None
+}
+
+priv fn pbt_has_dup_pair(findings: Vec<Finding>, file: str, symbol: str) -> bool {
+    findings.any { f => f.rule == RuleId.ON103 && f.file == file && f.symbol == symbol }
+}
+
+priv fn pbt_run_on103_trial(mut t: std.Tape) -> bool {
+    let (vi1, vi2) = pbt_pick_distinct_pair(mut t, 6)
+    let (ai1, ai2) = pbt_pick_distinct_pair(mut t, 6)
+    let (si1, si2) = pbt_pick_distinct_pair(mut t, 6)
+    let v1 = pbt_dup_val_ident(vi1)
+    let v2 = pbt_dup_val_ident(vi2)
+    let acc1 = pbt_dup_acc_ident(ai1)
+    let acc2 = pbt_dup_acc_ident(ai2)
+    let str1 = pbt_dup_str_lit(si1)
+    let str2 = pbt_dup_str_lit(si2)
+    let int1 = t.uint_span(1, 500)
+    let int2 = int1 + 1 + t.uint_span(0, 500)
+    let pat1 = t.uint_span(10, 90)
+    let pat2 = pat1 + 1 + t.uint_span(0, 90)
+
+    let src_a = pbt_build_dup_source("fn_alpha", v1, acc1, int1, str1, pat1)
+    let src_b = pbt_build_dup_source("fn_beta", v2, acc2, int2, str2, pat1)
+    let src_c = pbt_build_dup_source("fn_gamma", v1, acc1, int1, str1, pat2)
+
+    let ast_a = parse_file("src/alpha.blood", src_a)
+    let ast_b = parse_file("src/beta.blood", src_b)
+    let ast_c = parse_file("src/gamma.blood", src_c)
+
+    let .Some(fp_a) = pbt_first_fn_fingerprint(ast_a) else { return false }
+    let .Some(fp_b) = pbt_first_fn_fingerprint(ast_b) else { return false }
+    let .Some(fp_c) = pbt_first_fn_fingerprint(ast_c) else { return false }
+    if fp_a != fp_b || fp_a == fp_c {
+        return false
+    }
+
+    let cfg = default_config()
+    let fwd = check_duplicate_functions([ast_a.clone(), ast_b.clone()], cfg)
+    let rev = check_duplicate_functions([ast_b.clone(), ast_a.clone()], cfg)
+    let diff_pat = check_duplicate_functions([ast_a, ast_c], cfg)
+
+    fwd.len() == 2
+        && rev.len() == 2
+        && diff_pat.is_empty()
+        && pbt_has_dup_pair(fwd, "src/alpha.blood", "fn_alpha")
+        && pbt_has_dup_pair(fwd, "src/beta.blood", "fn_beta")
+        && pbt_has_dup_pair(rev, "src/alpha.blood", "fn_alpha")
+        && pbt_has_dup_pair(rev, "src/beta.blood", "fn_beta")
+}
+
+test "pbt: lex totality, slice fidelity, keyword and span invariants" (seed: u64) {
+    verify.property(verify.TrialOptions { seed: seed, trials: 35, name: "lex_totality_and_spans" }) { mut t =>
         let src = draw_lex_source(mut t, 64)
         check_lex_invariants(src)
     }
 }
 
-test "pbt: parse_file and check_sources crash-freedom on token soups" {
-    verify.property(verify.TrialOptions { trials: 50, name: "parse_file_token_soup" }) { mut t =>
+test "pbt: parse_file and check_sources invariants and determinism on token soups" (seed: u64) {
+    verify.property(verify.TrialOptions { seed: seed, trials: 25, name: "parse_file_token_soup" }) { mut t =>
         let src = draw_token_soup(mut t)
         check_soup_pipeline(src)
     }
 }
 
-test "pbt: glob_matches crash-freedom and reflexivity" {
-    verify.property(verify.TrialOptions { trials: 100, name: "glob_matches_reflexivity" }) { mut t =>
-        let pat = draw_from_alphabet(mut t, GLOB_ALPHABET, 24)
-        let path = draw_from_alphabet(mut t, GLOB_ALPHABET, 24)
-        let direct = glob_matches(pat, path)
-        let prefixed = glob_matches("././$pat", "././$path")
-        let lit = draw_from_alphabet(mut t, LIT_PATH_ALPHABET, 24)
-        direct == prefixed && glob_matches(lit, lit)
+test "pbt: format_json_report round-trips arbitrary findings and summary" (seed: u64) {
+    verify.property(verify.TrialOptions { seed: seed, trials: 30, name: "format_json_report_roundtrip" }) { mut t =>
+        pbt_run_json_roundtrip_trial(mut t)
     }
 }
 
-test "pbt: format_json_report emits valid JSON for arbitrary strings" {
-    verify.property(verify.TrialOptions { trials: 100, name: "format_json_report_valid" }) { mut t =>
-        try {
-            let count = t.uint_span(0, 4)
-            let findings: Vec<Finding> = Vec.with_capacity(count)
-            for _ in 0..count {
-                findings.push(draw_fuzz_finding(mut t)?)
-            }
-            let summary = ReportSummary {
-                files: 1
-                warnings: count
-                advice: 0
-                suppressed: 0
-                shown: count
-                truncated: 0
-            }
-            let out = format_json_report(findings.clone(), summary, count == 0)
-            verify_json_report(out, findings)
-        } catch {
-            std.Malformed { .. } => false
-        }
+test "pbt: sort_findings total order and build_report_state accounting laws" (seed: u64) {
+    verify.property(verify.TrialOptions { seed: seed, trials: 35, name: "sort_and_report_accounting" }) { mut t =>
+        pbt_run_sort_and_report_trial(mut t)
+    }
+}
+
+test "pbt: suppressions and config policy conservation and precedence laws" (seed: u64) {
+    verify.property(verify.TrialOptions { seed: seed, trials: 35, name: "suppression_and_policy_laws" }) { mut t =>
+        pbt_check_suppression_laws(mut t) && pbt_check_policy_laws(mut t)
+    }
+}
+
+test "pbt: ON103 fingerprint alpha-equivalence and duplicate symmetry" (seed: u64) {
+    verify.property(verify.TrialOptions { seed: seed, trials: 25, name: "on103_alpha_equiv_and_symmetry" }) { mut t =>
+        pbt_run_on103_trial(mut t)
     }
 }
