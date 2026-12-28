@@ -1,0 +1,78 @@
+namespace oneg
+
+/// Kind of lexical token in Blood source code.
+@derive(Copy, Eq, Show)
+pub enum TokenKind {
+    Ident
+    IntLit
+    FloatLit
+    StrLit
+    CharLit
+    LParen
+    RParen
+    LBrace
+    RBrace
+    LBracket
+    RBracket
+    Comma
+    Colon
+    Semi
+    Dot
+    DotDot
+    DotDotEq
+    Arrow
+    FatArrow
+    Question
+    QuestionQuestion
+    At
+    Eq
+    EqEq
+    Bang
+    BangEq
+    Lt
+    LtEq
+    Gt
+    GtEq
+    Amp
+    AmpAmp
+    Pipe
+    PipePipe
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    Caret
+    Tilde
+    Shl
+    Shr
+    AssignOp
+    Unknown
+    Eof
+}
+
+/// A single lexical token with its source text, line/col span, and byte range.
+@derive(Eq, Show)
+pub struct Token {
+    pub kind: TokenKind
+    pub text: str
+    pub span: Span
+    pub byte_start: u64
+    pub byte_end: u64
+}
+
+/// A `//` or `///` line comment captured during lexing.
+@derive(Eq, Show)
+pub struct Comment {
+    pub text: str
+    pub is_doc: bool
+    pub span: Span
+}
+
+/// Complete output of lexing a Blood source file.
+@derive(Eq, Show)
+pub struct LexResult {
+    pub tokens: Vec<Token>
+    pub comments: Vec<Comment>
+    pub line_count: u64
+}

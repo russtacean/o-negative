@@ -1,0 +1,123 @@
+namespace oneg
+
+/// Explicit or omitted visibility modifier on a declaration.
+@derive(Copy, Eq, Show)
+pub enum Visibility {
+    Pub
+    Priv
+    Bare
+}
+
+/// Kind of top-level non-function, non-test declaration.
+@derive(Copy, Eq, Show)
+pub enum DeclKind {
+    Struct
+    Enum
+    Const
+    TypeAlias
+    Trait
+    Service
+    Layer
+    Impl
+    Bundle
+    ExternService
+}
+
+/// Leading `@name` or `@name(args)` attribute attached to an item.
+@derive(Eq, Show)
+pub struct Attr {
+    pub name: str
+    pub args_text: str
+    pub span: Span
+}
+
+/// A single parameter in a function or parameterized test header.
+@derive(Eq, Show)
+pub struct Param {
+    pub name: str
+    pub type_text: str
+    pub is_mut: bool
+    pub is_move: bool
+    pub span: Span
+}
+
+/// Parsed function item (top-level or member of impl/layer/trait/service).
+@derive(Eq, Show)
+pub struct FnItem {
+    pub name: str
+    pub visibility: Visibility
+    pub is_member: bool
+    pub is_extern: bool = false
+    pub attrs: Vec<Attr>
+    pub params: Vec<Param>
+    pub return_type: str
+    pub needs: Vec<str>
+    pub fails: Vec<str>
+    pub has_body: bool
+    pub body_tok_start: u64
+    pub body_tok_end: u64
+    pub span: Span
+}
+
+/// Parsed `test "title" { ... }` item.
+@derive(Eq, Show)
+pub struct TestItem {
+    pub name: str
+    pub attrs: Vec<Attr>
+    pub params: Vec<Param>
+    pub body_tok_start: u64
+    pub body_tok_end: u64
+    pub span: Span
+}
+
+/// Parsed top-level declaration (`struct`, `enum`, `const`, `type`, `trait`, `service`, `layer`, `impl`, `bundle`, `extern service`).
+@derive(Eq, Show)
+pub struct DeclItem {
+    pub kind: DeclKind
+    pub name: str
+    pub visibility: Visibility
+    pub attrs: Vec<Attr>
+    pub body_tok_start: u64
+    pub body_tok_end: u64
+    pub span: Span
+}
+
+/// A single parsed item in a Blood source file.
+@derive(Eq, Show)
+pub enum Item {
+    Fn(FnItem)
+    Test(TestItem)
+    Decl(DeclItem)
+}
+
+/// Complete structural AST and token stream for a Blood source file.
+@derive(Eq, Show)
+pub struct FileAst {
+    pub path: str
+    pub ns: str
+    pub items: Vec<Item>
+    pub tokens: Vec<Token>
+    pub comments: Vec<Comment>
+    pub line_count: u64
+}
+
+/// Returns true if any attribute in `attrs` has the given exact `attr_name`.
+priv fn has_attr(attrs: Vec<Attr>, attr_name: str) -> bool {
+    for a in attrs {
+        if a.name == attr_name {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns true if any `@tag(...)` attribute in `attrs` contains `"tag_name"`.
+priv fn has_tag(attrs: Vec<Attr>, tag_name: str) -> bool {
+    let needle = "\"$tag_name\""
+    for a in attrs {
+        if a.name == "tag" && a.args_text.contains(needle) {
+            return true
+        }
+    }
+    false
+}

@@ -1,82 +1,5 @@
 namespace oneg
 
-/// Kind of lexical token in Blood source code.
-@derive(Copy, Eq, Show)
-pub enum TokenKind {
-    Ident
-    IntLit
-    FloatLit
-    StrLit
-    CharLit
-    LParen
-    RParen
-    LBrace
-    RBrace
-    LBracket
-    RBracket
-    Comma
-    Colon
-    Semi
-    Dot
-    DotDot
-    DotDotEq
-    Arrow
-    FatArrow
-    Question
-    QuestionQuestion
-    At
-    Eq
-    EqEq
-    Bang
-    BangEq
-    Lt
-    LtEq
-    Gt
-    GtEq
-    Amp
-    AmpAmp
-    Pipe
-    PipePipe
-    Plus
-    Minus
-    Star
-    Slash
-    Percent
-    Caret
-    Tilde
-    Shl
-    Shr
-    AssignOp
-    Unknown
-    Eof
-}
-
-/// A single lexical token with its source text, line/col span, and byte range.
-@derive(Eq, Show)
-pub struct Token {
-    pub kind: TokenKind
-    pub text: str
-    pub span: Span
-    pub byte_start: u64
-    pub byte_end: u64
-}
-
-/// A `//` or `///` line comment captured during lexing.
-@derive(Eq, Show)
-pub struct Comment {
-    pub text: str
-    pub is_doc: bool
-    pub span: Span
-}
-
-/// Complete output of lexing a Blood source file.
-@derive(Eq, Show)
-pub struct LexResult {
-    pub tokens: Vec<Token>
-    pub comments: Vec<Comment>
-    pub line_count: u64
-}
-
 @derive(Copy)
 priv struct Scanner {
     pos: u64
@@ -104,7 +27,7 @@ priv fn advance_ascii(src: str, mut sc: Scanner, count: u64) {
     while i < count && sc.pos < src.len() {
         let b = src.byte(sc.pos)
         sc.pos += 1
-        if b == 10 {
+        if b == '\n' {
             sc.line += 1
             sc.col = 1
         } else {
@@ -120,7 +43,7 @@ priv fn advance_char(src: str, mut sc: Scanner) {
     }
     let b = src.byte(sc.pos)
     sc.pos += 1
-    if b == 10 {
+    if b == '\n' {
         sc.line += 1
         sc.col = 1
         return
@@ -154,19 +77,19 @@ priv fn make_token(src: str, kind: TokenKind, start_pos: u64, start_line: u64, s
 }
 
 priv fn is_whitespace(b: u8) -> bool {
-    b == 32 || b == 9 || b == 10 || b == 13
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
 priv fn is_digit(b: u8) -> bool {
-    b >= 48 && b <= 57
+    is_ascii_digit(b)
 }
 
 priv fn is_hex_digit(b: u8) -> bool {
-    is_digit(b) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+    is_digit(b) || (b >= 'A' && b <= 'F') || (b >= 'a' && b <= 'f')
 }
 
 priv fn is_ident_start(b: u8) -> bool {
-    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+    is_ascii_upper(b) || is_ascii_lower(b) || b == '_'
 }
 
 priv fn is_ident_continue(b: u8) -> bool {
@@ -183,17 +106,17 @@ priv fn lex_comment(src: str, mut sc: Scanner) -> Comment {
     let start_line = sc.line
     let start_col = sc.col
     advance_ascii(src, mut sc, 2)
-    let is_doc = peek(src, sc) == 47 && peek_at(src, sc, 1) != 47
+    let is_doc = peek(src, sc) == '/' && peek_at(src, sc, 1) != '/'
     if is_doc {
         advance_ascii(src, mut sc, 1)
     }
-    if peek(src, sc) == 32 {
+    if peek(src, sc) == ' ' {
         advance_ascii(src, mut sc, 1)
     }
     let text_start = sc.pos
     while sc.pos < src.len() {
         let b = peek(src, sc)
-        if b == 10 || b == 13 {
+        if b == '\n' || b == '\r' {
             break
         }
         advance_char(src, mut sc)
@@ -214,10 +137,10 @@ priv fn lex_comment(src: str, mut sc: Scanner) -> Comment {
 /// Counts `#` characters in a raw string prefix `r###"`. Returns 0 if not a raw string with `#`.
 priv fn count_raw_str_hashes(src: str, sc: Scanner) -> u64 {
     let offset: u64 = 1
-    while sc.pos + offset < src.len() && src.byte(sc.pos + offset) == 35 {
+    while sc.pos + offset < src.len() && src.byte(sc.pos + offset) == '#' {
         offset += 1
     }
-    if offset > 1 && sc.pos + offset < src.len() && src.byte(sc.pos + offset) == 34 {
+    if offset > 1 && sc.pos + offset < src.len() && src.byte(sc.pos + offset) == '"' {
         return offset - 1
     }
     0
@@ -226,7 +149,7 @@ priv fn count_raw_str_hashes(src: str, sc: Scanner) -> u64 {
 priv fn matches_hashes(src: str, sc: Scanner, hashes: u64) -> bool {
     let i: u64 = 0
     while i < hashes {
-        if peek_at(src, sc, i) != 35 {
+        if peek_at(src, sc, i) != '#' {
             return false
         }
         i += 1
@@ -237,7 +160,7 @@ priv fn matches_hashes(src: str, sc: Scanner, hashes: u64) -> bool {
 priv fn scan_raw_string_body(src: str, mut sc: Scanner, hashes: u64) {
     advance_ascii(src, mut sc, 2 + hashes)
     while sc.pos < src.len() {
-        if peek(src, sc) == 34 {
+        if peek(src, sc) == '"' {
             advance_ascii(src, mut sc, 1)
             if matches_hashes(src, sc, hashes) {
                 advance_ascii(src, mut sc, hashes)
@@ -261,16 +184,16 @@ priv fn scan_char_body(src: str, mut sc: Scanner) {
     advance_ascii(src, mut sc, 1)
     while sc.pos < src.len() {
         let b = peek(src, sc)
-        if b == 39 {
+        if b == '\'' {
             advance_ascii(src, mut sc, 1)
             break
         }
-        if b == 10 {
+        if b == '\n' {
             break
         }
-        if b == 92 {
+        if b == '\\' {
             advance_ascii(src, mut sc, 1)
-            if sc.pos < src.len() && peek(src, sc) != 10 {
+            if sc.pos < src.len() && peek(src, sc) != '\n' {
                 advance_char(src, mut sc)
             }
         } else {
@@ -280,13 +203,13 @@ priv fn scan_char_body(src: str, mut sc: Scanner) {
 }
 
 priv fn skip_line_comment_inline(src: str, mut sc: Scanner) {
-    while sc.pos < src.len() && peek(src, sc) != 10 {
+    while sc.pos < src.len() && peek(src, sc) != '\n' {
         advance_char(src, mut sc)
     }
 }
 
 priv fn scan_quote_string(src: str, mut sc: Scanner) {
-    if peek_at(src, sc, 1) == 34 && peek_at(src, sc, 2) == 34 {
+    if peek_at(src, sc, 1) == '"' && peek_at(src, sc, 2) == '"' {
         scan_multiline_string_body(src, mut sc)
     } else {
         scan_string_body(src, mut sc)
@@ -294,13 +217,13 @@ priv fn scan_quote_string(src: str, mut sc: Scanner) {
 }
 
 priv fn try_scan_interp_prefixed_string(src: str, mut sc: Scanner, b: u8) -> bool {
-    if b == 114 {
+    if b == 'r' {
         let next = peek_at(src, sc, 1)
-        if next == 34 {
+        if next == '"' {
             scan_raw_string_body(src, mut sc, 0)
             return true
         }
-        if next == 35 {
+        if next == '#' {
             let hashes = count_raw_str_hashes(src, sc)
             if hashes > 0 {
                 scan_raw_string_body(src, mut sc, hashes)
@@ -308,7 +231,7 @@ priv fn try_scan_interp_prefixed_string(src: str, mut sc: Scanner, b: u8) -> boo
             }
         }
     }
-    if b == 98 && peek_at(src, sc, 1) == 34 {
+    if b == 'b' && peek_at(src, sc, 1) == '"' {
         scan_byte_string_body(src, mut sc)
         return true
     }
@@ -319,17 +242,17 @@ priv fn skip_interp_brace(src: str, mut sc: Scanner) {
     let depth: u64 = 1
     while sc.pos < src.len() && depth > 0 {
         let b = peek(src, sc)
-        if b == 123 {
+        if b == '{' {
             depth += 1
             advance_ascii(src, mut sc, 1)
-        } else if b == 125 {
+        } else if b == '}' {
             depth -= 1
             advance_ascii(src, mut sc, 1)
-        } else if b == 34 {
+        } else if b == '"' {
             scan_quote_string(src, mut sc)
-        } else if b == 39 {
+        } else if b == '\'' {
             scan_char_body(src, mut sc)
-        } else if b == 47 && peek_at(src, sc, 1) == 47 {
+        } else if b == '/' && peek_at(src, sc, 1) == '/' {
             skip_line_comment_inline(src, mut sc)
         } else if is_ident_start(b) {
             if !try_scan_interp_prefixed_string(src, mut sc, b) {
@@ -345,18 +268,18 @@ priv fn scan_string_body(src: str, mut sc: Scanner) {
     advance_ascii(src, mut sc, 1)
     while sc.pos < src.len() {
         let b = peek(src, sc)
-        if b == 34 {
+        if b == '"' {
             advance_ascii(src, mut sc, 1)
             break
         }
-        if b == 92 {
+        if b == '\\' {
             advance_ascii(src, mut sc, 1)
             if sc.pos < src.len() {
                 advance_char(src, mut sc)
             }
-        } else if b == 36 && peek_at(src, sc, 1) == 36 {
+        } else if b == '$' && peek_at(src, sc, 1) == '$' {
             advance_ascii(src, mut sc, 2)
-        } else if b == 36 && peek_at(src, sc, 1) == 123 {
+        } else if b == '$' && peek_at(src, sc, 1) == '{' {
             advance_ascii(src, mut sc, 2)
             skip_interp_brace(src, mut sc)
         } else {
@@ -369,18 +292,18 @@ priv fn scan_multiline_string_body(src: str, mut sc: Scanner) {
     advance_ascii(src, mut sc, 3)
     while sc.pos < src.len() {
         let b = peek(src, sc)
-        if b == 34 && peek_at(src, sc, 1) == 34 && peek_at(src, sc, 2) == 34 {
+        if b == '"' && peek_at(src, sc, 1) == '"' && peek_at(src, sc, 2) == '"' {
             advance_ascii(src, mut sc, 3)
             break
         }
-        if b == 92 {
+        if b == '\\' {
             advance_ascii(src, mut sc, 1)
             if sc.pos < src.len() {
                 advance_char(src, mut sc)
             }
-        } else if b == 36 && peek_at(src, sc, 1) == 36 {
+        } else if b == '$' && peek_at(src, sc, 1) == '$' {
             advance_ascii(src, mut sc, 2)
-        } else if b == 36 && peek_at(src, sc, 1) == 123 {
+        } else if b == '$' && peek_at(src, sc, 1) == '{' {
             advance_ascii(src, mut sc, 2)
             skip_interp_brace(src, mut sc)
         } else {
@@ -393,11 +316,11 @@ priv fn scan_byte_string_body(src: str, mut sc: Scanner) {
     advance_ascii(src, mut sc, 2)
     while sc.pos < src.len() {
         let b = peek(src, sc)
-        if b == 34 {
+        if b == '"' {
             advance_ascii(src, mut sc, 1)
             break
         }
-        if b == 92 {
+        if b == '\\' {
             advance_ascii(src, mut sc, 1)
             if sc.pos < src.len() {
                 advance_char(src, mut sc)
@@ -443,12 +366,12 @@ priv fn consume_ident_chars(src: str, mut sc: Scanner) {
 
 priv fn lex_ident_or_prefix(src: str, mut sc: Scanner) -> Token {
     let b = peek(src, sc)
-    if b == 114 {
+    if b == 'r' {
         let next = peek_at(src, sc, 1)
-        if next == 34 {
+        if next == '"' {
             return lex_raw_string(src, mut sc, 0)
         }
-        if next == 35 {
+        if next == '#' {
             let hashes = count_raw_str_hashes(src, sc)
             if hashes > 0 {
                 return lex_raw_string(src, mut sc, hashes)
@@ -463,7 +386,7 @@ priv fn lex_ident_or_prefix(src: str, mut sc: Scanner) -> Token {
             }
         }
     }
-    if b == 98 && peek_at(src, sc, 1) == 34 {
+    if b == 'b' && peek_at(src, sc, 1) == '"' {
         return lex_str_token(src, mut sc, .Byte)
     }
     let start_pos = sc.pos
@@ -476,7 +399,7 @@ priv fn lex_ident_or_prefix(src: str, mut sc: Scanner) -> Token {
 priv fn consume_decimal_digits(src: str, mut sc: Scanner) {
     while sc.pos < src.len() {
         let b = src.byte(sc.pos)
-        if is_digit(b) || b == 95 {
+        if is_digit(b) || b == '_' {
             advance_ascii(src, mut sc, 1)
         } else {
             break
@@ -490,11 +413,11 @@ priv fn consume_radix_digits(src: str, mut sc: Scanner, radix: u8) {
         let ok = if radix == 16 {
             is_hex_digit(b)
         } else if radix == 8 {
-            b >= 48 && b <= 55
+            b >= '0' && b <= '7'
         } else {
-            b == 48 || b == 49
+            b == '0' || b == '1'
         }
-        if ok || b == 95 {
+        if ok || b == '_' {
             advance_ascii(src, mut sc, 1)
         } else {
             break
@@ -507,17 +430,17 @@ priv fn has_exponent_digits(src: str, sc: Scanner) -> bool {
     if is_digit(b1) {
         return true
     }
-    (b1 == 43 || b1 == 45) && is_digit(peek_at(src, sc, 2))
+    (b1 == '+' || b1 == '-') && is_digit(peek_at(src, sc, 2))
 }
 
 priv fn detect_radix_prefix(b: u8) -> Option<u8> {
-    if b == 120 || b == 88 {
+    if b == 'x' || b == 'X' {
         return .Some(16)
     }
-    if b == 98 || b == 66 {
+    if b == 'b' || b == 'B' {
         return .Some(2)
     }
-    if b == 111 || b == 79 {
+    if b == 'o' || b == 'O' {
         return .Some(8)
     }
     .None
@@ -531,16 +454,16 @@ priv fn consume_number_suffix(src: str, mut sc: Scanner) {
 
 priv fn consume_float_tail(src: str, mut sc: Scanner) -> bool {
     let is_float = false
-    if peek(src, sc) == 46 && is_digit(peek_at(src, sc, 1)) {
+    if peek(src, sc) == '.' && is_digit(peek_at(src, sc, 1)) {
         is_float = true
         advance_ascii(src, mut sc, 1)
         consume_decimal_digits(src, mut sc)
     }
     let exp = peek(src, sc)
-    if (exp == 101 || exp == 69) && has_exponent_digits(src, sc) {
+    if (exp == 'e' || exp == 'E') && has_exponent_digits(src, sc) {
         is_float = true
         advance_ascii(src, mut sc, 1)
-        if peek(src, sc) == 43 || peek(src, sc) == 45 {
+        if peek(src, sc) == '+' || peek(src, sc) == '-' {
             advance_ascii(src, mut sc, 1)
         }
         consume_decimal_digits(src, mut sc)
@@ -552,7 +475,7 @@ priv fn lex_number(src: str, mut sc: Scanner) -> Token {
     let start_pos = sc.pos
     let start_line = sc.line
     let start_col = sc.col
-    if peek(src, sc) == 48 {
+    if peek(src, sc) == '0' {
         if detect_radix_prefix(peek_at(src, sc, 1)) is .Some(radix) {
             advance_ascii(src, mut sc, 2)
             consume_radix_digits(src, mut sc, radix)
@@ -569,24 +492,24 @@ priv fn lex_number(src: str, mut sc: Scanner) -> Token {
 
 priv fn lex_single_delim(b: u8) -> Option<TokenKind> {
     match b {
-        40 => .Some(.LParen)
-        41 => .Some(.RParen)
-        123 => .Some(.LBrace)
-        125 => .Some(.RBrace)
-        91 => .Some(.LBracket)
-        93 => .Some(.RBracket)
-        44 => .Some(.Comma)
-        58 => .Some(.Colon)
-        59 => .Some(.Semi)
-        64 => .Some(.At)
-        126 => .Some(.Tilde)
+        '(' => .Some(.LParen)
+        ')' => .Some(.RParen)
+        '{' => .Some(.LBrace)
+        '}' => .Some(.RBrace)
+        '[' => .Some(.LBracket)
+        ']' => .Some(.RBracket)
+        ',' => .Some(.Comma)
+        ':' => .Some(.Colon)
+        ';' => .Some(.Semi)
+        '@' => .Some(.At)
+        '~' => .Some(.Tilde)
         _ => .None
     }
 }
 
 priv fn lex_dot_op(src: str, mut sc: Scanner, start_pos: u64, start_line: u64, start_col: u64) -> Token {
-    if peek_at(src, sc, 1) == 46 {
-        if peek_at(src, sc, 2) == 61 {
+    if peek_at(src, sc, 1) == '.' {
+        if peek_at(src, sc, 2) == '=' {
             advance_ascii(src, mut sc, 3)
             return make_token(src, .DotDotEq, start_pos, start_line, start_col, sc)
         }
@@ -600,43 +523,43 @@ priv fn lex_dot_op(src: str, mut sc: Scanner, start_pos: u64, start_line: u64, s
 priv fn lex_shift_or_cmp(src: str, mut sc: Scanner, b: u8, start_pos: u64, start_line: u64, start_col: u64) -> Token {
     let next = peek_at(src, sc, 1)
     if next == b {
-        if peek_at(src, sc, 2) == 61 {
+        if peek_at(src, sc, 2) == '=' {
             advance_ascii(src, mut sc, 3)
             return make_token(src, .AssignOp, start_pos, start_line, start_col, sc)
         }
         advance_ascii(src, mut sc, 2)
-        let kind = if b == 60 { TokenKind.Shl } else { TokenKind.Shr }
+        let kind = if b == '<' { TokenKind.Shl } else { TokenKind.Shr }
         return make_token(src, kind, start_pos, start_line, start_col, sc)
     }
-    if next == 61 {
+    if next == '=' {
         advance_ascii(src, mut sc, 2)
-        let kind = if b == 60 { TokenKind.LtEq } else { TokenKind.GtEq }
+        let kind = if b == '<' { TokenKind.LtEq } else { TokenKind.GtEq }
         return make_token(src, kind, start_pos, start_line, start_col, sc)
     }
     advance_ascii(src, mut sc, 1)
-    let kind = if b == 60 { TokenKind.Lt } else { TokenKind.Gt }
+    let kind = if b == '<' { TokenKind.Lt } else { TokenKind.Gt }
     make_token(src, kind, start_pos, start_line, start_col, sc)
 }
 
 priv fn lex_eq_or_minus(src: str, mut sc: Scanner, b: u8, start_pos: u64, start_line: u64, start_col: u64) -> Token {
     let next = peek_at(src, sc, 1)
-    if b == 61 {
-        if next == 62 {
+    if b == '=' {
+        if next == '>' {
             advance_ascii(src, mut sc, 2)
             return make_token(src, .FatArrow, start_pos, start_line, start_col, sc)
         }
-        if next == 61 {
+        if next == '=' {
             advance_ascii(src, mut sc, 2)
             return make_token(src, .EqEq, start_pos, start_line, start_col, sc)
         }
         advance_ascii(src, mut sc, 1)
         return make_token(src, .Eq, start_pos, start_line, start_col, sc)
     }
-    if next == 62 {
+    if next == '>' {
         advance_ascii(src, mut sc, 2)
         return make_token(src, .Arrow, start_pos, start_line, start_col, sc)
     }
-    if next == 61 {
+    if next == '=' {
         advance_ascii(src, mut sc, 2)
         return make_token(src, .AssignOp, start_pos, start_line, start_col, sc)
     }
@@ -648,20 +571,20 @@ priv fn lex_logical_or_bit(src: str, mut sc: Scanner, b: u8, start_pos: u64, sta
     let next = peek_at(src, sc, 1)
     if next == b {
         advance_ascii(src, mut sc, 2)
-        let kind = if b == 38 { TokenKind.AmpAmp } else { TokenKind.PipePipe }
+        let kind = if b == '&' { TokenKind.AmpAmp } else { TokenKind.PipePipe }
         return make_token(src, kind, start_pos, start_line, start_col, sc)
     }
-    if next == 61 {
+    if next == '=' {
         advance_ascii(src, mut sc, 2)
         return make_token(src, .AssignOp, start_pos, start_line, start_col, sc)
     }
     advance_ascii(src, mut sc, 1)
-    let kind = if b == 38 { TokenKind.Amp } else { TokenKind.Pipe }
+    let kind = if b == '&' { TokenKind.Amp } else { TokenKind.Pipe }
     make_token(src, kind, start_pos, start_line, start_col, sc)
 }
 
 priv fn lex_arith_assign(src: str, mut sc: Scanner, kind: TokenKind, start_pos: u64, start_line: u64, start_col: u64) -> Token {
-    if peek_at(src, sc, 1) == 61 {
+    if peek_at(src, sc, 1) == '=' {
         advance_ascii(src, mut sc, 2)
         return make_token(src, .AssignOp, start_pos, start_line, start_col, sc)
     }
@@ -678,31 +601,31 @@ priv fn lex_operator(src: str, mut sc: Scanner) -> Token {
         advance_ascii(src, mut sc, 1)
         return make_token(src, kind, start_pos, start_line, start_col, sc)
     }
-    if b == 46 { return lex_dot_op(src, mut sc, start_pos, start_line, start_col) }
-    if b == 60 || b == 62 { return lex_shift_or_cmp(src, mut sc, b, start_pos, start_line, start_col) }
-    if b == 61 || b == 45 { return lex_eq_or_minus(src, mut sc, b, start_pos, start_line, start_col) }
-    if b == 38 || b == 124 { return lex_logical_or_bit(src, mut sc, b, start_pos, start_line, start_col) }
-    if b == 63 {
-        if peek_at(src, sc, 1) == 63 {
+    if b == '.' { return lex_dot_op(src, mut sc, start_pos, start_line, start_col) }
+    if b == '<' || b == '>' { return lex_shift_or_cmp(src, mut sc, b, start_pos, start_line, start_col) }
+    if b == '=' || b == '-' { return lex_eq_or_minus(src, mut sc, b, start_pos, start_line, start_col) }
+    if b == '&' || b == '|' { return lex_logical_or_bit(src, mut sc, b, start_pos, start_line, start_col) }
+    if b == '?' {
+        if peek_at(src, sc, 1) == '?' {
             advance_ascii(src, mut sc, 2)
             return make_token(src, .QuestionQuestion, start_pos, start_line, start_col, sc)
         }
         advance_ascii(src, mut sc, 1)
         return make_token(src, .Question, start_pos, start_line, start_col, sc)
     }
-    if b == 33 {
-        if peek_at(src, sc, 1) == 61 {
+    if b == '!' {
+        if peek_at(src, sc, 1) == '=' {
             advance_ascii(src, mut sc, 2)
             return make_token(src, .BangEq, start_pos, start_line, start_col, sc)
         }
         advance_ascii(src, mut sc, 1)
         return make_token(src, .Bang, start_pos, start_line, start_col, sc)
     }
-    if b == 43 { return lex_arith_assign(src, mut sc, .Plus, start_pos, start_line, start_col) }
-    if b == 42 { return lex_arith_assign(src, mut sc, .Star, start_pos, start_line, start_col) }
-    if b == 47 { return lex_arith_assign(src, mut sc, .Slash, start_pos, start_line, start_col) }
-    if b == 37 { return lex_arith_assign(src, mut sc, .Percent, start_pos, start_line, start_col) }
-    if b == 94 { return lex_arith_assign(src, mut sc, .Caret, start_pos, start_line, start_col) }
+    if b == '+' { return lex_arith_assign(src, mut sc, .Plus, start_pos, start_line, start_col) }
+    if b == '*' { return lex_arith_assign(src, mut sc, .Star, start_pos, start_line, start_col) }
+    if b == '/' { return lex_arith_assign(src, mut sc, .Slash, start_pos, start_line, start_col) }
+    if b == '%' { return lex_arith_assign(src, mut sc, .Percent, start_pos, start_line, start_col) }
+    if b == '^' { return lex_arith_assign(src, mut sc, .Caret, start_pos, start_line, start_col) }
     advance_char(src, mut sc)
     make_token(src, .Unknown, start_pos, start_line, start_col, sc)
 }
@@ -715,13 +638,13 @@ priv fn lex_next_token(src: str, mut sc: Scanner) -> Token {
     if is_digit(b) {
         return lex_number(src, mut sc)
     }
-    if b == 34 {
-        if peek_at(src, sc, 1) == 34 && peek_at(src, sc, 2) == 34 {
+    if b == '"' {
+        if peek_at(src, sc, 1) == '"' && peek_at(src, sc, 2) == '"' {
             return lex_str_token(src, mut sc, .Multiline)
         }
         return lex_str_token(src, mut sc, .Regular)
     }
-    if b == 39 {
+    if b == '\'' {
         return lex_char_lit(src, mut sc)
     }
     lex_operator(src, mut sc)
@@ -737,7 +660,7 @@ priv fn lex(src: str) -> LexResult {
         if sc.pos >= src.len() {
             break
         }
-        if peek(src, sc) == 47 && peek_at(src, sc, 1) == 47 {
+        if peek(src, sc) == '/' && peek_at(src, sc, 1) == '/' {
             comments.push(lex_comment(src, mut sc))
         } else {
             tokens.push(lex_next_token(src, mut sc))
@@ -757,7 +680,7 @@ priv fn lex(src: str) -> LexResult {
     })
     let line_count = if src.is_empty() {
         0
-    } else if src.byte(src.len() - 1) == 10 {
+    } else if src.byte(src.len() - 1) == '\n' {
         sc.line - 1
     } else {
         sc.line
