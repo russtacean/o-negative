@@ -113,6 +113,105 @@ priv fn report_boundary_violations(
     }
 }
 
+priv struct BodyScope {
+    pub start: u64
+    pub end: u64
+    pub locals: Set<str>
+}
+
+/// Collects bound identifier names from a `let` statement starting at `pos`.
+priv fn collect_let_binding_names(tokens: Vec<Token>, pos: u64, limit: u64, mut locals: Set<str>) {
+    let next = pos + 1
+    if next >= limit {
+        return
+    }
+    if is_kw(tokens, next, "mut") && next + 1 < limit && tokens[next + 1].kind == TokenKind.Ident {
+        let _ = locals.insert(tokens[next + 1].text.clone())
+        return
+    }
+    if tokens[next].kind == TokenKind.Ident {
+        let _ = locals.insert(tokens[next].text.clone())
+        return
+    }
+    if tokens[next].kind == TokenKind.LParen {
+        let close = find_matching_paren(tokens, next)
+        let stop = if close < limit { close } else { limit }
+        let k = next + 1
+        while k < stop {
+            if tokens[k].kind == TokenKind.Ident && !is_kw(tokens, k, "mut") && !is_kw(tokens, k, "move") {
+                let _ = locals.insert(tokens[k].text.clone())
+            }
+            k += 1
+        }
+        return
+    }
+    if tokens[next].kind == TokenKind.Dot
+        && next + 3 < limit
+        && tokens[next + 1].kind == TokenKind.Ident
+        && tokens[next + 2].kind == TokenKind.LParen
+        && tokens[next + 3].kind == TokenKind.Ident {
+        let _ = locals.insert(tokens[next + 3].text.clone())
+    }
+}
+
+/// Collects parameter names and `let` binding names within a function or test body.
+priv fn collect_body_locals(params: Vec<Param>, tokens: Vec<Token>, body_start: u64, body_end: u64) -> Set<str> {
+    let locals: Set<str> = Set.new()
+    for p in params {
+        if !p.name.is_empty() {
+            let _ = locals.insert(p.name.clone())
+        }
+    }
+    let limit = if body_end > tokens.len() { tokens.len() } else { body_end }
+    let i = body_start
+    while i < limit {
+        if is_kw(tokens, i, "let") {
+            collect_let_binding_names(tokens, i, limit, mut locals)
+        }
+        i += 1
+    }
+    locals
+}
+
+/// Builds per-body local/parameter scopes for all `Item.Fn` and `Item.Test` bodies in `ast`.
+priv fn collect_body_scopes(ast: FileAst) -> Vec<BodyScope> {
+    let scopes: Vec<BodyScope> = []
+    for item in ast.items {
+        match item {
+            .Fn(f) => {
+                if f.has_body && f.body_tok_end > f.body_tok_start {
+                    scopes.push(BodyScope {
+                        start: f.body_tok_start
+                        end: f.body_tok_end
+                        locals: collect_body_locals(f.params, ast.tokens, f.body_tok_start, f.body_tok_end)
+                    })
+                }
+            }
+            .Test(t) => {
+                if t.body_tok_end > t.body_tok_start {
+                    scopes.push(BodyScope {
+                        start: t.body_tok_start
+                        end: t.body_tok_end
+                        locals: collect_body_locals(t.params, ast.tokens, t.body_tok_start, t.body_tok_end)
+                    })
+                }
+            }
+            .Decl(_) => ()
+        }
+    }
+    scopes
+}
+
+/// Returns true if `root` is a bound parameter or `let` local in the body enclosing `pos`.
+priv fn is_bound_local_at(scopes: Vec<BodyScope>, pos: u64, root: str) -> bool {
+    for scope in scopes {
+        if pos >= scope.start && pos < scope.end {
+            return scope.locals.contains(root)
+        }
+    }
+    false
+}
+
 /// Checks `ON501` (`boundary_violation`) against all matching `[[boundaries]]` rules.
 priv fn check_on501(ast: FileAst, cfg: Config, mut findings: Vec<Finding>) {
     let active_rules = active_boundary_rules(cfg.boundaries, ast.path)
@@ -120,6 +219,7 @@ priv fn check_on501(ast: FileAst, cfg: Config, mut findings: Vec<Finding>) {
         return
     }
 
+    let scopes = collect_body_scopes(ast)
     let tokens = ast.tokens
     let pos: u64 = 0
     while pos < tokens.len() && tokens[pos].kind != TokenKind.Eof {
@@ -133,10 +233,14 @@ priv fn check_on501(ast: FileAst, cfg: Config, mut findings: Vec<Finding>) {
 
         let preceded_by_dot = pos > 0 && tokens[pos - 1].kind == TokenKind.Dot
         if !preceded_by_dot && tokens[pos].kind == TokenKind.Ident && tok_kind(tokens, pos + 1) == TokenKind.Dot && tok_kind(tokens, pos + 2) == TokenKind.Ident {
+            let chain_start = pos
+            let root = tokens[pos].text
             let start_span = tokens[pos].span
             let (path, end_span) = read_dotted_chain(tokens, mut pos)
-            let span = merge_span(start_span, end_span)
-            report_boundary_violations(ast, active_rules, path, span, mut findings)
+            if !is_bound_local_at(scopes, chain_start, root) {
+                let span = merge_span(start_span, end_span)
+                report_boundary_violations(ast, active_rules, path, span, mut findings)
+            }
             continue
         }
 
@@ -144,16 +248,47 @@ priv fn check_on501(ast: FileAst, cfg: Config, mut findings: Vec<Finding>) {
     }
 }
 
-/// Returns true if tokens at `brace_idx` open a closure starting with `mut <ident> =>` or `<ident> =>`.
+/// Scans a closure parameter type annotation starting after `:` for a top-level `=>`.
+priv fn has_typed_closure_arrow(tokens: Vec<Token>, start: u64, limit: u64) -> bool {
+    let p = start
+    let depth: u64 = 0
+    while p < limit {
+        let tk = tokens[p].kind
+        if tk == TokenKind.FatArrow && depth == 0 {
+            return true
+        }
+        if tk == TokenKind.Lt || tk == TokenKind.LParen || tk == TokenKind.LBracket {
+            depth += 1
+        } else if tk == TokenKind.Gt || tk == TokenKind.RParen || tk == TokenKind.RBracket {
+            if depth > 0 { depth -= 1 }
+        } else if tk == TokenKind.LBrace || tk == TokenKind.RBrace || tk == TokenKind.Semi || tk == TokenKind.Eof {
+            return false
+        }
+        p += 1
+    }
+    false
+}
+
+/// Returns true if tokens at `brace_idx` open a closure starting with `[mut|move] <ident> [: Type] =>`.
 priv fn is_param_closure_brace(tokens: Vec<Token>, brace_idx: u64, limit: u64) -> bool {
     if brace_idx >= limit || tok_kind(tokens, brace_idx) != TokenKind.LBrace {
         return false
     }
     let p = brace_idx + 1
-    if is_kw(tokens, p, "mut") {
-        return p + 2 < limit && tok_kind(tokens, p + 1) == TokenKind.Ident && tok_kind(tokens, p + 2) == TokenKind.FatArrow
+    if is_kw(tokens, p, "mut") || is_kw(tokens, p, "move") {
+        p += 1
     }
-    p + 1 < limit && tok_kind(tokens, p) == TokenKind.Ident && tok_kind(tokens, p + 1) == TokenKind.FatArrow
+    if p >= limit || tok_kind(tokens, p) != TokenKind.Ident {
+        return false
+    }
+    p += 1
+    if p < limit && tok_kind(tokens, p) == TokenKind.FatArrow {
+        return true
+    }
+    if p >= limit || tok_kind(tokens, p) != TokenKind.Colon {
+        return false
+    }
+    has_typed_closure_arrow(tokens, p + 1, limit)
 }
 
 /// Locates a `{ ... }` closure body immediately following a call name (either `{ ... }`, `(...) { ... }`, or `(... { ... })`).
@@ -187,6 +322,7 @@ priv fn is_blocking_lock_path(path: str) -> bool {
     path == "std.tasks.sleep"
         || path == "Channel.send"
         || path == "Channel.recv"
+        || path == "std.sys.write_text"
         || path.starts_with("std.sys.Net.")
         || path.starts_with("std.sys.Fs.")
 }
@@ -252,6 +388,29 @@ priv fn emit_blocking_finding(
     })
 }
 
+/// Advances past an optional `<...>` generic argument list if balanced before `limit`.
+priv fn skip_optional_generics(tokens: Vec<Token>, pos: u64, limit: u64) -> u64 {
+    if pos >= limit || tokens[pos].kind != TokenKind.Lt {
+        return pos
+    }
+    let depth: u64 = 1
+    let k = pos + 1
+    while k < limit && depth > 0 {
+        let tk = tokens[k].kind
+        if tk == TokenKind.Lt {
+            depth += 1
+        } else if tk == TokenKind.Gt {
+            depth -= 1
+        } else if tk == TokenKind.Shr {
+            depth = if depth >= 2 { depth - 2 } else { 0 }
+        } else if tk == TokenKind.Semi || tk == TokenKind.LBrace || tk == TokenKind.RBrace {
+            return pos
+        }
+        k += 1
+    }
+    if depth == 0 { k } else { pos }
+}
+
 /// Scans tokens inside `[scan_start, scan_end)` for blocking calls inside a lock (`ON502`) or `defer`/`errdefer` (`ON503`).
 priv fn scan_range_for_blocking(
     ast: FileAst
@@ -277,9 +436,11 @@ priv fn scan_range_for_blocking(
             let start_span = tokens[j].span
             let (path, end_span) = read_dotted_chain(tokens, mut j)
             let span = merge_span(start_span, end_span)
-            if is_blocking_path(path, is_defer) {
+            let after_generics = skip_optional_generics(tokens, j, scan_end)
+            let is_call = after_generics < scan_end && tokens[after_generics].kind == TokenKind.LParen
+            if is_call && is_blocking_path(path, is_defer) {
                 emit_blocking_finding(ast, item_name, is_defer, defer_kw, span, path, mut findings)
-            } else if j < scan_end && tokens[j].kind == TokenKind.LParen {
+            } else if is_call {
                 let seg: view str = last_path_segment(path)
                 if seg == "send" || seg == "recv" {
                     emit_blocking_finding(ast, item_name, is_defer, defer_kw, span, ".$seg(...)", mut findings)
@@ -292,6 +453,25 @@ priv fn scan_range_for_blocking(
     }
 }
 
+/// Locates the opening `{` of a mutex lock closure at token index `i`, if any.
+priv fn find_lock_closure_brace(tokens: Vec<Token>, i: u64, limit: u64) -> Option<u64> {
+    if tokens[i].kind == TokenKind.Dot && is_kw(tokens, i + 1, "with_mutex") {
+        return find_call_closure_brace(tokens, i + 2, limit)
+    }
+    if is_kw(tokens, i, "Mutex") && tok_kind(tokens, i + 1) == TokenKind.Dot && is_kw(tokens, i + 2, "with") {
+        return find_call_closure_brace(tokens, i + 3, limit)
+    }
+    if tokens[i].kind == TokenKind.Dot && is_kw(tokens, i + 1, "with") {
+        let .Some(candidate) = find_call_closure_brace(tokens, i + 2, limit) else {
+            return .None
+        }
+        if is_param_closure_brace(tokens, candidate, limit) {
+            return .Some(candidate)
+        }
+    }
+    .None
+}
+
 /// Checks a single function or test body for `ON502` (`blocking_in_lock`).
 priv fn check_on502_body(ast: FileAst, item_name: str, body_start: u64, body_end: u64, mut findings: Vec<Finding>) {
     if body_end <= body_start + 2 {
@@ -301,23 +481,13 @@ priv fn check_on502_body(ast: FileAst, item_name: str, body_start: u64, body_end
     let limit = body_end - 1
     let i = body_start + 1
     while i < limit {
-        let brace_opt: Option<u64> = .None
-        if tokens[i].kind == TokenKind.Dot && is_kw(tokens, i + 1, "with_mutex") {
-            brace_opt = find_call_closure_brace(tokens, i + 2, limit)
-        } else if is_kw(tokens, i, "Mutex") && tok_kind(tokens, i + 1) == TokenKind.Dot && is_kw(tokens, i + 2, "with") {
-            brace_opt = find_call_closure_brace(tokens, i + 3, limit)
-        } else if tokens[i].kind == TokenKind.Dot && is_kw(tokens, i + 1, "with") && is_param_closure_brace(tokens, i + 2, limit) {
-            brace_opt = .Some(i + 2)
-        }
-
-        if brace_opt is .Some(open_b) {
+        if find_lock_closure_brace(tokens, i, limit) is .Some(open_b) {
             let close_b = find_matching_brace(tokens, open_b)
             let scan_end = if close_b < limit { close_b } else { limit }
             scan_range_for_blocking(ast, item_name, false, "", open_b + 1, scan_end, mut findings)
             i = if close_b < limit { close_b + 1 } else { limit }
             continue
         }
-
         i += 1
     }
 }

@@ -93,6 +93,24 @@ pub fn compute(x: u64) -> u64 {
     assert findings.is_empty()
 }
 
+test "ON501 negative: shadowed parameter and let local do not trigger boundary violation" {
+    let src = """
+namespace domain.parser
+
+pub fn parse(sql: str) -> u64 {
+    sql.len()
+}
+
+pub fn local_shadow() -> u64 {
+    let http = "https://example.com"
+    http.len()
+}
+"""
+    let ast = parse_file("src/domain/parser.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, make_boundary_config()), "ON501")
+    assert findings.is_empty()
+}
+
 // =========================================================================
 // ON502 — blocking_in_lock
 // =========================================================================
@@ -172,6 +190,43 @@ pub fn good_snapshot(shared: Shared<State>, ch: Channel<u64>) {
     assert findings.is_empty()
 }
 
+test "ON502 positive: m.with() and m.with({...}) with typed closure param and std.sys.write_text" {
+    let src = """
+namespace app
+
+pub fn bad_typed_with(m: Mutex<State>) {
+    m.with() { mut v: State =>
+        let _ = std.sys.write_text("a", "b")
+    }
+    m.with({ mut v: State =>
+        let _ = std.sys.write_text("c", "d")
+    })
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    assert findings.len() == 2
+    assert findings[0].span.start_line == 5
+    assert findings[1].span.start_line == 8
+}
+
+test "ON502 negative: non-call Option<std.sys.Net.Socket> type annotation inside lock does not trigger" {
+    let src = """
+namespace app
+
+pub fn good_lock_type(m: Mutex<State>) {
+    m.with { mut v: State =>
+        let sock: Option<std.sys.Net.Socket> = .None
+        let _ = sock
+        let _ = v
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON502")
+    assert findings.is_empty()
+}
+
 // =========================================================================
 // ON503 — blocking_in_defer
 // =========================================================================
@@ -238,6 +293,23 @@ pub fn good_try_defer(ch: Channel<u64>) {
         let _ = ch.try_recv()
     }
     ch.send(2)
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = findings_with_code(check_arch_safety_rules(ast, default_config()), "ON503")
+    assert findings.is_empty()
+}
+
+test "ON503 negative: catch error variant std.sys.Net.Timeout inside defer does not trigger" {
+    let src = """
+namespace app
+
+pub fn good_defer_catch(sock: u64) {
+    defer {
+        let _ = std.sys.Net.close_quiet(sock) catch {
+            std.sys.Net.Timeout => ()
+        }
+    }
 }
 """
     let ast = parse_file("src/app.blood", src)

@@ -22,9 +22,9 @@ pub fn load_config(p: str) -> str needs { std.sys.Host } fails { std.sys.IoError
     assert !findings[0].hint.is_empty()
 }
 
-test "ON401 flags bare Host need and non-main names containing main" {
+test "ON401 flags bare Host in std.sys, sys.Host in std, and non-main names containing main" {
     let src = """
-namespace app
+namespace std.sys
 
 priv fn helper() needs { Host } {
     ()
@@ -43,6 +43,32 @@ priv fn run_main() needs { std.sys.Host } {
     assert findings[1].code == "ON401"
     assert findings[1].symbol == "run_main"
     assert findings[1].span.start_line == 7
+
+    let std_src = """
+namespace std
+
+priv fn std_helper() needs { sys.Host } {
+    ()
+}
+"""
+    let std_ast = parse_file("src/std_helper.blood", std_src)
+    let std_findings = check_effect_rules(std_ast)
+    assert std_findings.len() == 1
+    assert std_findings[0].code == "ON401"
+    assert std_findings[0].symbol == "std_helper"
+}
+
+test "ON401 ignores user-defined Host service in non-std.sys namespace" {
+    let src = """
+namespace ssh
+
+pub fn connect() needs { Host } {
+    ()
+}
+"""
+    let ast = parse_file("src/ssh.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.is_empty()
 }
 
 test "ON401 allows main and dotted main with std.sys.Host" {
@@ -97,9 +123,9 @@ pub fn greet() needs { std.os.Libc } fails { std.os.Errno } {
     assert !findings[0].hint.is_empty()
 }
 
-test "ON402 flags bare Libc need alongside other services" {
+test "ON402 flags bare Libc need in std.os alongside other services" {
     let src = """
-namespace app
+namespace std.os
 
 priv fn raw_write() needs { std.sys.Fs, Libc } {
     ()
@@ -111,6 +137,19 @@ priv fn raw_write() needs { std.sys.Fs, Libc } {
     assert findings[0].code == "ON402"
     assert findings[0].symbol == "raw_write"
     assert findings[0].span.start_line == 3
+}
+
+test "ON402 ignores user-defined Libc service in non-std.os namespace" {
+    let src = """
+namespace mylib
+
+pub fn wrap() needs { Libc } {
+    ()
+}
+"""
+    let ast = parse_file("src/mylib.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.is_empty()
 }
 
 test "ON402 allows @c_fn, @extern, and @export functions with std.os.Libc" {
@@ -237,6 +276,21 @@ test "body mention is not a provide layer" {
 }
 """
     let ast = parse_file("src/integration_tests.blood", src)
+    let findings = check_effect_rules(ast)
+    assert findings.is_empty()
+}
+
+test "ON402 skips extern fn and extern service members" {
+    let src = """
+namespace ffi
+
+extern fn raw_write(fd: i32) -> i32 needs { std.os.Libc }
+
+extern service SysRaw {
+    fn raw_read(fd: i32) -> i32 needs { std.os.Libc }
+}
+"""
+    let ast = parse_file("src/ffi.blood", src)
     let findings = check_effect_rules(ast)
     assert findings.is_empty()
 }

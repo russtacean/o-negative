@@ -129,6 +129,7 @@ priv fn pipeline_diff_a_src() -> str {
     let out: str = """
 namespace diff_demo
 
+// oneg: allow(ON304) -- legacy bare helper in unchanged file
 fn bare_in_unchanged(x: u64) -> u64 {
     x + 1
 }
@@ -239,7 +240,8 @@ test "pipeline: --diff indexes unchanged files for cross-file ON103 while exclud
     let _ = changed.insert("b.blood")
 
     let cfg = default_config()
-    let (findings, _) = check_sources([ast_a, ast_b], cfg, .Some(changed))
+    let (findings, suppressed) = check_sources([ast_a, ast_b], cfg, .Some(changed))
+    assert suppressed == 0
 
     let saw_on103 = false
     for f in findings {
@@ -303,4 +305,46 @@ test "pipeline: suppression, per-file-ignores, deny promotion, truncation, and v
     assert first.field("code")?.as_str()? == "ON303"
     assert first.field("severity")?.as_str()? == "warn"
     assert second.field("severity")?.as_str()? == "advice"
+}
+
+test "pipeline: ON202 blanket_suppression, ON203 unused_suppression, and strict mode on advice-only" {
+    let sup_src = """
+namespace sup_demo
+
+// oneg: allow -- too broad
+pub fn broad_suppressed(x: u64) -> u64 {
+    x + 1
+}
+
+// oneg: allow(ON101) -- never triggers here
+pub fn unused_suppressed(x: u64) -> u64 {
+    x + 2
+}
+"""
+    let (sup_findings, _) = check_sources([parse_file("src/sup.blood", sup_src)], default_config(), .None)
+    let sup_codes = pipeline_finding_codes(sup_findings)
+    assert sup_codes.contains("ON202")
+    assert sup_codes.contains("ON203")
+
+    let advice_src = """
+namespace advice_demo
+
+pub fn clear_only(mut s: str) {
+    s.clear()
+}
+"""
+    let (advice_findings, suppressed) = check_sources([parse_file("src/advice.blood", advice_src)], default_config(), .None)
+    assert suppressed == 0
+    assert advice_findings.len() == 1
+    assert advice_findings[0].severity == Severity.Advice
+
+    let (_, relaxed_summary, relaxed_ok) = build_report_state(advice_findings, 1, 0, 50, false)
+    assert relaxed_ok
+    assert relaxed_summary.warnings == 0
+    assert relaxed_summary.advice == 1
+
+    let (_, strict_summary, strict_ok) = build_report_state(advice_findings, 1, 0, 50, true)
+    assert !strict_ok
+    assert strict_summary.warnings == 0
+    assert strict_summary.advice == 1
 }

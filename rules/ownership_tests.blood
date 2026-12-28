@@ -137,6 +137,26 @@ test "removes cloned keys" {
     assert hits[1].span.start_line == 6
 }
 
+test "ON302 flags clone on lookup, get_view, get, and get_cloned" {
+    let src = """
+namespace sample
+
+priv fn read_entries(m: Map<str, u64>, k: str) {
+    let _ = m.lookup(k.clone())
+    let _ = m.get_view(k.clone())
+    let _ = m.get(k.clone())
+    let _ = m.get_cloned(k.clone())
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON302")
+    assert hits.len() == 4
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert hits[1].span.start_line == 5
+    assert hits[2].span.start_line == 6
+    assert hits[3].span.start_line == 7
+}
+
 test "ON302 ignores borrowed keys without clone" {
     let src = """
 namespace sample
@@ -195,6 +215,21 @@ test "clears string" {
     assert hits[0].severity == Severity.Advice
     assert hits[0].span.start_line == 5
     assert hits[0].symbol == "clears string"
+}
+
+test "ON303 flags qualified std.text.clear call" {
+    let src = """
+namespace sample
+
+priv fn reset_qualified(mut s: str) {
+    std.text.clear(mut s)
+}
+"""
+    let hits = filter_code(run_ownership(src), "ON303")
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Advice
+    assert hits[0].span.start_line == 4
+    assert hits[0].hint.contains("std.text.clear")
 }
 
 test "ON303 ignores Bytes.clear and Vec.clear" {
