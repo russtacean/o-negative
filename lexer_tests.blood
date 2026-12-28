@@ -1,0 +1,232 @@
+namespace oneg
+
+test "lex empty input and line counting" {
+    let empty = lex("")
+    assert empty.tokens.len() == 1
+    assert empty.tokens[0].kind == TokenKind.Eof
+    assert empty.tokens[0].span == Span { start_line: 1, start_col: 1, end_line: 1, end_col: 1 }
+    assert empty.comments.is_empty()
+    assert empty.line_count == 0
+
+    let one_line = lex("x")
+    assert one_line.line_count == 1
+    assert one_line.tokens.len() == 2
+
+    let trailing_nl = lex("x\n")
+    assert trailing_nl.line_count == 1
+    assert trailing_nl.tokens[1].kind == TokenKind.Eof
+    assert trailing_nl.tokens[1].span.start_line == 2
+    assert trailing_nl.tokens[1].span.start_col == 1
+
+    let crlf = lex("a\r\nb\r\nc")
+    assert crlf.line_count == 3
+    assert crlf.tokens.len() == 4
+    assert crlf.tokens[0].span == Span { start_line: 1, start_col: 1, end_line: 1, end_col: 2 }
+    assert crlf.tokens[1].span == Span { start_line: 2, start_col: 1, end_line: 2, end_col: 2 }
+    assert crlf.tokens[2].span == Span { start_line: 3, start_col: 1, end_line: 3, end_col: 2 }
+}
+
+test "lex identifiers, keywords, and raw identifiers" {
+    let res = lex("pub fn r#region r#test r#match _foo bar_2 r")
+    assert res.tokens.len() == 9
+    assert res.tokens[0].kind == TokenKind.Ident
+    assert res.tokens[0].text == "pub"
+    assert res.tokens[1].text == "fn"
+    assert res.tokens[2].kind == TokenKind.Ident
+    assert res.tokens[2].text == "r#region"
+    assert res.tokens[3].kind == TokenKind.Ident
+    assert res.tokens[3].text == "r#test"
+    assert res.tokens[4].kind == TokenKind.Ident
+    assert res.tokens[4].text == "r#match"
+    assert res.tokens[5].text == "_foo"
+    assert res.tokens[6].text == "bar_2"
+    assert res.tokens[7].text == "r"
+    assert res.tokens[8].kind == TokenKind.Eof
+}
+
+test "lex line comments and doc comments with exact spans" {
+    let src = "/// Doc line\n// regular comment\n//// quad slash\nlet x = 1 // inline\n"
+    let res = lex(src)
+    assert res.comments.len() == 4
+
+    assert res.comments[0].is_doc
+    assert res.comments[0].text == "Doc line"
+    assert res.comments[0].span == Span { start_line: 1, start_col: 1, end_line: 1, end_col: 13 }
+
+    assert !res.comments[1].is_doc
+    assert res.comments[1].text == "regular comment"
+    assert res.comments[1].span == Span { start_line: 2, start_col: 1, end_line: 2, end_col: 19 }
+
+    assert !res.comments[2].is_doc
+    assert res.comments[2].text == "// quad slash"
+    assert res.comments[2].span == Span { start_line: 3, start_col: 1, end_line: 3, end_col: 16 }
+
+    assert !res.comments[3].is_doc
+    assert res.comments[3].text == "inline"
+    assert res.comments[3].span == Span { start_line: 4, start_col: 11, end_line: 4, end_col: 20 }
+
+    assert res.tokens.len() == 5
+    assert res.tokens[0].text == "let"
+    assert res.tokens[1].text == "x"
+    assert res.tokens[2].kind == TokenKind.Eq
+    assert res.tokens[3].kind == TokenKind.IntLit
+    assert res.tokens[4].kind == TokenKind.Eof
+}
+
+test "lex numbers, ranges, floats, radices, and suffixes" {
+    let res = lex("0..n 1..=10 3.14 16_777_216 0xff_u64 0b1010_0101 0o755 1e-5 2.5f64 42.to_u64()")
+    assert res.tokens[0].kind == TokenKind.IntLit
+    assert res.tokens[0].text == "0"
+    assert res.tokens[1].kind == TokenKind.DotDot
+    assert res.tokens[1].text == ".."
+    assert res.tokens[2].kind == TokenKind.Ident
+    assert res.tokens[2].text == "n"
+
+    assert res.tokens[3].kind == TokenKind.IntLit
+    assert res.tokens[3].text == "1"
+    assert res.tokens[4].kind == TokenKind.DotDotEq
+    assert res.tokens[4].text == "..="
+    assert res.tokens[5].kind == TokenKind.IntLit
+    assert res.tokens[5].text == "10"
+
+    assert res.tokens[6].kind == TokenKind.FloatLit
+    assert res.tokens[6].text == "3.14"
+
+    assert res.tokens[7].kind == TokenKind.IntLit
+    assert res.tokens[7].text == "16_777_216"
+
+    assert res.tokens[8].kind == TokenKind.IntLit
+    assert res.tokens[8].text == "0xff_u64"
+
+    assert res.tokens[9].kind == TokenKind.IntLit
+    assert res.tokens[9].text == "0b1010_0101"
+
+    assert res.tokens[10].kind == TokenKind.IntLit
+    assert res.tokens[10].text == "0o755"
+
+    assert res.tokens[11].kind == TokenKind.FloatLit
+    assert res.tokens[11].text == "1e-5"
+
+    assert res.tokens[12].kind == TokenKind.FloatLit
+    assert res.tokens[12].text == "2.5f64"
+
+    assert res.tokens[13].kind == TokenKind.IntLit
+    assert res.tokens[13].text == "42"
+    assert res.tokens[14].kind == TokenKind.Dot
+    assert res.tokens[15].kind == TokenKind.Ident
+    assert res.tokens[15].text == "to_u64"
+}
+
+test "lex strings: regular, escapes, interpolation, raw, multiline, byte, char" {
+    let regular = lex(r#""hello \"world\" \\" "hi ${f("a")}" "brace ${c == '}'}""#)
+    assert regular.tokens.len() == 4
+    assert regular.tokens[0].kind == TokenKind.StrLit
+    assert regular.tokens[0].text == r#""hello \"world\" \\""#
+    assert regular.tokens[1].kind == TokenKind.StrLit
+    assert regular.tokens[1].text == r#""hi ${f("a")}""#
+    assert regular.tokens[2].kind == TokenKind.StrLit
+    assert regular.tokens[2].text == r#""brace ${c == '}'}""#
+
+    let raw_s = lex(r##"r"a\nb" r#"say "hi""# b"abc\x00""##)
+    assert raw_s.tokens.len() == 4
+    assert raw_s.tokens[0].kind == TokenKind.StrLit
+    assert raw_s.tokens[0].text == r#"r"a\nb""#
+    assert raw_s.tokens[1].kind == TokenKind.StrLit
+    assert raw_s.tokens[1].text == r##"r#"say "hi""#"##
+    assert raw_s.tokens[2].kind == TokenKind.StrLit
+    assert raw_s.tokens[2].text == r#"b"abc\x00""#
+
+    let multi = lex("\"\"\"line 1\nline 2\"\"\" next")
+    assert multi.tokens.len() == 3
+    assert multi.tokens[0].kind == TokenKind.StrLit
+    assert multi.tokens[0].span == Span { start_line: 1, start_col: 1, end_line: 2, end_col: 10 }
+    assert multi.tokens[1].kind == TokenKind.Ident
+    assert multi.tokens[1].text == "next"
+
+    let chars = lex(r"'a' '\n' '\'' '\\'")
+    assert chars.tokens.len() == 5
+    assert chars.tokens[0].kind == TokenKind.CharLit
+    assert chars.tokens[0].text == "'a'"
+    assert chars.tokens[1].kind == TokenKind.CharLit
+    assert chars.tokens[1].text == r"'\n'"
+    assert chars.tokens[2].kind == TokenKind.CharLit
+    assert chars.tokens[2].text == r"'\''"
+    assert chars.tokens[3].kind == TokenKind.CharLit
+    assert chars.tokens[3].text == r"'\\'"
+}
+
+test "lex all delimiters and multi-char operators" {
+    let src = "( ) { } [ ] , : ; . .. ..= -> => ? ?? @ = == ! != < <= > >= & && | || + - * / % ^ ~ << >> += -= *= /= %= &= |= ^= <<= >>="
+    let res = lex(src)
+    let expected: Vec<TokenKind> = [
+        .LParen, .RParen, .LBrace, .RBrace, .LBracket, .RBracket,
+        .Comma, .Colon, .Semi, .Dot, .DotDot, .DotDotEq,
+        .Arrow, .FatArrow, .Question, .QuestionQuestion, .At,
+        .Eq, .EqEq, .Bang, .BangEq, .Lt, .LtEq, .Gt, .GtEq,
+        .Amp, .AmpAmp, .Pipe, .PipePipe,
+        .Plus, .Minus, .Star, .Slash, .Percent, .Caret, .Tilde,
+        .Shl, .Shr,
+        .AssignOp, .AssignOp, .AssignOp, .AssignOp, .AssignOp,
+        .AssignOp, .AssignOp, .AssignOp, .AssignOp, .AssignOp,
+        .Eof
+    ]
+    assert res.tokens.len() == expected.len()
+    let i: u64 = 0
+    while i < expected.len() {
+        assert res.tokens[i].kind == expected[i]
+        i += 1
+    }
+}
+
+test "lex realistic Blood function snippet with spans" {
+    let src = "/// Adds one.\npriv fn inc(x: u64) -> u64 {\n    x + 1\n}\n"
+    let res = lex(src)
+    assert res.line_count == 4
+    assert res.comments.len() == 1
+    assert res.comments[0].is_doc
+    assert res.comments[0].text == "Adds one."
+
+    let kinds: Vec<TokenKind> = [
+        .Ident, .Ident, .Ident, .LParen, .Ident, .Colon, .Ident, .RParen,
+        .Arrow, .Ident, .LBrace,
+        .Ident, .Plus, .IntLit,
+        .RBrace, .Eof
+    ]
+    assert res.tokens.len() == kinds.len()
+    let i: u64 = 0
+    while i < kinds.len() {
+        assert res.tokens[i].kind == kinds[i]
+        i += 1
+    }
+    assert res.tokens[0].text == "priv"
+    assert res.tokens[0].span == Span { start_line: 2, start_col: 1, end_line: 2, end_col: 5 }
+    assert res.tokens[2].text == "inc"
+    assert res.tokens[2].span == Span { start_line: 2, start_col: 9, end_line: 2, end_col: 12 }
+    assert res.tokens[8].text == "->"
+    assert res.tokens[8].span == Span { start_line: 2, start_col: 21, end_line: 2, end_col: 23 }
+    assert res.tokens[11].text == "x"
+    assert res.tokens[11].span == Span { start_line: 3, start_col: 5, end_line: 3, end_col: 6 }
+    assert res.tokens[14].kind == TokenKind.RBrace
+    assert res.tokens[14].span == Span { start_line: 4, start_col: 1, end_line: 4, end_col: 2 }
+}
+
+test "lex UTF-8, nested interpolation, empty comments, and unknown tokens" {
+    let src = "///\n//\n"
+    src.push(r#""café ${f("a ${g("b")}")}" § x"#)
+    let res = lex(src)
+    assert res.comments.len() == 2
+    assert res.comments[0].is_doc
+    assert res.comments[0].text == ""
+    assert !res.comments[1].is_doc
+    assert res.comments[1].text == ""
+
+    assert res.tokens.len() == 4
+    assert res.tokens[0].kind == TokenKind.StrLit
+    assert res.tokens[0].span.start_line == 3
+    assert res.tokens[0].span.start_col == 1
+    assert res.tokens[1].kind == TokenKind.Unknown
+    assert res.tokens[1].text == "§"
+    assert res.tokens[2].kind == TokenKind.Ident
+    assert res.tokens[2].text == "x"
+    assert res.tokens[3].kind == TokenKind.Eof
+}
