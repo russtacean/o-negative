@@ -1,0 +1,306 @@
+namespace oneg
+
+priv fn pipeline_finding_codes(findings: Vec<Finding>) -> Set<str> {
+    let codes: Set<str> = Set.new()
+    for f in findings {
+        let _ = codes.insert(f.code.clone())
+    }
+    codes
+}
+
+priv fn pipeline_has_finding(findings: Vec<Finding>, file: str, code: str) -> bool {
+    for f in findings {
+        if f.file == file && f.code == code {
+            return true
+        }
+    }
+    false
+}
+
+priv fn pipeline_duplicate_body_snippet() -> str {
+    """
+    let s1 = a + b
+    let s2 = b + c
+    let s3 = s1 * s2
+    let s4 = s3 + a + b + c
+    let s5 = s4 * 2 + s1 - s2
+    let s6 = s5 + s3 + s4
+    let s7 = s6 * 3 + s5 - s1
+    s7 + s6 + s5 + s4
+"""
+}
+
+priv fn pipeline_domain_order_src() -> str {
+    let dup = pipeline_duplicate_body_snippet()
+    let out: str = """
+namespace domain
+
+pub fn deep_order_check(a: bool, b: bool, c: bool, d: bool, e: bool, f: bool) -> u64 {
+    if a {
+        if b {
+            if c {
+                if d {
+                    if e {
+                        if f {
+                            return 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+pub fn compute_order_total(a: u64, b: u64, c: u64) -> u64 {
+"""
+    out.push(dup)
+    out.push("""
+}
+
+pub fn load_from_disk(p: str) -> str needs { std.sys.Host } {
+    std.sys.Fs.read_text(p)
+}
+
+pub fn raw_os_call() needs { std.os.Libc } {
+    let _ = 1
+}
+
+pub fn locked_and_deferred(shared: u64, chan: u64, done: u64) {
+    shared.with_mutex { state =>
+        std.tasks.sleep(10)
+        let _ = state
+    }
+    defer chan.send(done)
+}
+""")
+    out
+}
+
+priv fn pipeline_app_copy_src() -> str {
+    let dup = pipeline_duplicate_body_snippet()
+    let out: str = """
+namespace app
+
+// oneg: allow(ON304)
+fn bare_without_reason(x: u64) -> u64 {
+    x + 1
+}
+
+fn bare_helper(x: u64) -> u64 {
+    x + 2
+}
+
+pub fn compute_copy_total(x: u64, y: u64, z: u64) -> u64 {
+"""
+    out.push(dup)
+    out.push("""
+}
+
+pub fn ownership_triggers(mut s: str, m: Map<str, u64>, k: str) -> bool {
+    let part = s[0..2]
+    let _ = part
+    s.clear()
+    m.contains(k.clone())
+}
+""")
+    out
+}
+
+priv fn pipeline_app_tests_src() -> str {
+    """
+namespace app
+
+test "triggers safety and effect test rules" {
+    let p = "/tmp/oneg_pipeline_fixture.txt"
+    let _ = p
+    let _ = verify.simulate(cfg)
+    assert true
+    std.tasks.sleep(25)
+    provide { std.sys.Host } {
+        let _ = 1
+    }
+}
+"""
+}
+
+priv fn pipeline_diff_a_src() -> str {
+    let dup = pipeline_duplicate_body_snippet()
+    let out: str = """
+namespace diff_demo
+
+fn bare_in_unchanged(x: u64) -> u64 {
+    x + 1
+}
+
+pub fn calc_a(a: u64, b: u64, c: u64) -> u64 {
+"""
+    out.push(dup)
+    out.push("}\n")
+    out
+}
+
+priv fn pipeline_diff_b_src() -> str {
+    let dup = pipeline_duplicate_body_snippet()
+    let out: str = """
+namespace diff_demo
+
+pub fn calc_b(x: u64, y: u64, z: u64) -> u64 {
+"""
+    out.push(dup)
+    out.push("}\n")
+    out
+}
+
+priv fn pipeline_policy_main_src() -> str {
+    """
+namespace policy_demo
+
+// oneg: allow(ON304) -- legacy shim kept bare intentionally
+fn suppressed_bare(x: u64) -> u64 {
+    x + 1
+}
+
+pub fn clear_str(mut s: str) {
+    s.clear()
+}
+
+test "advice findings for sorting and truncation" {
+    std.tasks.sleep(15)
+    provide { std.sys.Host } {
+        assert 1 + 1 == 2
+    }
+}
+"""
+}
+
+priv fn pipeline_policy_ignored_test_src() -> str {
+    """
+namespace policy_demo
+
+test "ignored tmp path by per-file-ignores" {
+    let p = "/tmp/ignored_by_glob.txt"
+    assert p.len() > 0
+}
+"""
+}
+
+test "pipeline: multi-file check_sources triggers all five rule groups" {
+    let asts: Vec<FileAst> = [
+        parse_file("src/domain/order.blood", pipeline_domain_order_src())
+        parse_file("src/app/copy.blood", pipeline_app_copy_src())
+        parse_file("src/app/app_tests.blood", pipeline_app_tests_src())
+    ]
+
+    let cfg = default_config()
+    cfg.boundaries.push(BoundaryRule {
+        from_pattern: "src/domain/*.blood"
+        forbid: ["std.sys.Fs"]
+        reason: "domain layer must stay pure and I/O-free"
+    })
+
+    let (findings, suppressed) = check_sources(asts, cfg, .None)
+    assert suppressed == 1
+
+    let codes = pipeline_finding_codes(findings)
+    let expected: Vec<str> = [
+        "ON101"
+        "ON102"
+        "ON103"
+        "ON201"
+        "ON204"
+        "ON205"
+        "ON206"
+        "ON207"
+        "ON301"
+        "ON302"
+        "ON303"
+        "ON304"
+        "ON401"
+        "ON402"
+        "ON403"
+        "ON501"
+        "ON502"
+        "ON503"
+    ]
+    for code in expected {
+        assert codes.contains(code)
+    }
+
+    assert pipeline_has_finding(findings, "src/domain/order.blood", "ON501")
+    assert pipeline_has_finding(findings, "src/app/copy.blood", "ON103")
+}
+
+test "pipeline: --diff indexes unchanged files for cross-file ON103 while excluding their findings" {
+    let ast_a = parse_file("a.blood", pipeline_diff_a_src())
+    let ast_b = parse_file("b.blood", pipeline_diff_b_src())
+
+    let changed: Set<str> = Set.new()
+    let _ = changed.insert("b.blood")
+
+    let cfg = default_config()
+    let (findings, _) = check_sources([ast_a, ast_b], cfg, .Some(changed))
+
+    let saw_on103 = false
+    for f in findings {
+        assert f.file == "b.blood"
+        if f.code == "ON103" {
+            assert f.message.contains("a.blood")
+            saw_on103 = true
+        }
+    }
+    assert saw_on103
+}
+
+test "pipeline: suppression, per-file-ignores, deny promotion, truncation, and valid JSON" {
+    let asts: Vec<FileAst> = [
+        parse_file("src/policy.blood", pipeline_policy_main_src())
+        parse_file("src/legacy_tests.blood", pipeline_policy_ignored_test_src())
+    ]
+
+    let cfg = default_config()
+    cfg.per_file_ignores.push(PerFileIgnore {
+        pattern: "*_tests.blood"
+        rules: ["ON204"]
+    })
+    cfg.deny.push("ON303")
+
+    let (all_findings, suppressed_count) = check_sources(asts, cfg, .None)
+    assert suppressed_count == 1
+    assert all_findings.len() == 3
+
+    let (emitted, summary, ok) = build_report_state(all_findings, 2, suppressed_count, 2, false)
+    assert !ok
+    assert summary.files == 2
+    assert summary.warnings == 1
+    assert summary.advice == 2
+    assert summary.suppressed == 1
+    assert summary.shown == 2
+    assert summary.truncated == 1
+    assert emitted.len() == 2
+    assert emitted[0].severity == Severity.Warn
+    assert emitted[0].code == "ON303"
+    assert emitted[1].severity == Severity.Advice
+
+    let json = format_json_report(emitted, summary, ok)
+    let raw = std.bytes.of_str(json)
+    let root = std.json.Cursor.new(raw)
+
+    assert root.field("schema_version")?.as_u64()? == 1
+    assert !root.field("ok")?.as_bool()?
+
+    let sum_c = root.field("summary")?
+    assert sum_c.field("files")?.as_u64()? == 2
+    assert sum_c.field("warnings")?.as_u64()? == 1
+    assert sum_c.field("advice")?.as_u64()? == 2
+    assert sum_c.field("suppressed")?.as_u64()? == 1
+    assert sum_c.field("shown")?.as_u64()? == 2
+    assert sum_c.field("truncated")?.as_u64()? == 1
+
+    let findings_c = root.field("findings")?
+    let first = findings_c.index(0)?
+    let second = findings_c.index(1)?
+    assert first.field("code")?.as_str()? == "ON303"
+    assert first.field("severity")?.as_str()? == "warn"
+    assert second.field("severity")?.as_str()? == "advice"
+}
