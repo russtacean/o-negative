@@ -1,0 +1,463 @@
+namespace oneg
+
+@derive(Copy, Eq)
+priv struct SafetyTokRange {
+    start: u64
+    end: u64
+}
+
+priv fn safety_is_stmt_end(tokens: Vec<Token>, prev_idx: u64, next_idx: u64, limit: u64) -> bool {
+    if next_idx >= limit || next_idx >= tokens.len() {
+        return true
+    }
+    let k = tokens[next_idx].kind
+    if k == TokenKind.RBrace || k == TokenKind.Semi || k == TokenKind.Comma || k == TokenKind.Eof {
+        return true
+    }
+    tokens[next_idx].span.start_line > tokens[prev_idx].span.end_line
+}
+
+priv fn safety_is_prev_dot(tokens: Vec<Token>, idx: u64, start: u64) -> bool {
+    idx > start && tokens[idx - 1].kind == TokenKind.Dot
+}
+
+priv fn safety_digit_val(b: u8, radix: u64) -> Option<u64> {
+    let v: u64 = if b >= 48 && b <= 57 {
+        (b - 48).to_u64()
+    } else if b >= 65 && b <= 70 {
+        (b - 55).to_u64()
+    } else if b >= 97 && b <= 102 {
+        (b - 87).to_u64()
+    } else {
+        return .None
+    }
+    if v < radix {
+        return .Some(v)
+    }
+    .None
+}
+
+priv fn safety_parse_int_lit(raw: str) -> Option<u64> {
+    let n = raw.len()
+    if n == 0 {
+        return .None
+    }
+    let radix: u64 = 10
+    let i: u64 = 0
+    if n >= 2 && raw.byte(0) == 48 {
+        let b1 = raw.byte(1)
+        if b1 == 120 || b1 == 88 {
+            radix = 16
+            i = 2
+        } else if b1 == 98 || b1 == 66 {
+            radix = 2
+            i = 2
+        } else if b1 == 111 || b1 == 79 {
+            radix = 8
+            i = 2
+        }
+    }
+    let val: u64 = 0
+    let has_digit = false
+    while i < n {
+        let b = raw.byte(i)
+        if b == 95 {
+            i += 1
+            continue
+        }
+        let .Some(d) = safety_digit_val(b, radix) else { break }
+        has_digit = true
+        if val > (std.u64.MAX - d) / radix {
+            val = std.u64.MAX
+        } else {
+            val = val * radix + d
+        }
+        i += 1
+    }
+    if has_digit {
+        return .Some(val)
+    }
+    .None
+}
+
+priv fn safety_check_on204(file: str, tokens: Vec<Token>, t: TestItem, mut out: Vec<Finding>) {
+    let i = t.body_tok_start
+    while i < t.body_tok_end && i < tokens.len() {
+        if tokens[i].kind == TokenKind.StrLit {
+            let unquoted = unquote_str_lit(tokens[i].text)
+            if unquoted.starts_with("/tmp/") {
+                out.push(Finding {
+                    code: "ON204"
+                    slug: "hardcoded_tmp_path"
+                    severity: .Warn
+                    file: file.clone()
+                    span: tokens[i].span
+                    symbol: t.name.clone()
+                    message: "test `${t.name}` uses hardcoded `/tmp/` path literal `$unquoted`"
+                    hint: "use `std.r#test.TempDir.with_prefix(...)` with `defer std.r#test.TempDir.close_quiet(move dir)`"
+                })
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn safety_is_try_verify_method(name: str) -> bool {
+    name == "try_explore"
+        || name == "try_liveness"
+        || name == "try_conform"
+        || name == "try_linearizable"
+}
+
+priv fn safety_match_verify_call(tokens: Vec<Token>, i: u64, limit: u64) -> Option<u64> {
+    if is_kw(tokens, i, "verify") && i + 3 < limit {
+        if tokens[i + 1].kind == TokenKind.Dot
+            && tokens[i + 2].kind == TokenKind.Ident
+            && (tokens[i + 2].text == "simulate" || tokens[i + 2].text == "campaign")
+            && tokens[i + 3].kind == TokenKind.LParen {
+            return .Some(i + 3)
+        }
+    }
+    if tokens[i].kind == TokenKind.Dot && i + 2 < limit {
+        if tokens[i + 1].kind == TokenKind.Ident
+            && safety_is_try_verify_method(tokens[i + 1].text)
+            && tokens[i + 2].kind == TokenKind.LParen {
+            return .Some(i + 2)
+        }
+    }
+    .None
+}
+
+priv fn safety_verify_call_label(tokens: Vec<Token>, i: u64) -> str {
+    if is_kw(tokens, i, "verify") {
+        return "verify.${tokens[i + 2].text}"
+    }
+    ".${tokens[i + 1].text}"
+}
+
+priv fn safety_chain_has_assert(tokens: Vec<Token>, start_idx: u64, limit: u64) -> bool {
+    let cur = start_idx
+    while cur < limit && cur < tokens.len() {
+        let k = tokens[cur].kind
+        if k == TokenKind.Question {
+            cur += 1
+            continue
+        }
+        if k != TokenKind.Dot {
+            break
+        }
+        if cur + 1 >= limit || tokens[cur + 1].kind != TokenKind.Ident {
+            break
+        }
+        let method = tokens[cur + 1].text
+        if (method == "assert_ok" || method == "assert_proved")
+            && cur + 2 < limit
+            && tokens[cur + 2].kind == TokenKind.LParen {
+            return true
+        }
+        cur += 2
+        if cur < limit && tokens[cur].kind == TokenKind.LParen {
+            let cp = find_matching_paren(tokens, cur)
+            cur = if cp < limit { cp + 1 } else { limit }
+        }
+    }
+    false
+}
+
+priv fn safety_find_let_binding(tokens: Vec<Token>, body_start: u64, call_start: u64) -> Option<str> {
+    let call_line = tokens[call_start].span.start_line
+    let saw_eq = false
+    let k = call_start
+    while k > body_start {
+        k -= 1
+        let tk = tokens[k].kind
+        if tk == TokenKind.LBrace || tk == TokenKind.RBrace || tk == TokenKind.Semi {
+            return .None
+        }
+        if !saw_eq {
+            if tk == TokenKind.Eq {
+                saw_eq = true
+            } else if tokens[k].span.end_line < call_line {
+                return .None
+            }
+            continue
+        }
+        if is_kw(tokens, k, "let") {
+            if k + 1 < call_start && tokens[k + 1].kind == TokenKind.Ident {
+                let binding = tokens[k + 1].text
+                if binding != "_" {
+                    return .Some(binding.clone())
+                }
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn safety_var_is_asserted(tokens: Vec<Token>, var_name: str, after_idx: u64, limit: u64) -> bool {
+    let j = after_idx
+    while j < limit && j < tokens.len() {
+        if tokens[j].kind == TokenKind.Ident
+            && tokens[j].text == var_name
+            && !safety_is_prev_dot(tokens, j, after_idx) {
+            if safety_chain_has_assert(tokens, j + 1, limit) {
+                return true
+            }
+        }
+        j += 1
+    }
+    false
+}
+
+priv fn safety_check_on205(file: str, tokens: Vec<Token>, t: TestItem, mut out: Vec<Finding>) {
+    let limit = t.body_tok_end
+    let i = t.body_tok_start
+    while i < limit && i < tokens.len() {
+        if safety_match_verify_call(tokens, i, limit) is .Some(open_paren) {
+            let close_paren = find_matching_paren(tokens, open_paren)
+            let after = if close_paren < limit { close_paren + 1 } else { limit }
+            let asserted = safety_chain_has_assert(tokens, after, limit)
+            if !asserted {
+                if safety_find_let_binding(tokens, t.body_tok_start, i) is .Some(var_name) {
+                    asserted = safety_var_is_asserted(tokens, var_name, after, limit)
+                }
+            }
+            if !asserted {
+                let label = safety_verify_call_label(tokens, i)
+                out.push(Finding {
+                    code: "ON205"
+                    slug: "unasserted_verify_call"
+                    severity: .Warn
+                    file: file.clone()
+                    span: merge_span(tokens[i].span, tok_span(tokens, close_paren))
+                    symbol: t.name.clone()
+                    message: "verification call `$label(...)` in test `${t.name}` is discarded without asserting its verdict"
+                    hint: "chain `.assert_ok()` or `.assert_proved()` (or `.verdict.assert_proved()`) on the result"
+                })
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn safety_pos_at_or_after(span: Span, line: u64, col: u64) -> bool {
+    span.start_line > line || (span.start_line == line && span.start_col >= col)
+}
+
+priv fn safety_pos_after(span: Span, line: u64, col: u64) -> bool {
+    span.start_line > line || (span.start_line == line && span.start_col > col)
+}
+
+priv fn safety_header_range(tokens: Vec<Token>, item_span: Span, body_tok_start: u64) -> SafetyTokRange {
+    let start: u64 = 0
+    while start < tokens.len() && !safety_pos_at_or_after(tokens[start].span, item_span.start_line, item_span.start_col) {
+        start += 1
+    }
+    if body_tok_start > 0 {
+        let end = if body_tok_start < start { start } else { body_tok_start }
+        return SafetyTokRange { start: start, end: end }
+    }
+    let end = start
+    while end < tokens.len() && !safety_pos_after(tokens[end].span, item_span.end_line, item_span.end_col) {
+        end += 1
+    }
+    SafetyTokRange { start: start, end: end }
+}
+
+priv fn safety_is_requires_true_end(tokens: Vec<Token>, true_idx: u64, next_idx: u64, limit: u64) -> bool {
+    if next_idx >= limit || next_idx >= tokens.len() {
+        return true
+    }
+    let k = tokens[next_idx].kind
+    if k == TokenKind.LBrace || k == TokenKind.Semi || k == TokenKind.Eof {
+        return true
+    }
+    if tokens[next_idx].span.start_line > tokens[true_idx].span.end_line {
+        return true
+    }
+    is_fn_clause_kw(tokens, next_idx)
+}
+
+priv fn safety_check_on206_header(
+    file: str
+    tokens: Vec<Token>
+    symbol: str
+    item_span: Span
+    body_tok_start: u64
+    mut out: Vec<Finding>
+) {
+    let range = safety_header_range(tokens, item_span, body_tok_start)
+    let i = range.start
+    while i + 1 < range.end && i + 1 < tokens.len() {
+        if is_kw(tokens, i, "requires")
+            && !safety_is_prev_dot(tokens, i, range.start)
+            && is_kw(tokens, i + 1, "true")
+            && safety_is_requires_true_end(tokens, i + 1, i + 2, range.end) {
+            out.push(Finding {
+                code: "ON206"
+                slug: "tautological_assert"
+                severity: .Warn
+                file: file.clone()
+                span: merge_span(tokens[i].span, tokens[i + 1].span)
+                symbol: symbol.clone()
+                message: "tautological `requires true` contract on `$symbol`"
+                hint: "replace `requires true` with a meaningful precondition or remove the vacuous clause"
+            })
+        }
+        i += 1
+    }
+}
+
+priv fn safety_check_property_trials(
+    file: str
+    tokens: Vec<Token>
+    symbol: str
+    open_paren: u64
+    body_end: u64
+    mut out: Vec<Finding>
+) {
+    let close_paren = find_matching_paren(tokens, open_paren)
+    let limit = if close_paren < body_end { close_paren } else { body_end }
+    let j = open_paren + 1
+    while j + 2 < limit && j + 2 < tokens.len() {
+        if is_kw(tokens, j, "trials")
+            && tokens[j + 1].kind == TokenKind.Colon
+            && tokens[j + 2].kind == TokenKind.IntLit {
+            if safety_parse_int_lit(tokens[j + 2].text) is .Some(n) {
+                if n < 10 {
+                    out.push(Finding {
+                        code: "ON206"
+                        slug: "tautological_assert"
+                        severity: .Warn
+                        file: file.clone()
+                        span: merge_span(tokens[j].span, tokens[j + 2].span)
+                        symbol: symbol.clone()
+                        message: "property test in `$symbol` uses only $n trials (minimum 10)"
+                        hint: "set `trials` to at least 10 (e.g. `trials: 100`) to exercise meaningful inputs"
+                    })
+                }
+            }
+        }
+        j += 1
+    }
+}
+
+priv fn safety_check_on206_body(
+    file: str
+    tokens: Vec<Token>
+    symbol: str
+    start: u64
+    end: u64
+    mut out: Vec<Finding>
+) {
+    let i = start
+    while i < end && i < tokens.len() {
+        if is_kw(tokens, i, "assert") && !safety_is_prev_dot(tokens, i, start) {
+            if i + 1 < end && is_kw(tokens, i + 1, "true") && safety_is_stmt_end(tokens, i + 1, i + 2, end) {
+                out.push(Finding {
+                    code: "ON206"
+                    slug: "tautological_assert"
+                    severity: .Warn
+                    file: file.clone()
+                    span: merge_span(tokens[i].span, tokens[i + 1].span)
+                    symbol: symbol.clone()
+                    message: "tautological `assert true` in `$symbol` always passes"
+                    hint: "assert a concrete invariant or computed result instead of `true`"
+                })
+            } else if i + 3 < end
+                && tokens[i + 1].kind == TokenKind.Ident
+                && tokens[i + 2].kind == TokenKind.EqEq
+                && tokens[i + 3].kind == TokenKind.Ident
+                && tokens[i + 1].text == tokens[i + 3].text
+                && safety_is_stmt_end(tokens, i + 3, i + 4, end) {
+                let ident = tokens[i + 1].text
+                out.push(Finding {
+                    code: "ON206"
+                    slug: "tautological_assert"
+                    severity: .Warn
+                    file: file.clone()
+                    span: merge_span(tokens[i].span, tokens[i + 3].span)
+                    symbol: symbol.clone()
+                    message: "tautological `assert $ident == $ident` in `$symbol` compares an identifier to itself"
+                    hint: "compare the computed value against an expected value rather than itself"
+                })
+            }
+        } else if is_kw(tokens, i, "verify")
+            && i + 3 < end
+            && tokens[i + 1].kind == TokenKind.Dot
+            && is_kw(tokens, i + 2, "property")
+            && tokens[i + 3].kind == TokenKind.LParen {
+            safety_check_property_trials(file, tokens, symbol, i + 3, end, mut out)
+        }
+        i += 1
+    }
+}
+
+priv fn safety_has_deterministic_tasks(tokens: Vec<Token>, start: u64, end: u64) -> bool {
+    let i = start
+    while i + 2 < end && i + 2 < tokens.len() {
+        if is_kw(tokens, i, "Tasks")
+            && tokens[i + 1].kind == TokenKind.Dot
+            && is_kw(tokens, i + 2, "Deterministic") {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn safety_check_on207(file: str, tokens: Vec<Token>, t: TestItem, mut out: Vec<Finding>) {
+    if has_tag(t.attrs, "integration") {
+        return
+    }
+    if safety_has_deterministic_tasks(tokens, t.body_tok_start, t.body_tok_end) {
+        return
+    }
+    let i = t.body_tok_start
+    while i + 5 < t.body_tok_end && i + 5 < tokens.len() {
+        if is_kw(tokens, i, "std")
+            && tokens[i + 1].kind == TokenKind.Dot
+            && is_kw(tokens, i + 2, "tasks")
+            && tokens[i + 3].kind == TokenKind.Dot
+            && is_kw(tokens, i + 4, "sleep")
+            && tokens[i + 5].kind == TokenKind.LParen {
+            let close_paren = find_matching_paren(tokens, i + 5)
+            out.push(Finding {
+                code: "ON207"
+                slug: "wall_clock_sleep_in_test"
+                severity: .Advice
+                file: file.clone()
+                span: merge_span(tokens[i].span, tok_span(tokens, close_paren))
+                symbol: t.name.clone()
+                message: "test `${t.name}` calls `std.tasks.sleep` without `Tasks.Deterministic`"
+                hint: "wrap with `provide { std.tasks.Tasks.Deterministic } { ... }` or tag with `@tag(\"integration\")`"
+            })
+        }
+        i += 1
+    }
+}
+
+/// Evaluates ON204-ON207 test integrity and anti-gaming rules on a parsed file.
+priv fn check_safety_rules(ast: FileAst) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    for item in ast.items {
+        match item {
+            .Test(t) => {
+                safety_check_on204(ast.path, ast.tokens, t, mut out)
+                safety_check_on205(ast.path, ast.tokens, t, mut out)
+                safety_check_on206_header(ast.path, ast.tokens, t.name, t.span, t.body_tok_start, mut out)
+                safety_check_on206_body(ast.path, ast.tokens, t.name, t.body_tok_start, t.body_tok_end, mut out)
+                safety_check_on207(ast.path, ast.tokens, t, mut out)
+            }
+            .Fn(f) => {
+                safety_check_on206_header(ast.path, ast.tokens, f.name, f.span, f.body_tok_start, mut out)
+                if f.has_body {
+                    safety_check_on206_body(ast.path, ast.tokens, f.name, f.body_tok_start, f.body_tok_end, mut out)
+                }
+            }
+            .Decl(_) => ()
+        }
+    }
+    out
+}

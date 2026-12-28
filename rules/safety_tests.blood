@@ -1,0 +1,300 @@
+namespace oneg
+
+priv fn safety_findings_for(src: str) -> Vec<Finding> {
+    let ast = parse_file("sample_tests.blood", src)
+    check_safety_rules(ast)
+}
+
+priv fn safety_filter_code(findings: Vec<Finding>, code: str) -> Vec<Finding> {
+    let matched: Vec<Finding> = []
+    for f in findings {
+        if f.code == code {
+            matched.push(f.clone())
+        }
+    }
+    matched
+}
+
+// --- ON204: hardcoded_tmp_path ---
+
+test "ON204 positive: flags double-quoted /tmp/ path in test" {
+    let src = """
+namespace sample
+
+test "writes temp file" {
+    let p = "/tmp/oneg_fixture.txt"
+    assert p.len() > 0
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON204")
+    assert hits.len() == 1
+    assert hits[0].slug == "hardcoded_tmp_path"
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert hits[0].symbol == "writes temp file"
+    assert hits[0].hint.contains("TempDir.with_prefix")
+}
+
+test "ON204 positive: flags raw string /tmp/ path in test" {
+    let src = """
+namespace sample
+
+test "raw tmp path" {
+    let p = r"/tmp/raw_fixture.log"
+    assert p.len() > 0
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON204")
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert !hits[0].hint.is_empty()
+}
+
+test "ON204 negative: allows TempDir and non-/tmp/ paths in test" {
+    let src = """
+namespace sample
+
+test "uses TempDir" {
+    let dir = std.r#test.TempDir.with_prefix("oneg")?
+    let p = "fixtures/tmp/data.txt"
+    let q = "/var/tmp/other.txt"
+    assert dir.len() > 0 && p.len() > 0 && q.len() > 0
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON204")
+    assert hits.is_empty()
+}
+
+test "ON204 negative: ignores /tmp/ literal outside test blocks" {
+    let src = """
+namespace sample
+
+priv fn default_socket() -> str {
+    "/tmp/oneg.sock"
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON204")
+    assert hits.is_empty()
+}
+
+// --- ON205: unasserted_verify_call ---
+
+test "ON205 positive: flags discarded verify.simulate and verify.campaign" {
+    let src = """
+namespace sample
+
+test "discarded verify calls" {
+    let _ = verify.simulate(cfg)
+    verify.campaign(suite)
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON205")
+    assert hits.len() == 2
+    assert hits[0].slug == "unasserted_verify_call"
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert hits[1].span.start_line == 5
+    assert !hits[0].hint.is_empty()
+}
+
+test "ON205 positive: flags unasserted try_explore and bound-but-never-asserted try_liveness" {
+    let src = """
+namespace sample
+
+test "unasserted model checks" {
+    model.try_explore(opts)
+    let res = model.try_liveness(opts)
+    let _ = res
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON205")
+    assert hits.len() == 2
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].span.start_line == 4
+    assert hits[1].span.start_line == 5
+}
+
+test "ON205 negative: allows directly chained assert_ok and verdict.assert_proved" {
+    let src = """
+namespace sample
+
+test "directly asserted verify calls" {
+    verify.simulate(cfg).assert_ok()
+    verify.campaign(suite)?.assert_ok()
+    model.try_explore(opts).assert_proved()
+    model.try_conform(opts).verdict.assert_proved()
+    model.try_linearizable(opts)?.verdict.assert_proved()
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON205")
+    assert hits.is_empty()
+}
+
+test "ON205 negative: allows let-bound result asserted later in same test" {
+    let src = """
+namespace sample
+
+test "bound and asserted later" {
+    let sim = verify.simulate(cfg)
+    let exp = model.try_explore(opts)
+    sim.assert_ok()
+    exp.verdict.assert_proved()
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON205")
+    assert hits.is_empty()
+}
+
+// --- ON206: tautological_assert ---
+
+test "ON206 positive: flags assert true and assert x == x in test and fn" {
+    let src = """
+namespace sample
+
+priv fn helper(x: u64) {
+    assert x == x
+}
+
+test "tautological assertions" {
+    assert true
+    let y = 42
+    assert y == y
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON206")
+    assert hits.len() == 3
+    assert hits[0].slug == "tautological_assert"
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].symbol == "helper"
+    assert hits[0].span.start_line == 4
+    assert hits[1].symbol == "tautological assertions"
+    assert hits[1].span.start_line == 8
+    assert hits[2].span.start_line == 10
+    assert !hits[0].hint.is_empty()
+}
+
+test "ON206 positive: flags requires true and verify.property with trials < 10" {
+    let src = """
+namespace sample
+
+priv fn guarded(x: u64) -> u64 requires true {
+    x + 1
+}
+
+test "weak property" {
+    verify.property(gen, trials: 5) { n => n == n }
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON206")
+    assert hits.len() == 2
+    assert hits[0].severity == Severity.Warn
+    assert hits[0].symbol == "guarded"
+    assert hits[0].span.start_line == 3
+    assert hits[1].symbol == "weak property"
+    assert hits[1].span.start_line == 8
+}
+
+test "ON206 negative: allows real assertions, real requires, and trials >= 10" {
+    let src = """
+namespace sample
+
+priv fn guarded(x: u64) -> u64 requires x > 0 {
+    assert x == x + 0
+    x
+}
+
+test "real checks" {
+    let actual = guarded(1)
+    let expected = 1
+    assert actual == expected
+    assert true == (actual == 1)
+    verify.property(gen, trials: 10) { n => n >= 0 }
+    verify.property(gen, trials: 100) { n => n >= 0 }
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON206")
+    assert hits.is_empty()
+}
+
+test "ON206 negative: ignores non-literal trials and requires with compound condition" {
+    let src = """
+namespace sample
+
+priv fn guarded(flag: bool) requires true == flag {
+    assert flag
+}
+
+test "dynamic trials" {
+    let count = 5
+    verify.property(gen, trials: count) { n => n >= 0 }
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON206")
+    assert hits.is_empty()
+}
+
+// --- ON207: wall_clock_sleep_in_test ---
+
+test "ON207 positive: flags std.tasks.sleep without Tasks.Deterministic" {
+    let src = """
+namespace sample
+
+test "sleeps on wall clock" {
+    std.tasks.sleep(50)
+    assert 1 + 1 == 2
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON207")
+    assert hits.len() == 1
+    assert hits[0].slug == "wall_clock_sleep_in_test"
+    assert hits[0].severity == Severity.Advice
+    assert hits[0].span.start_line == 4
+    assert hits[0].symbol == "sleeps on wall clock"
+    assert hits[0].hint.contains("Tasks.Deterministic")
+}
+
+test "ON207 positive: flags sleep even when other tags are present" {
+    let src = """
+namespace sample
+
+@tag("slow")
+test "tagged slow but not integration" {
+    std.tasks.sleep(10)
+    assert 2 == 2
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON207")
+    assert hits.len() == 1
+    assert hits[0].severity == Severity.Advice
+    assert hits[0].span.start_line == 5
+}
+
+test "ON207 negative: allows sleep when Tasks.Deterministic is provided" {
+    let src = """
+namespace sample
+
+test "deterministic sleep" {
+    provide { std.tasks.Tasks.Deterministic } {
+        std.tasks.sleep(100)
+    }
+    assert 1 == 1
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON207")
+    assert hits.is_empty()
+}
+
+test "ON207 negative: skips tests tagged integration" {
+    let src = """
+namespace sample
+
+@tag("integration")
+test "real integration sleep" {
+    std.tasks.sleep(25)
+    assert 1 == 1
+}
+"""
+    let hits = safety_filter_code(safety_findings_for(src), "ON207")
+    assert hits.is_empty()
+}
