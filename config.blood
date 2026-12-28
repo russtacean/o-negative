@@ -1,0 +1,575 @@
+namespace oneg
+
+/// Error returned when loading, parsing, or validating an `oneg.toml` configuration.
+@derive(Eq, Show)
+pub struct ConfigError {
+    pub path: str
+    pub message: str
+}
+
+/// Numeric thresholds for structural complexity and duplication rules.
+@derive(Copy, Eq, Show)
+pub struct Thresholds {
+    pub cognitive_complexity: u64
+    pub nesting_depth: u64
+    pub duplicate_tokens: u64
+}
+
+/// Rule exemptions scoped to files matching a glob pattern.
+@derive(Eq, Show)
+pub struct PerFileIgnore {
+    pub pattern: str
+    pub rules: Vec<str>
+}
+
+/// Architectural boundary rule forbidding qualified symbols in matching files.
+@derive(Eq, Show)
+pub struct BoundaryRule {
+    pub from_pattern: str
+    pub forbid: Vec<str>
+    pub reason: str
+}
+
+/// Effective resolved configuration for an `oneg` run.
+@derive(Eq, Show)
+pub struct Config {
+    pub thresholds: Thresholds
+    pub allow: Vec<str>
+    pub deny: Vec<str>
+    pub exclude: Vec<str>
+    pub per_file_ignores: Vec<PerFileIgnore>
+    pub boundaries: Vec<BoundaryRule>
+}
+
+/// Unmerged layer parsed from a single `oneg.toml` file.
+priv struct RawLayer {
+    extend: Option<str>
+    cognitive_complexity: Option<u64>
+    nesting_depth: Option<u64>
+    duplicate_tokens: Option<u64>
+    allow: Option<Vec<str>>
+    extend_allow: Vec<str>
+    deny: Option<Vec<str>>
+    extend_deny: Vec<str>
+    exclude: Option<Vec<str>>
+    extend_exclude: Vec<str>
+    per_file_ignores: Vec<PerFileIgnore>
+    boundaries: Vec<BoundaryRule>
+}
+
+const MAX_EXTEND_DEPTH: u64 = 8
+
+/// Returns the built-in default configuration.
+priv fn default_config() -> Config {
+    Config {
+        thresholds: Thresholds {
+            cognitive_complexity: 20
+            nesting_depth: 5
+            duplicate_tokens: 40
+        }
+        allow: []
+        deny: []
+        exclude: []
+        per_file_ignores: []
+        boundaries: []
+    }
+}
+
+priv fn empty_raw_layer() -> RawLayer {
+    RawLayer {
+        extend: .None
+        cognitive_complexity: .None
+        nesting_depth: .None
+        duplicate_tokens: .None
+        allow: .None
+        extend_allow: []
+        deny: .None
+        extend_deny: []
+        exclude: .None
+        extend_exclude: []
+        per_file_ignores: []
+        boundaries: []
+    }
+}
+
+priv fn cfg_err(path: str, message: str) -> ConfigError {
+    ConfigError { path: path.clone(), message: message.clone() }
+}
+
+priv fn expect_non_negative_u64(path: str, key: str, val: toml.Value) -> u64 fails { ConfigError } {
+    match val {
+        toml.Value.Int { v } => {
+            if v < 0 {
+                fail cfg_err(path, "threshold '$key' must be a non-negative integer, got $v")
+            }
+            v.to_u64()
+        }
+        _ => fail cfg_err(path, "threshold '$key' must be an integer")
+    }
+}
+
+priv fn expect_str_list(path: str, key: str, val: toml.Value) -> Vec<str> fails { ConfigError } {
+    let items = match val {
+        toml.Value.Array { items } => items
+        _ => fail cfg_err(path, "'$key' must be an array of strings")
+    }
+    let out: Vec<str> = Vec.with_capacity(items.len())
+    for item in items {
+        match item {
+            toml.Value.Str { v } => out.push(v.clone())
+            _ => fail cfg_err(path, "all elements of '$key' must be strings")
+        }
+    }
+    out
+}
+
+priv fn expect_rule_spec_list(path: str, key: str, val: toml.Value) -> Vec<str> fails { ConfigError } {
+    let specs = expect_str_list(path, key, val)?
+    for spec in specs {
+        if !is_valid_rule_or_group(spec) {
+            fail cfg_err(path, "invalid rule or group '$spec' in '$key'")
+        }
+    }
+    specs
+}
+
+priv fn parse_thresholds_table(path: str, val: toml.Value, mut layer: RawLayer) fails { ConfigError } {
+    let entries = match val {
+        toml.Value.Table { entries } => entries
+        _ => fail cfg_err(path, "'thresholds' must be a table")
+    }
+    for e in entries {
+        if e.key == "cognitive_complexity" {
+            layer.cognitive_complexity = .Some(expect_non_negative_u64(path, e.key, e.value)?)
+        } else if e.key == "nesting_depth" {
+            layer.nesting_depth = .Some(expect_non_negative_u64(path, e.key, e.value)?)
+        } else if e.key == "duplicate_tokens" {
+            layer.duplicate_tokens = .Some(expect_non_negative_u64(path, e.key, e.value)?)
+        } else {
+            fail cfg_err(path, "unknown key '${e.key}' in [thresholds]")
+        }
+    }
+}
+
+priv fn parse_rules_table(path: str, val: toml.Value, mut layer: RawLayer) fails { ConfigError } {
+    let entries = match val {
+        toml.Value.Table { entries } => entries
+        _ => fail cfg_err(path, "'rules' must be a table")
+    }
+    for e in entries {
+        if e.key == "allow" {
+            layer.allow = .Some(expect_rule_spec_list(path, "rules.allow", e.value)?)
+        } else if e.key == "extend_allow" {
+            layer.extend_allow = expect_rule_spec_list(path, "rules.extend_allow", e.value)?
+        } else if e.key == "deny" {
+            layer.deny = .Some(expect_rule_spec_list(path, "rules.deny", e.value)?)
+        } else if e.key == "extend_deny" {
+            layer.extend_deny = expect_rule_spec_list(path, "rules.extend_deny", e.value)?
+        } else {
+            fail cfg_err(path, "unknown key '${e.key}' in [rules]")
+        }
+    }
+}
+
+priv fn parse_files_table(path: str, val: toml.Value, mut layer: RawLayer) fails { ConfigError } {
+    let entries = match val {
+        toml.Value.Table { entries } => entries
+        _ => fail cfg_err(path, "'files' must be a table")
+    }
+    for e in entries {
+        if e.key == "exclude" {
+            layer.exclude = .Some(expect_str_list(path, "files.exclude", e.value)?)
+        } else if e.key == "extend_exclude" {
+            layer.extend_exclude = expect_str_list(path, "files.extend_exclude", e.value)?
+        } else {
+            fail cfg_err(path, "unknown key '${e.key}' in [files]")
+        }
+    }
+}
+
+priv fn parse_per_file_ignores_table(path: str, val: toml.Value, mut layer: RawLayer) fails { ConfigError } {
+    let entries = match val {
+        toml.Value.Table { entries } => entries
+        _ => fail cfg_err(path, "'per-file-ignores' must be a table")
+    }
+    for e in entries {
+        if e.key.is_empty() {
+            fail cfg_err(path, "empty glob pattern in [per-file-ignores]")
+        }
+        let specs = expect_rule_spec_list(path, "per-file-ignores.${e.key}", e.value)?
+        layer.per_file_ignores.push(PerFileIgnore { pattern: e.key.clone(), rules: specs })
+    }
+}
+
+priv fn parse_single_boundary(path: str, idx: u64, item: toml.Value) -> BoundaryRule fails { ConfigError } {
+    let entries = match item {
+        toml.Value.Table { entries } => entries
+        _ => fail cfg_err(path, "boundaries[$idx] must be a table")
+    }
+    let from_pat: Option<str> = .None
+    let forbid: Option<Vec<str>> = .None
+    let reason: Option<str> = .None
+    for e in entries {
+        if e.key == "from" {
+            match e.value {
+                toml.Value.Str { v } => {
+                    if v.is_empty() {
+                        fail cfg_err(path, "boundaries[$idx].from must not be empty")
+                    }
+                    from_pat = .Some(v.clone())
+                }
+                _ => fail cfg_err(path, "boundaries[$idx].from must be a string")
+            }
+        } else if e.key == "forbid" {
+            let list = expect_str_list(path, "boundaries[$idx].forbid", e.value)?
+            for s in list {
+                if s.is_empty() {
+                    fail cfg_err(path, "boundaries[$idx].forbid must not contain empty strings")
+                }
+            }
+            forbid = .Some(list)
+        } else if e.key == "reason" {
+            match e.value {
+                toml.Value.Str { v } => {
+                    if v.is_empty() {
+                        fail cfg_err(path, "boundaries[$idx].reason must not be empty")
+                    }
+                    reason = .Some(v.clone())
+                }
+                _ => fail cfg_err(path, "boundaries[$idx].reason must be a string")
+            }
+        } else {
+            fail cfg_err(path, "unknown key '${e.key}' in boundaries[$idx]")
+        }
+    }
+    let .Some(fp) = from_pat else {
+        fail cfg_err(path, "boundaries[$idx] is missing required key 'from'")
+    }
+    let .Some(fb) = forbid else {
+        fail cfg_err(path, "boundaries[$idx] is missing required key 'forbid'")
+    }
+    let .Some(rs) = reason else {
+        fail cfg_err(path, "boundaries[$idx] is missing required key 'reason'")
+    }
+    BoundaryRule { from_pattern: fp, forbid: fb, reason: rs }
+}
+
+priv fn parse_boundaries_array(path: str, val: toml.Value, mut layer: RawLayer) fails { ConfigError } {
+    let items = match val {
+        toml.Value.Array { items } => items
+        _ => fail cfg_err(path, "'boundaries' must be an array of tables")
+    }
+    let idx: u64 = 0
+    for item in items {
+        let rule = parse_single_boundary(path, idx, item)?
+        layer.boundaries.push(rule)
+        idx += 1
+    }
+}
+
+priv fn parse_raw_layer(path: str, text: str) -> RawLayer fails { ConfigError } {
+    let doc = toml.parse(text) catch {
+        toml.Error { line, col, msg, .. } => {
+            fail cfg_err(path, "TOML parse error at $line:$col: $msg")
+        }
+    }
+    let entries = match doc {
+        toml.Value.Table { entries } => entries
+        _ => fail cfg_err(path, "config root must be a TOML table")
+    }
+    let layer = empty_raw_layer()
+    for e in entries {
+        if e.key == "extend" {
+            match e.value {
+                toml.Value.Str { v } => {
+                    if v.is_empty() {
+                        fail cfg_err(path, "'extend' path must not be empty")
+                    }
+                    layer.extend = .Some(v.clone())
+                }
+                _ => fail cfg_err(path, "'extend' must be a string")
+            }
+        } else if e.key == "thresholds" {
+            parse_thresholds_table(path, e.value, mut layer)?
+        } else if e.key == "rules" {
+            parse_rules_table(path, e.value, mut layer)?
+        } else if e.key == "files" {
+            parse_files_table(path, e.value, mut layer)?
+        } else if e.key == "per-file-ignores" {
+            parse_per_file_ignores_table(path, e.value, mut layer)?
+        } else if e.key == "boundaries" {
+            parse_boundaries_array(path, e.value, mut layer)?
+        } else {
+            fail cfg_err(path, "unknown top-level key '${e.key}'")
+        }
+    }
+    layer
+}
+
+priv fn append_str_list(mut dst: Vec<str>, src: Vec<str>) {
+    for item in src {
+        dst.push(item.clone())
+    }
+}
+
+priv fn apply_layer(base: Config, layer: RawLayer) -> Config {
+    let cfg = Config {
+        thresholds: base.thresholds
+        allow: base.allow.clone()
+        deny: base.deny.clone()
+        exclude: base.exclude.clone()
+        per_file_ignores: base.per_file_ignores.clone()
+        boundaries: base.boundaries.clone()
+    }
+    if layer.cognitive_complexity is .Some(v) {
+        cfg.thresholds.cognitive_complexity = v
+    }
+    if layer.nesting_depth is .Some(v) {
+        cfg.thresholds.nesting_depth = v
+    }
+    if layer.duplicate_tokens is .Some(v) {
+        cfg.thresholds.duplicate_tokens = v
+    }
+    if layer.allow is .Some(xs) {
+        cfg.allow = xs.clone()
+    }
+    append_str_list(mut cfg.allow, layer.extend_allow)
+    if layer.deny is .Some(xs) {
+        cfg.deny = xs.clone()
+    }
+    append_str_list(mut cfg.deny, layer.extend_deny)
+    if layer.exclude is .Some(xs) {
+        cfg.exclude = xs.clone()
+    }
+    append_str_list(mut cfg.exclude, layer.extend_exclude)
+    for pfi in layer.per_file_ignores {
+        cfg.per_file_ignores.push(pfi.clone())
+    }
+    for b in layer.boundaries {
+        cfg.boundaries.push(b.clone())
+    }
+    cfg
+}
+
+/// Parses a single `oneg.toml` document, applies it onto `base`, and returns `(merged, extend_path)`.
+priv fn parse_config_str(path: str, text: str, base: Config) -> (Config, Option<str>) fails { ConfigError } {
+    let layer = parse_raw_layer(path, text)?
+    let ext = layer.extend.clone()
+    let merged = apply_layer(base, layer)
+    (merged, ext)
+}
+
+priv fn read_config_text(path: str) -> str needs { std.sys.Fs } fails { ConfigError } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail cfg_err(path, "failed to read config file")
+        std.Malformed { .. } => fail cfg_err(path, "config file is not valid UTF-8")
+    }
+}
+
+priv fn fs_path_exists(path: str) -> bool needs { std.sys.Fs } fails { ConfigError } {
+    std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => fail cfg_err(path, "failed to stat path")
+    }
+}
+
+priv fn resolve_extend_path(current_path: str, extend_spec: str) -> str {
+    if std.path.is_abs(extend_spec) {
+        return std.path.normalize(extend_spec)
+    }
+    let dir = std.path.parent(current_path) catch {
+        NotFound => "."
+    }
+    std.path.normalize(std.path.join(dir, extend_spec))
+}
+
+priv fn load_config_file_rec(path: str, mut visited: Vec<str>, depth: u64) -> Config needs { std.sys.Fs } fails { ConfigError } {
+    let norm = std.path.normalize(path)
+    if visited.contains(norm) {
+        fail cfg_err(norm, "config extend cycle detected")
+    }
+    if depth > MAX_EXTEND_DEPTH {
+        fail cfg_err(norm, "config extend chain exceeds maximum depth of $MAX_EXTEND_DEPTH")
+    }
+    let text = read_config_text(norm)?
+    let layer = parse_raw_layer(norm, text)?
+    if layer.extend is .Some(ext_spec) {
+        let next_path = resolve_extend_path(norm, ext_spec)
+        visited.push(norm.clone())
+        let parent_cfg = load_config_file_rec(next_path, mut visited, depth + 1)?
+        return apply_layer(parent_cfg, layer)
+    }
+    apply_layer(default_config(), layer)
+}
+
+/// Loads an `oneg.toml` file, resolving its `extend` chain parent-first with cycle and depth checks.
+priv fn load_config_file(path: str) -> Config needs { std.sys.Fs } fails { ConfigError } {
+    let visited: Vec<str> = []
+    load_config_file_rec(path, mut visited, 0)?
+}
+
+/// Discovers the nearest `oneg.toml` (or `.oneg.toml`) walking upward from `start_dir`,
+/// stopping after checking a directory containing `workspace.blood` or `.git`, with user-home fallback.
+priv fn discover_config(start_dir: str, user_home: Option<str>) -> Config needs { std.sys.Fs } fails { ConfigError } {
+    let cur = std.path.normalize(start_dir)
+    if cur.is_empty() {
+        cur = "."
+    }
+    while true {
+        let primary = std.path.join(cur, "oneg.toml")
+        if fs_path_exists(primary)? {
+            return load_config_file(primary)?
+        }
+        let hidden = std.path.join(cur, ".oneg.toml")
+        if fs_path_exists(hidden)? {
+            return load_config_file(hidden)?
+        }
+        let ws = std.path.join(cur, "workspace.blood")
+        let git = std.path.join(cur, ".git")
+        if fs_path_exists(ws)? || fs_path_exists(git)? {
+            break
+        }
+        let next = std.path.parent(cur) catch {
+            NotFound => break
+        }
+        if next.is_empty() || next == cur {
+            break
+        }
+        cur = next
+    }
+    if user_home is .Some(home) {
+        let user_cfg = std.path.normalize(std.path.join(home, ".config/oneg/oneg.toml"))
+        if fs_path_exists(user_cfg)? {
+            return load_config_file(user_cfg)?
+        }
+    }
+    default_config()
+}
+
+priv fn strip_dot_slash(s: str) -> view str {
+    if s.starts_with("./") {
+        let rest: view str = s[2..s.len()]
+        return rest
+    }
+    let full: view str = s[0..s.len()]
+    full
+}
+
+priv fn basename_of(path: view str) -> view str {
+    let len = path.len()
+    let last_slash: Option<u64> = .None
+    for i in 0..len {
+        if path.byte(i) == '/' {
+            last_slash = .Some(i)
+        }
+    }
+    if last_slash is .Some(pos) {
+        let tail: view str = path[(pos + 1)..len]
+        return tail
+    }
+    path
+}
+
+priv fn glob_dp_match(pat: view str, text: view str) -> bool {
+    let plen = pat.len()
+    let tlen = text.len()
+    let stride = tlen + 1
+    let dp = Vec.filled((plen + 1) * stride, false)
+    dp[0] = true
+
+    for pi in 0..plen {
+        let pbyte = pat.byte(pi)
+        let is_double_star = pbyte == '*' && pi + 1 < plen && pat.byte(pi + 1) == '*'
+        if is_double_star {
+            let has_slash = pi + 2 < plen && pat.byte(pi + 2) == '/'
+            let next_pi = if has_slash { pi + 3 } else { pi + 2 }
+            for ti in 0..=tlen {
+                if !dp[pi * stride + ti] {
+                    continue
+                }
+                if !has_slash || ti == 0 || text.byte(ti - 1) == '/' {
+                    dp[next_pi * stride + ti] = true
+                }
+                if ti < tlen {
+                    dp[pi * stride + (ti + 1)] = true
+                }
+            }
+        } else if pbyte == '*' {
+            for ti in 0..=tlen {
+                if !dp[pi * stride + ti] {
+                    continue
+                }
+                dp[(pi + 1) * stride + ti] = true
+                if ti < tlen && text.byte(ti) != '/' {
+                    dp[pi * stride + (ti + 1)] = true
+                }
+            }
+        } else if pbyte == '?' {
+            for ti in 0..tlen {
+                if dp[pi * stride + ti] && text.byte(ti) != '/' {
+                    dp[(pi + 1) * stride + (ti + 1)] = true
+                }
+            }
+        } else {
+            for ti in 0..tlen {
+                if dp[pi * stride + ti] && text.byte(ti) == pbyte {
+                    dp[(pi + 1) * stride + (ti + 1)] = true
+                }
+            }
+        }
+    }
+    dp[plen * stride + tlen]
+}
+
+/// Matches a file path against a glob pattern supporting `*`, `**`, and `?`.
+/// Patterns without `/` match against either the full path or the file basename.
+priv fn glob_matches(pattern: str, path: str) -> bool {
+    let pat: view str = strip_dot_slash(pattern)
+    let target: view str = strip_dot_slash(path)
+    if glob_dp_match(pat, target) {
+        return true
+    }
+    if !pat.contains("/") {
+        let base: view str = basename_of(target)
+        return glob_dp_match(pat, base)
+    }
+    false
+}
+
+/// Returns true if a finding `(code, slug)` in `file_path` is suppressed by `cfg.allow` or `cfg.per_file_ignores`.
+priv fn is_rule_allowed(cfg: Config, file_path: str, code: str, slug: str) -> bool {
+    for spec in cfg.allow {
+        if matches_rule_spec(code, slug, spec) {
+            return true
+        }
+    }
+    for pfi in cfg.per_file_ignores {
+        if glob_matches(pfi.pattern, file_path) {
+            for spec in pfi.rules {
+                if matches_rule_spec(code, slug, spec) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns true if a finding `(code, slug)` is promoted to warn via `cfg.deny`.
+priv fn is_rule_denied(cfg: Config, code: str, slug: str) -> bool {
+    for spec in cfg.deny {
+        if matches_rule_spec(code, slug, spec) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns true if `file_path` matches any glob pattern in `cfg.exclude`.
+priv fn is_file_excluded(cfg: Config, file_path: str) -> bool {
+    for pat in cfg.exclude {
+        if glob_matches(pat, file_path) {
+            return true
+        }
+    }
+    false
+}

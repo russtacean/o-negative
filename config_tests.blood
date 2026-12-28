@@ -1,0 +1,302 @@
+namespace oneg
+
+test "default_config has expected thresholds and empty lists" {
+    let cfg = default_config()
+    assert cfg.thresholds.cognitive_complexity == 20
+    assert cfg.thresholds.nesting_depth == 5
+    assert cfg.thresholds.duplicate_tokens == 40
+    assert cfg.allow.is_empty()
+    assert cfg.deny.is_empty()
+    assert cfg.exclude.is_empty()
+    assert cfg.per_file_ignores.is_empty()
+    assert cfg.boundaries.is_empty()
+}
+
+test "parse_config_str parses full valid oneg.toml" {
+    let toml_text = """
+extend = "../oneg.toml"
+
+[thresholds]
+cognitive_complexity = 25
+nesting_depth = 6
+duplicate_tokens = 50
+
+[rules]
+allow = ["ON304", "ON1xx"]
+deny = ["ON207", "str_clear_in_pure"]
+
+[files]
+exclude = ["target/**", "generated/*.blood"]
+
+[per-file-ignores]
+"*_tests.blood" = ["ON304", "ON403"]
+"pkg/generated/*.blood" = ["ON1xx"]
+
+[[boundaries]]
+from = "src/domain/*.blood"
+forbid = ["std.sys.Fs", "std.sys.Net"]
+reason = "domain layer must stay pure"
+"""
+    let (cfg, ext) = parse_config_str("oneg.toml", toml_text, default_config())?
+    assert ext == .Some("../oneg.toml")
+    assert cfg.thresholds.cognitive_complexity == 25
+    assert cfg.thresholds.nesting_depth == 6
+    assert cfg.thresholds.duplicate_tokens == 50
+    assert cfg.allow.len() == 2
+    assert cfg.allow[0] == "ON304"
+    assert cfg.allow[1] == "ON1xx"
+    assert cfg.deny.len() == 2
+    assert cfg.deny[0] == "ON207"
+    assert cfg.deny[1] == "str_clear_in_pure"
+    assert cfg.exclude.len() == 2
+    assert cfg.exclude[0] == "target/**"
+    assert cfg.per_file_ignores.len() == 2
+    assert cfg.per_file_ignores[0].pattern == "*_tests.blood"
+    assert cfg.per_file_ignores[0].rules.len() == 2
+    assert cfg.boundaries.len() == 1
+    assert cfg.boundaries[0].from_pattern == "src/domain/*.blood"
+    assert cfg.boundaries[0].forbid.len() == 2
+    assert cfg.boundaries[0].reason == "domain layer must stay pure"
+}
+
+test "parse_config_str rejects unknown top-level table" {
+    let res = try parse_config_str("oneg.toml", "[unknown]\nfoo = 1\n", default_config())
+    assert res.is_err()
+    if res is .Err(e) {
+        assert e.path == "oneg.toml"
+        assert e.message.contains("unknown")
+    }
+}
+
+test "parse_config_str rejects unknown threshold key" {
+    let res = try parse_config_str("oneg.toml", "[thresholds]\nmax_lines = 100\n", default_config())
+    assert res.is_err()
+    if res is .Err(e) {
+        assert e.message.contains("max_lines")
+    }
+}
+
+test "parse_config_str rejects negative threshold" {
+    let res = try parse_config_str("oneg.toml", "[thresholds]\nnesting_depth = -1\n", default_config())
+    assert res.is_err()
+}
+
+test "parse_config_str rejects invalid rule code" {
+    let res = try parse_config_str("oneg.toml", "[rules]\nallow = [\"ON999\"]\n", default_config())
+    assert res.is_err()
+    if res is .Err(e) {
+        assert e.message.contains("ON999")
+    }
+}
+
+test "parse_config_str rejects invalid rule code in per-file-ignores" {
+    let res = try parse_config_str("oneg.toml", "[per-file-ignores]\n\"*_tests.blood\" = [\"ON999\"]\n", default_config())
+    assert res.is_err()
+}
+
+test "parse_config_str rejects boundary missing reason" {
+    let text = """
+[[boundaries]]
+from = "src/domain/*.blood"
+forbid = ["std.sys.Fs"]
+"""
+    let res = try parse_config_str("oneg.toml", text, default_config())
+    assert res.is_err()
+    if res is .Err(e) {
+        assert e.message.contains("reason")
+    }
+}
+
+test "load_config_file resolves extend chain with override and append semantics" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/pkg")?
+        let parent_toml = """
+[thresholds]
+cognitive_complexity = 15
+nesting_depth = 4
+
+[rules]
+allow = ["ON304"]
+deny = ["ON207"]
+
+[files]
+exclude = ["vendor/**"]
+
+[[boundaries]]
+from = "src/domain/*.blood"
+forbid = ["std.sys.Fs"]
+reason = "parent boundary"
+"""
+        let child_toml = """
+extend = "../oneg.toml"
+
+[thresholds]
+cognitive_complexity = 30
+
+[rules]
+extend_allow = ["ON403"]
+deny = ["ON303"]
+
+[files]
+extend_exclude = ["gen/**"]
+
+[[boundaries]]
+from = "src/pure/*.blood"
+forbid = ["std.sys.Net"]
+reason = "child boundary"
+"""
+        std.sys.write_text("/repo/oneg.toml", parent_toml)?
+        std.sys.write_text("/repo/pkg/oneg.toml", child_toml)?
+
+        let cfg = load_config_file("/repo/pkg/oneg.toml")?
+        // cognitive_complexity overridden by child, nesting_depth inherited from parent, duplicate_tokens default
+        assert cfg.thresholds.cognitive_complexity == 30
+        assert cfg.thresholds.nesting_depth == 4
+        assert cfg.thresholds.duplicate_tokens == 40
+        // extend_allow appends to parent allow
+        assert cfg.allow.len() == 2
+        assert cfg.allow[0] == "ON304"
+        assert cfg.allow[1] == "ON403"
+        // deny replaces parent deny
+        assert cfg.deny.len() == 1
+        assert cfg.deny[0] == "ON303"
+        // extend_exclude appends to parent exclude
+        assert cfg.exclude.len() == 2
+        assert cfg.exclude[0] == "vendor/**"
+        assert cfg.exclude[1] == "gen/**"
+        // boundaries append parent then child
+        assert cfg.boundaries.len() == 2
+        assert cfg.boundaries[0].reason == "parent boundary"
+        assert cfg.boundaries[1].reason == "child boundary"
+    }
+}
+
+test "load_config_file detects extend cycle" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cycle")?
+        std.sys.write_text("/cycle/a.toml", "extend = \"b.toml\"\n")?
+        std.sys.write_text("/cycle/b.toml", "extend = \"a.toml\"\n")?
+
+        let res = try load_config_file("/cycle/a.toml")
+        assert res.is_err()
+        if res is .Err(e) {
+            assert e.message.contains("cycle")
+        }
+    }
+}
+
+test "load_config_file rejects extend chain deeper than 8" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/deep")?
+        std.sys.write_text("/deep/c9.toml", "[thresholds]\nnesting_depth = 3\n")?
+        for i in 0..9 {
+            let next = i + 1
+            std.sys.write_text("/deep/c$i.toml", "extend = \"c$next.toml\"\n")?
+        }
+
+        let res = try load_config_file("/deep/c0.toml")
+        assert res.is_err()
+        if res is .Err(e) {
+            assert e.message.contains("depth")
+        }
+    }
+}
+
+test "discover_config walks up and stops at workspace.blood or .git" {
+    provide { std.sys.MemFs } {
+        // Repo with workspace.blood and a parent oneg.toml outside the workspace
+        std.sys.Fs.make_dir_all("/outer/ws/pkg/sub")?
+        std.sys.write_text("/outer/oneg.toml", "[thresholds]\ncognitive_complexity = 99\n")?
+        std.sys.write_text("/outer/ws/workspace.blood", "Workspace { members: [] }\n")?
+
+        // Should stop at /outer/ws and NOT pick up /outer/oneg.toml
+        let cfg_stopped = discover_config("/outer/ws/pkg/sub", .None)?
+        assert cfg_stopped.thresholds.cognitive_complexity == 20
+
+        // Placing .oneg.toml at workspace root should be discovered from nested dir
+        std.sys.write_text("/outer/ws/.oneg.toml", "[thresholds]\ncognitive_complexity = 12\n")?
+        let cfg_found = discover_config("/outer/ws/pkg/sub", .None)?
+        assert cfg_found.thresholds.cognitive_complexity == 12
+
+        // Placing oneg.toml closer in /outer/ws/pkg takes precedence over .oneg.toml in /outer/ws
+        std.sys.write_text("/outer/ws/pkg/oneg.toml", "[thresholds]\ncognitive_complexity = 18\n")?
+        let cfg_near = discover_config("/outer/ws/pkg/sub", .None)?
+        assert cfg_near.thresholds.cognitive_complexity == 18
+    }
+}
+
+test "discover_config stops at .git and falls back to user home config" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/alice/.config/oneg")?
+        std.sys.write_text("/home/alice/.config/oneg/oneg.toml", "[thresholds]\nnesting_depth = 7\n")?
+
+        std.sys.Fs.make_dir_all("/work/repo/.git")?
+        std.sys.Fs.make_dir_all("/work/repo/src")?
+        std.sys.write_text("/work/oneg.toml", "[thresholds]\nnesting_depth = 99\n")?
+
+        // Stops at /work/repo/.git, does not load /work/oneg.toml, falls back to user home
+        let cfg = discover_config("/work/repo/src", .Some("/home/alice"))?
+        assert cfg.thresholds.nesting_depth == 7
+
+        // Without user home, returns built-in defaults
+        let cfg_def = discover_config("/work/repo/src", .None)?
+        assert cfg_def.thresholds.nesting_depth == 5
+    }
+}
+
+test "glob_matches supports *, **, ?, and basename matching" {
+    assert glob_matches("*_tests.blood", "config_tests.blood")
+    assert glob_matches("*_tests.blood", "src/rules/config_tests.blood")
+    assert !glob_matches("*_tests.blood", "src/config.blood")
+
+    assert glob_matches("src/domain/*.blood", "src/domain/order.blood")
+    assert !glob_matches("src/domain/*.blood", "src/domain/sub/order.blood")
+    assert !glob_matches("src/domain/*.blood", "src/api/order.blood")
+
+    assert glob_matches("pkg/**/*.blood", "pkg/a/b/c.blood")
+    assert glob_matches("pkg/**/*.blood", "pkg/c.blood")
+    assert !glob_matches("pkg/**/*.blood", "other/pkg/c.blood")
+
+    assert glob_matches("?.blood", "a.blood")
+    assert !glob_matches("?.blood", "ab.blood")
+    assert !glob_matches("?.blood", "/.blood")
+
+    assert glob_matches("src/*.blood", "./src/main.blood")
+}
+
+test "is_rule_allowed, is_rule_denied, and is_file_excluded" {
+    let text = """
+[rules]
+allow = ["ON304"]
+deny = ["ON207", "ON3xx"]
+
+[files]
+exclude = ["target/**", "*_gen.blood"]
+
+[per-file-ignores]
+"*_tests.blood" = ["ON1xx"]
+"src/domain/*.blood" = ["cognitive_complexity"]
+"""
+    let (cfg, _) = parse_config_str("oneg.toml", text, default_config())?
+
+    // Global allow
+    assert is_rule_allowed(cfg, "src/main.blood", "ON304", "bare_item_visibility")
+    assert !is_rule_allowed(cfg, "src/main.blood", "ON101", "cognitive_complexity")
+
+    // Per-file ignores via group and slug
+    assert is_rule_allowed(cfg, "src/foo_tests.blood", "ON101", "cognitive_complexity")
+    assert is_rule_allowed(cfg, "src/foo_tests.blood", "ON102", "deep_nesting")
+    assert !is_rule_allowed(cfg, "src/foo_tests.blood", "ON401", "broad_host_effect")
+    assert is_rule_allowed(cfg, "src/domain/order.blood", "ON101", "cognitive_complexity")
+    assert !is_rule_allowed(cfg, "src/domain/order.blood", "ON102", "deep_nesting")
+
+    // Deny
+    assert is_rule_denied(cfg, "ON207", "wall_clock_sleep_in_test")
+    assert is_rule_denied(cfg, "ON303", "str_clear_in_pure")
+    assert !is_rule_denied(cfg, "ON101", "cognitive_complexity")
+
+    // File exclusion
+    assert is_file_excluded(cfg, "target/debug/out.blood")
+    assert is_file_excluded(cfg, "src/schema_gen.blood")
+    assert !is_file_excluded(cfg, "src/main.blood")
+}
