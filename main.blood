@@ -51,6 +51,46 @@ priv fn parse_u64_flag(flag: str, raw: str) -> u64 fails { CliError } {
     }
 }
 
+priv fn take_rule_spec_flag(args: Vec<str>, mut idx: u64, flag: str) -> str fails { CliError } {
+    let spec = take_flag_value(args, mut idx, flag)?
+    if !is_valid_rule_or_group(spec) {
+        fail CliError { message: "invalid rule or group '$spec' for '$flag'" }
+    }
+    spec
+}
+
+priv fn apply_check_flag(args: Vec<str>, mut idx: u64, arg: str, mut opts: CheckOptions) fails { CliError } {
+    if arg == "--json" {
+        opts.json = true
+    } else if arg == "--strict" {
+        opts.strict = true
+    } else if arg == "--diff" {
+        let val = take_flag_value(args, mut idx, "--diff")?
+        if val.is_empty() {
+            fail CliError { message: "flag '--diff' requires a non-empty git ref" }
+        }
+        opts.diff_ref = .Some(val)
+    } else if arg == "--max-findings" {
+        let val = take_flag_value(args, mut idx, "--max-findings")?
+        opts.max_findings = parse_u64_flag("--max-findings", val)?
+    } else if arg == "--config" {
+        let val = take_flag_value(args, mut idx, "--config")?
+        if val.is_empty() {
+            fail CliError { message: "flag '--config' requires a non-empty path" }
+        }
+        opts.config_path = .Some(val)
+    } else if arg == "--max-complexity" {
+        let val = take_flag_value(args, mut idx, "--max-complexity")?
+        opts.max_complexity = .Some(parse_u64_flag("--max-complexity", val)?)
+    } else if arg == "--allow" {
+        opts.allow.push(take_rule_spec_flag(args, mut idx, "--allow")?)
+    } else if arg == "--deny" {
+        opts.deny.push(take_rule_spec_flag(args, mut idx, "--deny")?)
+    } else {
+        fail CliError { message: "unknown flag '$arg'" }
+    }
+}
+
 priv fn parse_check_args(args: Vec<str>) -> CliCommand fails { CliError } {
     let opts = CheckOptions {
         paths: []
@@ -68,43 +108,8 @@ priv fn parse_check_args(args: Vec<str>) -> CliCommand fails { CliError } {
         let arg = args[idx]
         if arg == "--help" || arg == "-h" {
             return .Help
-        } else if arg == "--json" {
-            opts.json = true
-        } else if arg == "--strict" {
-            opts.strict = true
-        } else if arg == "--diff" {
-            let val = take_flag_value(args, mut idx, "--diff")?
-            if val.is_empty() {
-                fail CliError { message: "flag '--diff' requires a non-empty git ref" }
-            }
-            opts.diff_ref = .Some(val)
-        } else if arg == "--max-findings" {
-            let val = take_flag_value(args, mut idx, "--max-findings")?
-            opts.max_findings = parse_u64_flag("--max-findings", val)?
-        } else if arg == "--config" {
-            let val = take_flag_value(args, mut idx, "--config")?
-            if val.is_empty() {
-                fail CliError { message: "flag '--config' requires a non-empty path" }
-            }
-            opts.config_path = .Some(val)
-        } else if arg == "--max-complexity" {
-            let val = take_flag_value(args, mut idx, "--max-complexity")?
-            let n = parse_u64_flag("--max-complexity", val)?
-            opts.max_complexity = .Some(n)
-        } else if arg == "--allow" {
-            let spec = take_flag_value(args, mut idx, "--allow")?
-            if !is_valid_rule_or_group(spec) {
-                fail CliError { message: "invalid rule or group '$spec' for '--allow'" }
-            }
-            opts.allow.push(move spec)
-        } else if arg == "--deny" {
-            let spec = take_flag_value(args, mut idx, "--deny")?
-            if !is_valid_rule_or_group(spec) {
-                fail CliError { message: "invalid rule or group '$spec' for '--deny'" }
-            }
-            opts.deny.push(move spec)
         } else if arg.starts_with("-") {
-            fail CliError { message: "unknown flag '$arg'" }
+            apply_check_flag(args, mut idx, arg, mut opts)?
         } else {
             opts.paths.push(arg.clone())
         }

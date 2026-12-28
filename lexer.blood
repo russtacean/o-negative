@@ -465,32 +465,26 @@ priv fn has_exponent_digits(src: str, sc: Scanner) -> bool {
     (b1 == 43 || b1 == 45) && is_digit(peek_at(src, sc, 2))
 }
 
-priv fn lex_number(src: str, mut sc: Scanner) -> Token {
-    let start_pos = sc.pos
-    let start_line = sc.line
-    let start_col = sc.col
-    if peek(src, sc) == 48 {
-        let next = peek_at(src, sc, 1)
-        if next == 120 || next == 88 {
-            advance_ascii(src, mut sc, 2)
-            consume_radix_digits(src, mut sc, 16)
-            if is_ident_start(peek(src, sc)) { consume_ident_chars(src, mut sc) }
-            return make_token(src, .IntLit, start_pos, start_line, start_col, sc)
-        }
-        if next == 98 || next == 66 {
-            advance_ascii(src, mut sc, 2)
-            consume_radix_digits(src, mut sc, 2)
-            if is_ident_start(peek(src, sc)) { consume_ident_chars(src, mut sc) }
-            return make_token(src, .IntLit, start_pos, start_line, start_col, sc)
-        }
-        if next == 111 || next == 79 {
-            advance_ascii(src, mut sc, 2)
-            consume_radix_digits(src, mut sc, 8)
-            if is_ident_start(peek(src, sc)) { consume_ident_chars(src, mut sc) }
-            return make_token(src, .IntLit, start_pos, start_line, start_col, sc)
-        }
+priv fn detect_radix_prefix(b: u8) -> Option<u8> {
+    if b == 120 || b == 88 {
+        return .Some(16)
     }
-    consume_decimal_digits(src, mut sc)
+    if b == 98 || b == 66 {
+        return .Some(2)
+    }
+    if b == 111 || b == 79 {
+        return .Some(8)
+    }
+    .None
+}
+
+priv fn consume_number_suffix(src: str, mut sc: Scanner) {
+    if is_ident_start(peek(src, sc)) {
+        consume_ident_chars(src, mut sc)
+    }
+}
+
+priv fn consume_float_tail(src: str, mut sc: Scanner) -> bool {
     let is_float = false
     if peek(src, sc) == 46 && is_digit(peek_at(src, sc, 1)) {
         is_float = true
@@ -506,9 +500,24 @@ priv fn lex_number(src: str, mut sc: Scanner) -> Token {
         }
         consume_decimal_digits(src, mut sc)
     }
-    if is_ident_start(peek(src, sc)) {
-        consume_ident_chars(src, mut sc)
+    is_float
+}
+
+priv fn lex_number(src: str, mut sc: Scanner) -> Token {
+    let start_pos = sc.pos
+    let start_line = sc.line
+    let start_col = sc.col
+    if peek(src, sc) == 48 {
+        if detect_radix_prefix(peek_at(src, sc, 1)) is .Some(radix) {
+            advance_ascii(src, mut sc, 2)
+            consume_radix_digits(src, mut sc, radix)
+            consume_number_suffix(src, mut sc)
+            return make_token(src, .IntLit, start_pos, start_line, start_col, sc)
+        }
     }
+    consume_decimal_digits(src, mut sc)
+    let is_float = consume_float_tail(src, mut sc)
+    consume_number_suffix(src, mut sc)
     let kind = if is_float { TokenKind.FloatLit } else { TokenKind.IntLit }
     make_token(src, kind, start_pos, start_line, start_col, sc)
 }

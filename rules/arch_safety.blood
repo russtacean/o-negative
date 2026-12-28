@@ -75,14 +75,47 @@ priv fn last_path_segment(path: str) -> view str {
     full
 }
 
-/// Checks `ON501` (`boundary_violation`) against all matching `[[boundaries]]` rules.
-priv fn check_on501(ast: FileAst, cfg: Config, mut findings: Vec<Finding>) {
-    let active_rules: Vec<BoundaryRule> = []
-    for rule in cfg.boundaries {
-        if glob_matches(rule.from_pattern, ast.path) {
-            active_rules.push(rule.clone())
+/// Collects all `[[boundaries]]` rules whose `from_pattern` matches `path`.
+priv fn active_boundary_rules(boundaries: Vec<BoundaryRule>, path: str) -> Vec<BoundaryRule> {
+    let active: Vec<BoundaryRule> = []
+    for rule in boundaries {
+        if glob_matches(rule.from_pattern, path) {
+            active.push(rule.clone())
         }
     }
+    active
+}
+
+/// Emits `ON501` findings for each active boundary rule violated by `path`.
+priv fn report_boundary_violations(
+    ast: FileAst
+    active_rules: Vec<BoundaryRule>
+    path: str
+    span: Span
+    mut findings: Vec<Finding>
+) {
+    for rule in active_rules {
+        for forbid in rule.forbid {
+            if path_matches_forbid(path, forbid) {
+                findings.push(Finding {
+                    code: "ON501"
+                    slug: "boundary_violation"
+                    severity: .Warn
+                    file: ast.path.clone()
+                    span: span
+                    symbol: enclosing_symbol_for_line(ast, span.start_line, path)
+                    message: "reference to `$path` violates architectural boundary for `${rule.from_pattern}` (forbids `$forbid`)"
+                    hint: rule.reason.clone()
+                })
+                break
+            }
+        }
+    }
+}
+
+/// Checks `ON501` (`boundary_violation`) against all matching `[[boundaries]]` rules.
+priv fn check_on501(ast: FileAst, cfg: Config, mut findings: Vec<Finding>) {
+    let active_rules = active_boundary_rules(cfg.boundaries, ast.path)
     if active_rules.is_empty() {
         return
     }
@@ -103,23 +136,7 @@ priv fn check_on501(ast: FileAst, cfg: Config, mut findings: Vec<Finding>) {
             let start_span = tokens[pos].span
             let (path, end_span) = read_dotted_chain(tokens, mut pos)
             let span = merge_span(start_span, end_span)
-            for rule in active_rules {
-                for forbid in rule.forbid {
-                    if path_matches_forbid(path, forbid) {
-                        findings.push(Finding {
-                            code: "ON501"
-                            slug: "boundary_violation"
-                            severity: .Warn
-                            file: ast.path.clone()
-                            span: span
-                            symbol: enclosing_symbol_for_line(ast, span.start_line, path)
-                            message: "reference to `$path` violates architectural boundary for `${rule.from_pattern}` (forbids `$forbid`)"
-                            hint: rule.reason.clone()
-                        })
-                        break
-                    }
-                }
-            }
+            report_boundary_violations(ast, active_rules, path, span, mut findings)
             continue
         }
 
@@ -174,10 +191,73 @@ priv fn is_blocking_lock_path(path: str) -> bool {
         || path.starts_with("std.sys.Fs.")
 }
 
-/// Scans tokens inside `[scan_start, scan_end)` for blocking calls inside a mutex lock (`ON502`).
-priv fn scan_lock_body_for_blocking(
+/// Returns true if a qualified dotted path is a blocking call for either lock (`ON502`) or defer (`ON503`).
+priv fn is_blocking_path(path: str, is_defer: bool) -> bool {
+    if is_defer {
+        return is_blocking_defer_path(path)
+    }
+    is_blocking_lock_path(path)
+}
+
+/// Returns true if tokens at `j` are a `.send(` or `.recv(` method call within `scan_end`.
+priv fn is_blocking_method_call_at(tokens: Vec<Token>, j: u64, scan_end: u64) -> bool {
+    if tokens[j].kind != TokenKind.Dot || j + 2 >= scan_end {
+        return false
+    }
+    if tokens[j + 1].kind != TokenKind.Ident || tokens[j + 2].kind != TokenKind.LParen {
+        return false
+    }
+    let method = tokens[j + 1].text
+    method == "send" || method == "recv"
+}
+
+/// Returns true if tokens at `j` begin a non-dot-preceded dotted identifier chain within `[scan_start, scan_end)`.
+priv fn is_dotted_chain_at(tokens: Vec<Token>, j: u64, scan_start: u64, scan_end: u64) -> bool {
+    if j > scan_start && tokens[j - 1].kind == TokenKind.Dot {
+        return false
+    }
+    tokens[j].kind == TokenKind.Ident
+        && j + 2 < scan_end
+        && tokens[j + 1].kind == TokenKind.Dot
+        && tokens[j + 2].kind == TokenKind.Ident
+}
+
+/// Emits an `ON502` (lock) or `ON503` (defer) finding for a detected blocking call.
+priv fn emit_blocking_finding(
     ast: FileAst
     item_name: str
+    is_defer: bool
+    defer_kw: str
+    span: Span
+    call_desc: str
+    mut findings: Vec<Finding>
+) {
+    let code = if is_defer { "ON503" } else { "ON502" }
+    let slug = if is_defer { "blocking_in_defer" } else { "blocking_in_lock" }
+    let ctx = if is_defer { "`$defer_kw`" } else { "mutex lock" }
+    let hint = if is_defer {
+        "cancellation does not wake socket or channel waits inside `defer`/`errdefer`; close handles non-blockingly or use `try_send`/`try_recv`"
+    } else {
+        "release the lock before performing blocking I/O, sleep, or channel waits"
+    }
+    findings.push(Finding {
+        code: code
+        slug: slug
+        severity: .Warn
+        file: ast.path.clone()
+        span: span
+        symbol: item_name.clone()
+        message: "blocking call `$call_desc` inside $ctx in `$item_name`"
+        hint: hint
+    })
+}
+
+/// Scans tokens inside `[scan_start, scan_end)` for blocking calls inside a lock (`ON502`) or `defer`/`errdefer` (`ON503`).
+priv fn scan_range_for_blocking(
+    ast: FileAst
+    item_name: str
+    is_defer: bool
+    defer_kw: str
     scan_start: u64
     scan_end: u64
     mut findings: Vec<Finding>
@@ -185,53 +265,24 @@ priv fn scan_lock_body_for_blocking(
     let tokens = ast.tokens
     let j = scan_start
     while j < scan_end {
-        if tokens[j].kind == TokenKind.Dot && j + 2 < scan_end && tokens[j + 1].kind == TokenKind.Ident && tokens[j + 2].kind == TokenKind.LParen {
+        if is_blocking_method_call_at(tokens, j, scan_end) {
             let method = tokens[j + 1].text
-            if method == "send" || method == "recv" {
-                let span = merge_span(tokens[j].span, tokens[j + 1].span)
-                findings.push(Finding {
-                    code: "ON502"
-                    slug: "blocking_in_lock"
-                    severity: .Warn
-                    file: ast.path.clone()
-                    span: span
-                    symbol: item_name.clone()
-                    message: "blocking call `.$method(...)` inside mutex lock in `$item_name`"
-                    hint: "release the lock before performing blocking I/O, sleep, or channel waits"
-                })
-                j += 2
-                continue
-            }
+            let span = merge_span(tokens[j].span, tokens[j + 1].span)
+            emit_blocking_finding(ast, item_name, is_defer, defer_kw, span, ".$method(...)", mut findings)
+            j += 2
+            continue
         }
 
-        let preceded_by_dot = j > scan_start && tokens[j - 1].kind == TokenKind.Dot
-        if !preceded_by_dot && tokens[j].kind == TokenKind.Ident && j + 2 < scan_end && tokens[j + 1].kind == TokenKind.Dot && tokens[j + 2].kind == TokenKind.Ident {
+        if is_dotted_chain_at(tokens, j, scan_start, scan_end) {
             let start_span = tokens[j].span
             let (path, end_span) = read_dotted_chain(tokens, mut j)
-            if is_blocking_lock_path(path) {
-                findings.push(Finding {
-                    code: "ON502"
-                    slug: "blocking_in_lock"
-                    severity: .Warn
-                    file: ast.path.clone()
-                    span: merge_span(start_span, end_span)
-                    symbol: item_name.clone()
-                    message: "blocking call `$path` inside mutex lock in `$item_name`"
-                    hint: "release the lock before performing blocking I/O, sleep, or channel waits"
-                })
+            let span = merge_span(start_span, end_span)
+            if is_blocking_path(path, is_defer) {
+                emit_blocking_finding(ast, item_name, is_defer, defer_kw, span, path, mut findings)
             } else if j < scan_end && tokens[j].kind == TokenKind.LParen {
                 let seg: view str = last_path_segment(path)
                 if seg == "send" || seg == "recv" {
-                    findings.push(Finding {
-                        code: "ON502"
-                        slug: "blocking_in_lock"
-                        severity: .Warn
-                        file: ast.path.clone()
-                        span: merge_span(start_span, end_span)
-                        symbol: item_name.clone()
-                        message: "blocking call `.$seg(...)` inside mutex lock in `$item_name`"
-                        hint: "release the lock before performing blocking I/O, sleep, or channel waits"
-                    })
+                    emit_blocking_finding(ast, item_name, is_defer, defer_kw, span, ".$seg(...)", mut findings)
                 }
             }
             continue
@@ -262,31 +313,12 @@ priv fn check_on502_body(ast: FileAst, item_name: str, body_start: u64, body_end
         if brace_opt is .Some(open_b) {
             let close_b = find_matching_brace(tokens, open_b)
             let scan_end = if close_b < limit { close_b } else { limit }
-            scan_lock_body_for_blocking(ast, item_name, open_b + 1, scan_end, mut findings)
+            scan_range_for_blocking(ast, item_name, false, "", open_b + 1, scan_end, mut findings)
             i = if close_b < limit { close_b + 1 } else { limit }
             continue
         }
 
         i += 1
-    }
-}
-
-/// Checks `ON502` (`blocking_in_lock`) across all function and test bodies in `ast`.
-priv fn check_on502(ast: FileAst, mut findings: Vec<Finding>) {
-    for item in ast.items {
-        match item {
-            .Fn(f) => {
-                if f.has_body && f.body_tok_end > f.body_tok_start {
-                    check_on502_body(ast, f.name, f.body_tok_start, f.body_tok_end, mut findings)
-                }
-            }
-            .Test(t) => {
-                if t.body_tok_end > t.body_tok_start {
-                    check_on502_body(ast, t.name, t.body_tok_start, t.body_tok_end, mut findings)
-                }
-            }
-            .Decl(_) => ()
-        }
     }
 }
 
@@ -309,74 +341,6 @@ priv fn is_blocking_defer_path(path: str) -> bool {
         return !is_nonblocking_defer_suffix(seg)
     }
     false
-}
-
-/// Scans tokens inside `[scan_start, scan_end)` of a `defer`/`errdefer` action for blocking calls (`ON503`).
-priv fn scan_defer_for_blocking(
-    ast: FileAst
-    item_name: str
-    defer_kw: str
-    scan_start: u64
-    scan_end: u64
-    mut findings: Vec<Finding>
-) {
-    let tokens = ast.tokens
-    let j = scan_start
-    while j < scan_end {
-        if tokens[j].kind == TokenKind.Dot && j + 2 < scan_end && tokens[j + 1].kind == TokenKind.Ident && tokens[j + 2].kind == TokenKind.LParen {
-            let method = tokens[j + 1].text
-            if method == "send" || method == "recv" {
-                let span = merge_span(tokens[j].span, tokens[j + 1].span)
-                findings.push(Finding {
-                    code: "ON503"
-                    slug: "blocking_in_defer"
-                    severity: .Warn
-                    file: ast.path.clone()
-                    span: span
-                    symbol: item_name.clone()
-                    message: "blocking call `.$method(...)` inside `$defer_kw` in `$item_name`"
-                    hint: "cancellation does not wake socket or channel waits inside `defer`/`errdefer`; close handles non-blockingly or use `try_send`/`try_recv`"
-                })
-                j += 2
-                continue
-            }
-        }
-
-        let preceded_by_dot = j > scan_start && tokens[j - 1].kind == TokenKind.Dot
-        if !preceded_by_dot && tokens[j].kind == TokenKind.Ident && j + 2 < scan_end && tokens[j + 1].kind == TokenKind.Dot && tokens[j + 2].kind == TokenKind.Ident {
-            let start_span = tokens[j].span
-            let (path, end_span) = read_dotted_chain(tokens, mut j)
-            if is_blocking_defer_path(path) {
-                findings.push(Finding {
-                    code: "ON503"
-                    slug: "blocking_in_defer"
-                    severity: .Warn
-                    file: ast.path.clone()
-                    span: merge_span(start_span, end_span)
-                    symbol: item_name.clone()
-                    message: "blocking call `$path` inside `$defer_kw` in `$item_name`"
-                    hint: "cancellation does not wake socket or channel waits inside `defer`/`errdefer`; close handles non-blockingly or use `try_send`/`try_recv`"
-                })
-            } else if j < scan_end && tokens[j].kind == TokenKind.LParen {
-                let seg: view str = last_path_segment(path)
-                if seg == "send" || seg == "recv" {
-                    findings.push(Finding {
-                        code: "ON503"
-                        slug: "blocking_in_defer"
-                        severity: .Warn
-                        file: ast.path.clone()
-                        span: merge_span(start_span, end_span)
-                        symbol: item_name.clone()
-                        message: "blocking call `.$seg(...)` inside `$defer_kw` in `$item_name`"
-                        hint: "cancellation does not wake socket or channel waits inside `defer`/`errdefer`; close handles non-blockingly or use `try_send`/`try_recv`"
-                    })
-                }
-            }
-            continue
-        }
-
-        j += 1
-    }
 }
 
 /// Finds the end token index (exclusive) of a single-expression `defer` / `errdefer` statement.
@@ -416,12 +380,12 @@ priv fn check_on503_body(ast: FileAst, item_name: str, body_start: u64, body_end
                 let open_b = i + 1
                 let close_b = find_matching_brace(tokens, open_b)
                 let scan_end = if close_b < limit { close_b } else { limit }
-                scan_defer_for_blocking(ast, item_name, kw, open_b + 1, scan_end, mut findings)
+                scan_range_for_blocking(ast, item_name, true, kw, open_b + 1, scan_end, mut findings)
                 i = if close_b < limit { close_b + 1 } else { limit }
                 continue
             }
             let expr_end = find_defer_expr_end(tokens, i + 1, limit, defer_line)
-            scan_defer_for_blocking(ast, item_name, kw, i + 1, expr_end, mut findings)
+            scan_range_for_blocking(ast, item_name, true, kw, i + 1, expr_end, mut findings)
             i = expr_end
             continue
         }
@@ -429,18 +393,34 @@ priv fn check_on503_body(ast: FileAst, item_name: str, body_start: u64, body_end
     }
 }
 
-/// Checks `ON503` (`blocking_in_defer`) across all function and test bodies in `ast`.
-priv fn check_on503(ast: FileAst, mut findings: Vec<Finding>) {
+/// Dispatches a single function or test body to the `ON502` (lock) or `ON503` (defer) checker.
+priv fn dispatch_blocking_body(
+    ast: FileAst
+    is_defer: bool
+    item_name: str
+    body_start: u64
+    body_end: u64
+    mut findings: Vec<Finding>
+) {
+    if is_defer {
+        check_on503_body(ast, item_name, body_start, body_end, mut findings)
+    } else {
+        check_on502_body(ast, item_name, body_start, body_end, mut findings)
+    }
+}
+
+/// Checks `ON502` (when `is_defer == false`) or `ON503` (when `is_defer == true`) across all function and test bodies in `ast`.
+priv fn check_blocking_bodies(ast: FileAst, is_defer: bool, mut findings: Vec<Finding>) {
     for item in ast.items {
         match item {
             .Fn(f) => {
                 if f.has_body && f.body_tok_end > f.body_tok_start {
-                    check_on503_body(ast, f.name, f.body_tok_start, f.body_tok_end, mut findings)
+                    dispatch_blocking_body(ast, is_defer, f.name, f.body_tok_start, f.body_tok_end, mut findings)
                 }
             }
             .Test(t) => {
                 if t.body_tok_end > t.body_tok_start {
-                    check_on503_body(ast, t.name, t.body_tok_start, t.body_tok_end, mut findings)
+                    dispatch_blocking_body(ast, is_defer, t.name, t.body_tok_start, t.body_tok_end, mut findings)
                 }
             }
             .Decl(_) => ()
@@ -452,7 +432,7 @@ priv fn check_on503(ast: FileAst, mut findings: Vec<Finding>) {
 priv fn check_arch_safety_rules(ast: FileAst, cfg: Config) -> Vec<Finding> {
     let findings: Vec<Finding> = []
     check_on501(ast, cfg, mut findings)
-    check_on502(ast, mut findings)
-    check_on503(ast, mut findings)
+    check_blocking_bodies(ast, false, mut findings)
+    check_blocking_bodies(ast, true, mut findings)
     findings
 }

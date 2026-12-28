@@ -57,7 +57,7 @@ priv struct RawLayer {
     boundaries: Vec<BoundaryRule>
 }
 
-const MAX_EXTEND_DEPTH: u64 = 8
+priv const MAX_EXTEND_DEPTH: u64 = 8
 
 /// Returns the built-in default configuration.
 priv fn default_config() -> Config {
@@ -201,6 +201,28 @@ priv fn parse_per_file_ignores_table(path: str, val: toml.Value, mut layer: RawL
     }
 }
 
+priv fn expect_non_empty_str(path: str, label: str, val: toml.Value) -> str fails { ConfigError } {
+    match val {
+        toml.Value.Str { v } => {
+            if v.is_empty() {
+                fail cfg_err(path, "$label must not be empty")
+            }
+            v.clone()
+        }
+        _ => fail cfg_err(path, "$label must be a string")
+    }
+}
+
+priv fn expect_non_empty_str_list(path: str, label: str, val: toml.Value) -> Vec<str> fails { ConfigError } {
+    let list = expect_str_list(path, label, val)?
+    for s in list {
+        if s.is_empty() {
+            fail cfg_err(path, "$label must not contain empty strings")
+        }
+    }
+    list
+}
+
 priv fn parse_single_boundary(path: str, idx: u64, item: toml.Value) -> BoundaryRule fails { ConfigError } {
     let entries = match item {
         toml.Value.Table { entries } => entries
@@ -211,33 +233,11 @@ priv fn parse_single_boundary(path: str, idx: u64, item: toml.Value) -> Boundary
     let reason: Option<str> = .None
     for e in entries {
         if e.key == "from" {
-            match e.value {
-                toml.Value.Str { v } => {
-                    if v.is_empty() {
-                        fail cfg_err(path, "boundaries[$idx].from must not be empty")
-                    }
-                    from_pat = .Some(v.clone())
-                }
-                _ => fail cfg_err(path, "boundaries[$idx].from must be a string")
-            }
+            from_pat = .Some(expect_non_empty_str(path, "boundaries[$idx].from", e.value)?)
         } else if e.key == "forbid" {
-            let list = expect_str_list(path, "boundaries[$idx].forbid", e.value)?
-            for s in list {
-                if s.is_empty() {
-                    fail cfg_err(path, "boundaries[$idx].forbid must not contain empty strings")
-                }
-            }
-            forbid = .Some(list)
+            forbid = .Some(expect_non_empty_str_list(path, "boundaries[$idx].forbid", e.value)?)
         } else if e.key == "reason" {
-            match e.value {
-                toml.Value.Str { v } => {
-                    if v.is_empty() {
-                        fail cfg_err(path, "boundaries[$idx].reason must not be empty")
-                    }
-                    reason = .Some(v.clone())
-                }
-                _ => fail cfg_err(path, "boundaries[$idx].reason must be a string")
-            }
+            reason = .Some(expect_non_empty_str(path, "boundaries[$idx].reason", e.value)?)
         } else {
             fail cfg_err(path, "unknown key '${e.key}' in boundaries[$idx]")
         }
@@ -469,6 +469,52 @@ priv fn basename_of(path: view str) -> view str {
     path
 }
 
+priv fn glob_step_double_star(pat: view str, text: view str, pi: u64, stride: u64, mut dp: Vec<bool>) {
+    let plen = pat.len()
+    let tlen = text.len()
+    let has_slash = pi + 2 < plen && pat.byte(pi + 2) == '/'
+    let next_pi = if has_slash { pi + 3 } else { pi + 2 }
+    for ti in 0..=tlen {
+        if !dp[pi * stride + ti] {
+            continue
+        }
+        if !has_slash || ti == 0 || text.byte(ti - 1) == '/' {
+            dp[next_pi * stride + ti] = true
+        }
+        if ti < tlen {
+            dp[pi * stride + (ti + 1)] = true
+        }
+    }
+}
+
+priv fn glob_step_star(text: view str, pi: u64, stride: u64, mut dp: Vec<bool>) {
+    let tlen = text.len()
+    for ti in 0..=tlen {
+        if !dp[pi * stride + ti] {
+            continue
+        }
+        dp[(pi + 1) * stride + ti] = true
+        if ti < tlen && text.byte(ti) != '/' {
+            dp[pi * stride + (ti + 1)] = true
+        }
+    }
+}
+
+priv fn glob_step_single(text: view str, pbyte: u8, pi: u64, stride: u64, mut dp: Vec<bool>) {
+    let tlen = text.len()
+    let is_any = pbyte == '?'
+    for ti in 0..tlen {
+        if !dp[pi * stride + ti] {
+            continue
+        }
+        let ch = text.byte(ti)
+        let matched = if is_any { ch != '/' } else { ch == pbyte }
+        if matched {
+            dp[(pi + 1) * stride + (ti + 1)] = true
+        }
+    }
+}
+
 priv fn glob_dp_match(pat: view str, text: view str) -> bool {
     let plen = pat.len()
     let tlen = text.len()
@@ -480,41 +526,11 @@ priv fn glob_dp_match(pat: view str, text: view str) -> bool {
         let pbyte = pat.byte(pi)
         let is_double_star = pbyte == '*' && pi + 1 < plen && pat.byte(pi + 1) == '*'
         if is_double_star {
-            let has_slash = pi + 2 < plen && pat.byte(pi + 2) == '/'
-            let next_pi = if has_slash { pi + 3 } else { pi + 2 }
-            for ti in 0..=tlen {
-                if !dp[pi * stride + ti] {
-                    continue
-                }
-                if !has_slash || ti == 0 || text.byte(ti - 1) == '/' {
-                    dp[next_pi * stride + ti] = true
-                }
-                if ti < tlen {
-                    dp[pi * stride + (ti + 1)] = true
-                }
-            }
+            glob_step_double_star(pat, text, pi, stride, mut dp)
         } else if pbyte == '*' {
-            for ti in 0..=tlen {
-                if !dp[pi * stride + ti] {
-                    continue
-                }
-                dp[(pi + 1) * stride + ti] = true
-                if ti < tlen && text.byte(ti) != '/' {
-                    dp[pi * stride + (ti + 1)] = true
-                }
-            }
-        } else if pbyte == '?' {
-            for ti in 0..tlen {
-                if dp[pi * stride + ti] && text.byte(ti) != '/' {
-                    dp[(pi + 1) * stride + (ti + 1)] = true
-                }
-            }
+            glob_step_star(text, pi, stride, mut dp)
         } else {
-            for ti in 0..tlen {
-                if dp[pi * stride + ti] && text.byte(ti) == pbyte {
-                    dp[(pi + 1) * stride + (ti + 1)] = true
-                }
-            }
+            glob_step_single(text, pbyte, pi, stride, mut dp)
         }
     }
     dp[plen * stride + tlen]

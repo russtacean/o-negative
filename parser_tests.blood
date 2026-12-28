@@ -1,5 +1,25 @@
 namespace oneg
 
+priv fn assert_decl_item(item: Item, kind: DeclKind, name: str, vis: Visibility) {
+    if item is .Decl(d) {
+        assert d.kind == kind
+        assert d.name == name
+        assert d.visibility == vis
+    } else {
+        assert false
+    }
+}
+
+priv fn assert_top_fn_item(item: Item, name: str, vis: Visibility) {
+    if item is .Fn(f) {
+        assert f.name == name
+        assert f.visibility == vis
+        assert !f.is_member
+    } else {
+        assert false
+    }
+}
+
 test "parse namespace and visibility across top-level declarations" {
     let src = """
 namespace foo.bar.baz
@@ -31,13 +51,7 @@ fn bare_fn() -> u64 { 3 }
         assert false
     }
 
-    if ast.items[1] is .Decl(d) {
-        assert d.kind == DeclKind.Enum
-        assert d.name == "PrivateEnum"
-        assert d.visibility == Visibility.Priv
-    } else {
-        assert false
-    }
+    assert_decl_item(ast.items[1], DeclKind.Enum, "PrivateEnum", Visibility.Priv)
 
     if ast.items[2] is .Decl(d) {
         assert d.kind == DeclKind.Const
@@ -49,21 +63,8 @@ fn bare_fn() -> u64 { 3 }
         assert false
     }
 
-    if ast.items[3] is .Decl(d) {
-        assert d.kind == DeclKind.TypeAlias
-        assert d.name == "Alias"
-        assert d.visibility == Visibility.Pub
-    } else {
-        assert false
-    }
-
-    if ast.items[4] is .Decl(d) {
-        assert d.kind == DeclKind.Trait
-        assert d.name == "Helper"
-        assert d.visibility == Visibility.Priv
-    } else {
-        assert false
-    }
+    assert_decl_item(ast.items[3], DeclKind.TypeAlias, "Alias", Visibility.Pub)
+    assert_decl_item(ast.items[4], DeclKind.Trait, "Helper", Visibility.Priv)
 
     if ast.items[5] is .Fn(f) {
         assert f.name == "run"
@@ -74,13 +75,7 @@ fn bare_fn() -> u64 { 3 }
         assert false
     }
 
-    if ast.items[6] is .Decl(d) {
-        assert d.kind == DeclKind.Service
-        assert d.name == "BareService"
-        assert d.visibility == Visibility.Bare
-    } else {
-        assert false
-    }
+    assert_decl_item(ast.items[6], DeclKind.Service, "BareService", Visibility.Bare)
 
     if ast.items[7] is .Fn(f) {
         assert f.name == "ping"
@@ -100,21 +95,8 @@ fn bare_fn() -> u64 { 3 }
         assert false
     }
 
-    if ast.items[9] is .Fn(f) {
-        assert f.name == "hidden"
-        assert f.visibility == Visibility.Priv
-        assert !f.is_member
-    } else {
-        assert false
-    }
-
-    if ast.items[10] is .Fn(f) {
-        assert f.name == "bare_fn"
-        assert f.visibility == Visibility.Bare
-        assert !f.is_member
-    } else {
-        assert false
-    }
+    assert_top_fn_item(ast.items[9], "hidden", Visibility.Priv)
+    assert_top_fn_item(ast.items[10], "bare_fn", Visibility.Bare)
 }
 
 test "parse linear types, extern service, and bundle" {

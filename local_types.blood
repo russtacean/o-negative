@@ -73,6 +73,31 @@ priv fn find_let_type_end(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
     pos
 }
 
+priv fn is_rhs_terminator(tokens: Vec<Token>, start: u64, pos: u64, k: TokenKind) -> bool {
+    if k == TokenKind.Semi || k == TokenKind.RBrace {
+        return true
+    }
+    pos > start && starts_new_line(tokens, pos) && k != TokenKind.Dot
+}
+
+priv fn update_delim_depth(k: TokenKind, mut paren: u64, mut brace: u64, mut bracket: u64) {
+    match k {
+        .LParen => paren += 1
+        .RParen => {
+            if paren > 0 { paren -= 1 }
+        }
+        .LBrace => brace += 1
+        .RBrace => {
+            if brace > 0 { brace -= 1 }
+        }
+        .LBracket => bracket += 1
+        .RBracket => {
+            if bracket > 0 { bracket -= 1 }
+        }
+        _ => ()
+    }
+}
+
 priv fn find_rhs_end(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
     let pos = start
     let paren: u64 = 0
@@ -83,27 +108,10 @@ priv fn find_rhs_end(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
         if k == TokenKind.Eof {
             break
         }
-        if paren == 0 && brace == 0 && bracket == 0 {
-            if k == TokenKind.Semi || k == TokenKind.RBrace {
-                break
-            }
-            if pos > start && starts_new_line(tokens, pos) && k != TokenKind.Dot {
-                break
-            }
+        if paren == 0 && brace == 0 && bracket == 0 && is_rhs_terminator(tokens, start, pos, k) {
+            break
         }
-        if k == TokenKind.LParen {
-            paren += 1
-        } else if k == TokenKind.RParen {
-            if paren > 0 { paren -= 1 }
-        } else if k == TokenKind.LBrace {
-            brace += 1
-        } else if k == TokenKind.RBrace {
-            if brace > 0 { brace -= 1 }
-        } else if k == TokenKind.LBracket {
-            bracket += 1
-        } else if k == TokenKind.RBracket {
-            if bracket > 0 { bracket -= 1 }
-        }
+        update_delim_depth(k, mut paren, mut brace, mut bracket)
         pos += 1
     }
     pos

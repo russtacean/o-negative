@@ -58,6 +58,30 @@ priv fn check_fn_effect_rules(path: str, f: FnItem, mut out: Vec<Finding>) {
     }
 }
 
+priv fn check_provide_layer_ident(
+    path: str
+    test_name: str
+    tokens: Vec<Token>
+    mut j: u64
+    mut out: Vec<Finding>
+) {
+    let path_start = j
+    let layer_path = parse_dotted_path(tokens, mut j)
+    let path_end = if j > path_start { j - 1 } else { path_start }
+    if is_live_layer_path(layer_path) {
+        out.push(Finding {
+            code: "ON403"
+            slug: "live_layer_in_test"
+            severity: .Advice
+            file: path.clone()
+            span: merge_span(tok_span(tokens, path_start), tok_span(tokens, path_end))
+            symbol: test_name.clone()
+            message: "test `${test_name}` provides live layer `${layer_path}`"
+            hint: "use MemFs, Clock.Fixed/Clock.Test, Env.Test, Stdio.Capture, or Tasks.Deterministic (or @tag(\"integration\"))"
+        })
+    }
+}
+
 priv fn scan_provide_header_layers(
     path: str
     test_name: str
@@ -70,21 +94,7 @@ priv fn scan_provide_header_layers(
     while j < header_limit {
         let k = tok_kind(tokens, j)
         if k == TokenKind.Ident {
-            let path_start = j
-            let layer_path = parse_dotted_path(tokens, mut j)
-            let path_end = if j > path_start { j - 1 } else { path_start }
-            if is_live_layer_path(layer_path) {
-                out.push(Finding {
-                    code: "ON403"
-                    slug: "live_layer_in_test"
-                    severity: .Advice
-                    file: path.clone()
-                    span: merge_span(tok_span(tokens, path_start), tok_span(tokens, path_end))
-                    symbol: test_name.clone()
-                    message: "test `${test_name}` provides live layer `${layer_path}`"
-                    hint: "use MemFs, Clock.Fixed/Clock.Test, Env.Test, Stdio.Capture, or Tasks.Deterministic (or @tag(\"integration\"))"
-                })
-            }
+            check_provide_layer_ident(path, test_name, tokens, mut j, mut out)
         } else if k == TokenKind.LParen {
             let close = find_matching_paren(tokens, j)
             j = if close < header_limit { close + 1 } else { header_limit }

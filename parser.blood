@@ -371,6 +371,46 @@ priv fn parse_visibility(tokens: Vec<Token>, mut pos: u64) -> Visibility {
     .Bare
 }
 
+priv fn step_delim_depth(k: TokenKind, depth: u64) -> u64 {
+    if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.LBrace || k == TokenKind.Lt {
+        return depth + 1
+    }
+    if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.RBrace || k == TokenKind.Gt {
+        return if depth > 0 { depth - 1 } else { 0 }
+    }
+    if k == TokenKind.Shr {
+        return if depth >= 2 { depth - 2 } else { 0 }
+    }
+    depth
+}
+
+priv fn step_type_delim_depth(k: TokenKind, depth: u64) -> u64 {
+    if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.Lt {
+        return depth + 1
+    }
+    if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.Gt {
+        return if depth > 0 { depth - 1 } else { 0 }
+    }
+    if k == TokenKind.Shr {
+        return if depth >= 2 { depth - 2 } else { 0 }
+    }
+    depth
+}
+
+priv fn parse_param_type(tokens: Vec<Token>, start: u64, end: u64) -> str {
+    let type_end = start
+    let depth: u64 = 0
+    while type_end < end {
+        let k = tokens[type_end].kind
+        if k == TokenKind.Eq && depth == 0 {
+            break
+        }
+        depth = step_delim_depth(k, depth)
+        type_end += 1
+    }
+    join_tokens(tokens, start, type_end)
+}
+
 priv fn parse_single_param(tokens: Vec<Token>, start: u64, end: u64) -> Option<Param> {
     if start >= end {
         return .None
@@ -394,23 +434,7 @@ priv fn parse_single_param(tokens: Vec<Token>, start: u64, end: u64) -> Option<P
     p += 1
     let type_text: str = ""
     if p < end && tok_kind(tokens, p) == TokenKind.Colon {
-        p += 1
-        let type_end = p
-        let depth: u64 = 0
-        while type_end < end {
-            let k = tokens[type_end].kind
-            if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.LBrace || k == TokenKind.Lt {
-                depth += 1
-            } else if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.RBrace || k == TokenKind.Gt {
-                if depth > 0 { depth -= 1 }
-            } else if k == TokenKind.Shr {
-                if depth >= 2 { depth -= 2 } else { depth = 0 }
-            } else if k == TokenKind.Eq && depth == 0 {
-                break
-            }
-            type_end += 1
-        }
-        type_text = join_tokens(tokens, p, type_end)
+        type_text = parse_param_type(tokens, p + 1, end)
     }
     .Some(Param {
         name: name
@@ -432,17 +456,13 @@ priv fn parse_params(tokens: Vec<Token>, mut pos: u64) -> Vec<Param> {
     let depth: u64 = 0
     while i < close {
         let k = tokens[i].kind
-        if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.LBrace || k == TokenKind.Lt {
-            depth += 1
-        } else if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.RBrace || k == TokenKind.Gt {
-            if depth > 0 { depth -= 1 }
-        } else if k == TokenKind.Shr {
-            if depth >= 2 { depth -= 2 } else { depth = 0 }
-        } else if k == TokenKind.Comma && depth == 0 {
+        if k == TokenKind.Comma && depth == 0 {
             if parse_single_param(tokens, seg_start, i) is .Some(param) {
                 params.push(param)
             }
             seg_start = i + 1
+        } else {
+            depth = step_delim_depth(k, depth)
         }
         i += 1
     }
@@ -480,6 +500,17 @@ priv fn parse_path_set_into(tokens: Vec<Token>, mut pos: u64, mut out: Vec<str>)
     }
 }
 
+priv fn is_fn_header_clause_stop(tokens: Vec<Token>, pos: u64, allow_newline_starter: bool) -> bool {
+    let k = tokens[pos].kind
+    if k == TokenKind.LBrace || k == TokenKind.RBrace || k == TokenKind.Semi {
+        return true
+    }
+    if is_fn_clause_kw(tokens, pos) {
+        return true
+    }
+    allow_newline_starter && starts_new_line(tokens, pos) && is_top_level_starter(tokens, pos)
+}
+
 priv fn parse_return_type(tokens: Vec<Token>, mut pos: u64) -> str {
     if tok_kind(tokens, pos) != TokenKind.Arrow {
         return ""
@@ -492,24 +523,10 @@ priv fn parse_return_type(tokens: Vec<Token>, mut pos: u64) -> str {
         if k == TokenKind.Eof {
             break
         }
-        if depth == 0 {
-            if k == TokenKind.LBrace || k == TokenKind.RBrace || k == TokenKind.Semi {
-                break
-            }
-            if is_fn_clause_kw(tokens, pos) {
-                break
-            }
-            if pos > start && starts_new_line(tokens, pos) && is_top_level_starter(tokens, pos) {
-                break
-            }
+        if depth == 0 && is_fn_header_clause_stop(tokens, pos, pos > start) {
+            break
         }
-        if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.Lt {
-            depth += 1
-        } else if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.Gt {
-            if depth > 0 { depth -= 1 }
-        } else if k == TokenKind.Shr {
-            if depth >= 2 { depth -= 2 } else { depth = 0 }
-        }
+        depth = step_type_delim_depth(k, depth)
         pos += 1
     }
     join_tokens(tokens, start, pos)
@@ -527,24 +544,10 @@ priv fn skip_clause_expr(tokens: Vec<Token>, mut pos: u64) {
         if k == TokenKind.Eof {
             break
         }
-        if depth == 0 {
-            if k == TokenKind.LBrace || k == TokenKind.RBrace || k == TokenKind.Semi {
-                break
-            }
-            if is_fn_clause_kw(tokens, pos) {
-                break
-            }
-            if starts_new_line(tokens, pos) && is_top_level_starter(tokens, pos) {
-                break
-            }
+        if depth == 0 && is_fn_header_clause_stop(tokens, pos, true) {
+            break
         }
-        if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.Lt {
-            depth += 1
-        } else if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.Gt {
-            if depth > 0 { depth -= 1 }
-        } else if k == TokenKind.Shr {
-            if depth >= 2 { depth -= 2 } else { depth = 0 }
-        }
+        depth = step_type_delim_depth(k, depth)
         pos += 1
     }
 }
@@ -748,6 +751,38 @@ priv fn parse_member_fns(tokens: Vec<Token>, body_start: u64, body_end: u64, mut
     }
 }
 
+priv fn skip_decl_header_to_body(tokens: Vec<Token>, mut pos: u64) {
+    while pos < tokens.len() {
+        let k = tokens[pos].kind
+        if k == TokenKind.LBrace || k == TokenKind.Eof {
+            break
+        }
+        if k == TokenKind.Eq {
+            skip_non_braced_decl_tail(tokens, mut pos)
+            break
+        }
+        if starts_new_line(tokens, pos) && is_top_level_starter(tokens, pos) {
+            break
+        }
+        pos += 1
+    }
+}
+
+priv fn consume_braced_body(tokens: Vec<Token>, mut pos: u64, mut body_tok_start: u64, mut body_tok_end: u64) {
+    if tok_kind(tokens, pos) != TokenKind.LBrace {
+        return
+    }
+    body_tok_start = pos
+    let close = find_matching_brace(tokens, pos)
+    if tok_kind(tokens, close) == TokenKind.RBrace {
+        body_tok_end = close + 1
+        pos = close + 1
+    } else {
+        body_tok_end = close
+        pos = close
+    }
+}
+
 priv fn parse_decl(
     tokens: Vec<Token>
     mut pos: u64
@@ -771,31 +806,8 @@ priv fn parse_decl(
     if kind == DeclKind.Const || kind == DeclKind.TypeAlias {
         skip_non_braced_decl_tail(tokens, mut pos)
     } else {
-        while pos < tokens.len() {
-            let k = tokens[pos].kind
-            if k == TokenKind.LBrace || k == TokenKind.Eof {
-                break
-            }
-            if k == TokenKind.Eq {
-                skip_non_braced_decl_tail(tokens, mut pos)
-                break
-            }
-            if starts_new_line(tokens, pos) && is_top_level_starter(tokens, pos) {
-                break
-            }
-            pos += 1
-        }
-        if tok_kind(tokens, pos) == TokenKind.LBrace {
-            body_tok_start = pos
-            let close = find_matching_brace(tokens, pos)
-            if tok_kind(tokens, close) == TokenKind.RBrace {
-                body_tok_end = close + 1
-                pos = close + 1
-            } else {
-                body_tok_end = close
-                pos = close
-            }
-        }
+        skip_decl_header_to_body(tokens, mut pos)
+        consume_braced_body(tokens, mut pos, mut body_tok_start, mut body_tok_end)
     }
 
     let end_span = if pos > 0 { tok_span(tokens, pos - 1) } else { start_span }
