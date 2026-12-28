@@ -1,0 +1,119 @@
+namespace oneg
+
+test "all_rules has 20 unique non-empty rules" {
+    let rules = all_rules()
+    assert rules.len() == 20
+    let codes: Set<str> = Set.new()
+    let slugs: Set<str> = Set.new()
+    for r in rules {
+        assert !r.code.is_empty()
+        assert !r.slug.is_empty()
+        assert !r.group.is_empty()
+        assert !r.summary.is_empty()
+        assert !r.rationale.is_empty()
+        assert !r.bad_example.is_empty()
+        assert !r.good_example.is_empty()
+        assert is_valid_rule_or_group(r.group)
+        assert matches_rule_spec(r.code, r.slug, r.group)
+        assert codes.insert(r.code.clone())
+        assert slugs.insert(r.slug.clone())
+    }
+    assert codes.len() == 20
+    assert slugs.len() == 20
+}
+
+test "find_rule matches by code, slug, and returns None when missing" {
+    let by_code = find_rule("ON101")
+    assert by_code.is_some()
+    if by_code is .Some(r) {
+        assert r.code == "ON101"
+        assert r.slug == "cognitive_complexity"
+        assert r.group == "ON1xx"
+        assert r.default_severity == Severity.Warn
+    }
+
+    let by_slug = find_rule("cognitive_complexity")
+    assert by_slug.is_some()
+    if by_slug is .Some(r) {
+        assert r.code == "ON101"
+        assert r.slug == "cognitive_complexity"
+    }
+
+    let advice_207 = find_rule("ON207")
+    assert advice_207.is_some()
+    if advice_207 is .Some(r) {
+        assert r.slug == "wall_clock_sleep_in_test"
+        assert r.default_severity == Severity.Advice
+    }
+
+    let advice_303 = find_rule("str_clear_in_pure")
+    assert advice_303.is_some()
+    if advice_303 is .Some(r) {
+        assert r.code == "ON303"
+        assert r.default_severity == Severity.Advice
+    }
+
+    let advice_403 = find_rule("ON403")
+    assert advice_403.is_some()
+    if advice_403 is .Some(r) {
+        assert r.slug == "live_layer_in_test"
+        assert r.default_severity == Severity.Advice
+    }
+
+    assert find_rule("ON999").is_none()
+    assert find_rule("").is_none()
+    assert find_rule("ON1xx").is_none()
+}
+
+test "is_valid_rule_or_group validates codes, slugs, groups, and rejects invalid" {
+    assert is_valid_rule_or_group("ON101")
+    assert is_valid_rule_or_group("ON503")
+    assert is_valid_rule_or_group("cognitive_complexity")
+    assert is_valid_rule_or_group("blocking_in_defer")
+    assert is_valid_rule_or_group("ON1xx")
+    assert is_valid_rule_or_group("ON2xx")
+    assert is_valid_rule_or_group("ON3xx")
+    assert is_valid_rule_or_group("ON4xx")
+    assert is_valid_rule_or_group("ON5xx")
+
+    assert !is_valid_rule_or_group("ON6xx")
+    assert !is_valid_rule_or_group("ON0xx")
+    assert !is_valid_rule_or_group("ON999")
+    assert !is_valid_rule_or_group("")
+    assert !is_valid_rule_or_group("bogus")
+}
+
+test "matches_rule_spec matches exact code, slug, group prefix, and rejects non-matches" {
+    assert matches_rule_spec("ON101", "cognitive_complexity", "ON101")
+    assert matches_rule_spec("ON101", "cognitive_complexity", "cognitive_complexity")
+    assert matches_rule_spec("ON101", "cognitive_complexity", "ON1xx")
+    assert matches_rule_spec("ON503", "blocking_in_defer", "ON5xx")
+
+    assert !matches_rule_spec("ON101", "cognitive_complexity", "ON102")
+    assert !matches_rule_spec("ON101", "cognitive_complexity", "ON2xx")
+    assert !matches_rule_spec("ON101", "cognitive_complexity", "deep_nesting")
+    assert !matches_rule_spec("ON101", "cognitive_complexity", "")
+    assert !matches_rule_spec("ON101", "cognitive_complexity", "ON6xx")
+}
+
+test "severity_str returns lowercase labels" {
+    assert severity_str(Severity.Warn) == "warn"
+    assert severity_str(Severity.Advice) == "advice"
+}
+
+test "Span and Finding construct and compare with Eq" {
+    let span = Span { start_line: 10, start_col: 1, end_line: 12, end_col: 5 }
+    let f = Finding {
+        code: "ON101"
+        slug: "cognitive_complexity"
+        severity: .Warn
+        file: "src/parser.blood"
+        span: span
+        symbol: "parse_expr"
+        message: "complexity 24 (max 20)"
+        hint: "extract helper"
+    }
+    assert f.span == span
+    assert f.severity == Severity.Warn
+    assert f.code == "ON101"
+}

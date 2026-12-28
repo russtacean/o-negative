@@ -1,0 +1,5 @@
+Package {
+    name: "oneg"
+    entry: "oneg.main"
+    toolchain: "0.0.25"
+}
