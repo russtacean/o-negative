@@ -1,0 +1,154 @@
+namespace oneg
+
+priv fn parse_first_fn_types(src: str) -> LocalTypes {
+    let ast = parse_file("test.blood", src)
+    for item in ast.items {
+        if item is .Fn(f) {
+            return collect_local_types(f.params, ast.tokens, f.body_tok_start, f.body_tok_end)
+        }
+    }
+    LocalTypes { types: Map.new() }
+}
+
+test "infer_type_text classifies known and unknown types" {
+    assert infer_type_text("str") == KnownType.Str
+    assert infer_type_text("  str  ") == KnownType.Str
+    assert infer_type_text("view str") == KnownType.ViewStr
+    assert infer_type_text("Bytes") == KnownType.Bytes
+    assert infer_type_text("std.bytes.Bytes") == KnownType.Bytes
+    assert infer_type_text("Vec") == KnownType.Vec
+    assert infer_type_text("Vec<u64>") == KnownType.Vec
+    assert infer_type_text("std.Vec<str>") == KnownType.Vec
+    assert infer_type_text("Map") == KnownType.Map
+    assert infer_type_text("Map<str, u64>") == KnownType.Map
+    assert infer_type_text("std.Map<str, u64>") == KnownType.Map
+    assert infer_type_text("OrderedMap<str, u64>") == KnownType.Map
+    assert infer_type_text("std.OrderedMap<str, u64>") == KnownType.Map
+    assert infer_type_text("SecureMap<str, u64>") == KnownType.Map
+    assert infer_type_text("std.SecureMap<str, u64>") == KnownType.Map
+    assert infer_type_text("Set") == KnownType.Set
+    assert infer_type_text("Set<str>") == KnownType.Set
+    assert infer_type_text("std.Set<u64>") == KnownType.Set
+
+    assert infer_type_text("[u8]") == KnownType.Unknown
+    assert infer_type_text("u64") == KnownType.Unknown
+    assert infer_type_text("MyStruct") == KnownType.Unknown
+    assert infer_type_text("Option<str>") == KnownType.Unknown
+    assert infer_type_text("") == KnownType.Unknown
+}
+
+test "collect_local_types tracks function parameter types" {
+    let src = """
+namespace sample
+
+priv fn process(s: str, vs: view str, b: Bytes, v: Vec<u64>, m: Map<str, u64>, st: Set<str>, raw: [u8]) {
+    let _ = s
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "s") == KnownType.Str
+    assert lookup_local_type(lt, "vs") == KnownType.ViewStr
+    assert lookup_local_type(lt, "b") == KnownType.Bytes
+    assert lookup_local_type(lt, "v") == KnownType.Vec
+    assert lookup_local_type(lt, "m") == KnownType.Map
+    assert lookup_local_type(lt, "st") == KnownType.Set
+    assert lookup_local_type(lt, "raw") == KnownType.Unknown
+    assert lookup_local_type(lt, "missing") == KnownType.Unknown
+}
+
+test "collect_local_types tracks explicitly annotated let bindings" {
+    let src = """
+namespace sample
+
+priv fn annotated(s: str) {
+    let x: view str = s[0..2]
+    let y: str = foo()
+    let b: std.bytes.Bytes = make_buf()
+    let v: Vec<u64> = []
+    let n: u64 = 42
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "x") == KnownType.ViewStr
+    assert lookup_local_type(lt, "y") == KnownType.Str
+    assert lookup_local_type(lt, "b") == KnownType.Bytes
+    assert lookup_local_type(lt, "v") == KnownType.Vec
+    assert lookup_local_type(lt, "n") == KnownType.Unknown
+}
+
+test "collect_local_types infers unannotated literals, constructors, and chains" {
+    let src = """
+namespace sample
+
+priv fn inferred(s: str, b: Bytes) fails { std.Malformed, std.sys.IoError } {
+    let lit = "hello"
+    let raw_lit = r"raw"
+    let byte_lit = b"hi"
+    let buf1 = Bytes.new()
+    let buf2 = std.bytes.Bytes.with_capacity(64)
+    let buf3 = Bytes.zeroed(16)
+    let vec1 = Vec.new()
+    let vec2 = Vec.with_capacity(8)
+    let map1 = Map.new()
+    let map2 = OrderedMap.new()
+    let map3 = std.SecureMap.new()
+    let set1 = Set.new()
+    let from_bytes = b.to_str()?
+    let trimmed = s.trim()
+    let content = std.sys.Fs.read_text("a")?
+    let chained_len = Bytes.new().len()
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "lit") == KnownType.Str
+    assert lookup_local_type(lt, "raw_lit") == KnownType.Str
+    assert lookup_local_type(lt, "byte_lit") == KnownType.Unknown
+    assert lookup_local_type(lt, "buf1") == KnownType.Bytes
+    assert lookup_local_type(lt, "buf2") == KnownType.Bytes
+    assert lookup_local_type(lt, "buf3") == KnownType.Bytes
+    assert lookup_local_type(lt, "vec1") == KnownType.Vec
+    assert lookup_local_type(lt, "vec2") == KnownType.Vec
+    assert lookup_local_type(lt, "map1") == KnownType.Map
+    assert lookup_local_type(lt, "map2") == KnownType.Map
+    assert lookup_local_type(lt, "map3") == KnownType.Map
+    assert lookup_local_type(lt, "set1") == KnownType.Set
+    assert lookup_local_type(lt, "from_bytes") == KnownType.Str
+    assert lookup_local_type(lt, "trimmed") == KnownType.Str
+    assert lookup_local_type(lt, "content") == KnownType.Str
+    assert lookup_local_type(lt, "chained_len") == KnownType.Unknown
+}
+
+test "collect_local_types fails closed on unknown calls and shadowing" {
+    let src = """
+namespace sample
+
+priv fn shadowed(p: str) {
+    let x = get_something()
+    let s = "hi"
+    let s = 42
+    let p = unknown_call()
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "x") == KnownType.Unknown
+    assert lookup_local_type(lt, "s") == KnownType.Unknown
+    assert lookup_local_type(lt, "p") == KnownType.Unknown
+}
+
+test "collect_local_types skips destructuring patterns cleanly" {
+    let src = """
+namespace sample
+
+priv fn destructure(opt: Option<str>, pair: (str, u64)) {
+    let keep = "ok"
+    let .Some(v) = opt else { return }
+    let (a, b) = pair
+    let after = Bytes.new()
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "keep") == KnownType.Str
+    assert lookup_local_type(lt, "after") == KnownType.Bytes
+    assert lookup_local_type(lt, "v") == KnownType.Unknown
+    assert lookup_local_type(lt, "a") == KnownType.Unknown
+}

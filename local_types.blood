@@ -1,0 +1,266 @@
+namespace oneg
+
+/// Statically tracked local variable type for fail-closed rule checks.
+@derive(Copy, Eq, Show)
+pub enum KnownType {
+    Str
+    ViewStr
+    Bytes
+    Vec
+    Map
+    Set
+    Unknown
+}
+
+/// Intra-function map from local variable name to its known type.
+pub struct LocalTypes {
+    pub types: Map<str, KnownType>
+}
+
+priv fn is_map_type_text(t: str) -> bool {
+    t == "Map" || t == "std.Map"
+        || t.starts_with("Map<") || t.starts_with("std.Map<")
+        || t == "OrderedMap" || t == "std.OrderedMap"
+        || t.starts_with("OrderedMap<") || t.starts_with("std.OrderedMap<")
+        || t == "SecureMap" || t == "std.SecureMap"
+        || t.starts_with("SecureMap<") || t.starts_with("std.SecureMap<")
+}
+
+/// Classifies a type annotation string into a `KnownType`, failing closed to `Unknown`.
+priv fn infer_type_text(type_text: str) -> KnownType {
+    let t = type_text.trim()
+    if t == "str" {
+        return .Str
+    }
+    if t == "view str" {
+        return .ViewStr
+    }
+    if t == "Bytes" || t == "std.bytes.Bytes" {
+        return .Bytes
+    }
+    if t == "Vec" || t == "std.Vec" || t.starts_with("Vec<") || t.starts_with("std.Vec<") {
+        return .Vec
+    }
+    if is_map_type_text(t) {
+        return .Map
+    }
+    if t == "Set" || t == "std.Set" || t.starts_with("Set<") || t.starts_with("std.Set<") {
+        return .Set
+    }
+    .Unknown
+}
+
+priv fn find_let_type_end(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
+    let pos = start
+    let depth: u64 = 0
+    while pos < limit {
+        let k = tokens[pos].kind
+        if k == TokenKind.Eof {
+            break
+        }
+        if depth == 0 && (k == TokenKind.Eq || k == TokenKind.Semi || k == TokenKind.RBrace) {
+            break
+        }
+        if k == TokenKind.LParen || k == TokenKind.LBracket || k == TokenKind.LBrace || k == TokenKind.Lt {
+            depth += 1
+        } else if k == TokenKind.RParen || k == TokenKind.RBracket || k == TokenKind.RBrace || k == TokenKind.Gt {
+            if depth > 0 { depth -= 1 }
+        } else if k == TokenKind.Shr {
+            if depth >= 2 { depth -= 2 } else { depth = 0 }
+        }
+        pos += 1
+    }
+    pos
+}
+
+priv fn find_rhs_end(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
+    let pos = start
+    let paren: u64 = 0
+    let brace: u64 = 0
+    let bracket: u64 = 0
+    while pos < limit {
+        let k = tokens[pos].kind
+        if k == TokenKind.Eof {
+            break
+        }
+        if paren == 0 && brace == 0 && bracket == 0 {
+            if k == TokenKind.Semi || k == TokenKind.RBrace {
+                break
+            }
+            if pos > start && starts_new_line(tokens, pos) && k != TokenKind.Dot {
+                break
+            }
+        }
+        if k == TokenKind.LParen {
+            paren += 1
+        } else if k == TokenKind.RParen {
+            if paren > 0 { paren -= 1 }
+        } else if k == TokenKind.LBrace {
+            brace += 1
+        } else if k == TokenKind.RBrace {
+            if brace > 0 { brace -= 1 }
+        } else if k == TokenKind.LBracket {
+            bracket += 1
+        } else if k == TokenKind.RBracket {
+            if bracket > 0 { bracket -= 1 }
+        }
+        pos += 1
+    }
+    pos
+}
+
+priv fn find_matching_lparen_back(tokens: Vec<Token>, close_idx: u64, min_idx: u64) -> Option<u64> {
+    if close_idx <= min_idx || tokens[close_idx].kind != TokenKind.RParen {
+        return .None
+    }
+    let depth: u64 = 1
+    let pos = close_idx
+    while pos > min_idx {
+        pos -= 1
+        let k = tokens[pos].kind
+        if k == TokenKind.RParen {
+            depth += 1
+        } else if k == TokenKind.LParen {
+            depth -= 1
+            if depth == 0 {
+                return .Some(pos)
+            }
+        }
+    }
+    .None
+}
+
+priv fn classify_ctor_path(path: str) -> KnownType {
+    if path == "Bytes.new" || path == "Bytes.with_capacity" || path == "Bytes.zeroed"
+        || path == "std.bytes.Bytes.new" || path == "std.bytes.Bytes.with_capacity"
+        || path == "std.bytes.Bytes.zeroed" {
+        return .Bytes
+    }
+    if path == "Vec.new" || path == "Vec.with_capacity"
+        || path == "std.Vec.new" || path == "std.Vec.with_capacity" {
+        return .Vec
+    }
+    if path == "Map.new" || path == "std.Map.new"
+        || path == "OrderedMap.new" || path == "std.OrderedMap.new"
+        || path == "SecureMap.new" || path == "std.SecureMap.new" {
+        return .Map
+    }
+    if path == "Set.new" || path == "std.Set.new" {
+        return .Set
+    }
+    .Unknown
+}
+
+priv fn infer_ctor_type(tokens: Vec<Token>, start: u64, end: u64) -> KnownType {
+    let pos = start
+    let path = parse_dotted_path(tokens, mut pos)
+    if path.is_empty() {
+        return .Unknown
+    }
+    skip_generics(tokens, mut pos)
+    if pos >= end || tokens[pos].kind != TokenKind.LParen {
+        return .Unknown
+    }
+    let close = find_matching_paren(tokens, pos)
+    if close >= end || tokens[close].kind != TokenKind.RParen {
+        return .Unknown
+    }
+    let after = close + 1
+    let reaches_end = after == end || (after + 1 == end && tokens[after].kind == TokenKind.Question)
+    if !reaches_end {
+        return .Unknown
+    }
+    classify_ctor_path(path)
+}
+
+priv fn infer_chain_type(tokens: Vec<Token>, start: u64, end: u64) -> KnownType {
+    let eff_end = end
+    if eff_end > start && tokens[eff_end - 1].kind == TokenKind.Question {
+        eff_end -= 1
+    }
+    if eff_end <= start || tokens[eff_end - 1].kind != TokenKind.RParen {
+        return .Unknown
+    }
+    let close_idx = eff_end - 1
+    let .Some(lparen) = find_matching_lparen_back(tokens, close_idx, start) else {
+        return .Unknown
+    }
+    if lparen < start + 2 {
+        return .Unknown
+    }
+    if tokens[lparen - 2].kind != TokenKind.Dot || tokens[lparen - 1].kind != TokenKind.Ident {
+        return .Unknown
+    }
+    let method = tokens[lparen - 1].text
+    if method == "read_text" {
+        return .Str
+    }
+    if (method == "to_str" || method == "trim") && lparen + 1 == close_idx {
+        return .Str
+    }
+    .Unknown
+}
+
+priv fn infer_rhs_type(tokens: Vec<Token>, start: u64, end: u64) -> KnownType {
+    if start >= end {
+        return .Unknown
+    }
+    if end == start + 1 && tokens[start].kind == TokenKind.StrLit {
+        if !tokens[start].text.starts_with("b\"") {
+            return .Str
+        }
+        return .Unknown
+    }
+    let ctor = infer_ctor_type(tokens, start, end)
+    if ctor != KnownType.Unknown {
+        return ctor
+    }
+    infer_chain_type(tokens, start, end)
+}
+
+/// Collects known local variable types from function parameters and `let` bindings in `tokens[body_start..body_end]`.
+priv fn collect_local_types(params: Vec<Param>, tokens: Vec<Token>, body_start: u64, body_end: u64) -> LocalTypes {
+    let types: Map<str, KnownType> = Map.new()
+    for p in params {
+        types.insert(p.name.clone(), infer_type_text(p.type_text))
+    }
+    let limit = if body_end > tokens.len() { tokens.len() } else { body_end }
+    let i = body_start
+    while i < limit {
+        if !is_kw(tokens, i, "let") {
+            i += 1
+            continue
+        }
+        if i + 1 >= limit || tokens[i + 1].kind != TokenKind.Ident {
+            i += 1
+            continue
+        }
+        let pos = i + 2
+        if pos < limit && tokens[pos].kind == TokenKind.Colon {
+            let type_start = pos + 1
+            let type_end = find_let_type_end(tokens, type_start, limit)
+            let type_text = join_tokens(tokens, type_start, type_end)
+            types.insert(tokens[i + 1].text.clone(), infer_type_text(type_text))
+            i = if type_end < limit && tokens[type_end].kind == TokenKind.Eq {
+                type_end + 1
+            } else {
+                type_end
+            }
+            continue
+        }
+        if pos < limit && tokens[pos].kind == TokenKind.Eq {
+            let rhs_start = pos + 1
+            let rhs_end = find_rhs_end(tokens, rhs_start, limit)
+            types.insert(tokens[i + 1].text.clone(), infer_rhs_type(tokens, rhs_start, rhs_end))
+            i = rhs_start
+            continue
+        }
+        i += 1
+    }
+    LocalTypes { types: types }
+}
+
+/// Looks up the known type of `name`, returning `KnownType.Unknown` if absent.
+priv fn lookup_local_type(lt: LocalTypes, name: str) -> KnownType {
+    lt.types.lookup(name) ?? .Unknown
+}
