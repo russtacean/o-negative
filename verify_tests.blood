@@ -1,0 +1,209 @@
+namespace oneg
+
+priv const LEX_ALPHABET: str = "ab019r_\"'/#{}()[].$\\\n\r +-*=<>!&|^%~?:;,@"
+priv const GLOB_ALPHABET: str = "ab/*?."
+priv const LIT_PATH_ALPHABET: str = "ab/."
+
+priv fn draw_from_alphabet(mut t: std.Tape, alphabet: str, max_len: u64) -> str {
+    let len = t.uint_span(0, max_len)
+    let out: str = ""
+    let n = alphabet.len()
+    for _ in 0..len {
+        let idx = t.pick(n)
+        let ch: view str = alphabet[idx..(idx + 1)]
+        out.push(ch)
+    }
+    out
+}
+
+priv fn check_lex_invariants(src: str) -> bool {
+    let res = lex(src)
+    if res.tokens.is_empty() {
+        return false
+    }
+    let last = res.tokens[res.tokens.len() - 1]
+    if last.kind != TokenKind.Eof {
+        return false
+    }
+    let prev_start: u64 = 0
+    for tok in res.tokens {
+        if tok.byte_start > tok.byte_end || tok.byte_end > src.len() {
+            return false
+        }
+        if tok.span.start_line < 1 || tok.span.start_col < 1 {
+            return false
+        }
+        if tok.byte_start < prev_start {
+            return false
+        }
+        prev_start = tok.byte_start
+    }
+    true
+}
+
+priv fn soup_piece(idx: u64) -> str {
+    match idx {
+        0 => "pub"
+        1 => "priv"
+        2 => "fn"
+        3 => "struct"
+        4 => "enum"
+        5 => "test"
+        6 => "namespace"
+        7 => "needs"
+        8 => "fails"
+        9 => "provide"
+        10 => "defer"
+        11 => "if"
+        12 => "match"
+        13 => "for"
+        14 => "while"
+        15 => "loop"
+        16 => "{"
+        17 => "}"
+        18 => "("
+        19 => ")"
+        20 => "<"
+        21 => ">"
+        22 => "\"x\""
+        23 => "// c\n"
+        24 => "@tag(\"a\")"
+        25 => "foo"
+        _ => "."
+    }
+}
+
+priv fn draw_token_soup(mut t: std.Tape) -> str {
+    let count = t.uint_span(0, 40)
+    let out: str = ""
+    for i in 0..count {
+        if i > 0 {
+            if t.bool() {
+                out.push("\n")
+            } else {
+                out.push(" ")
+            }
+        }
+        out.push(soup_piece(t.pick(27)))
+    }
+    out
+}
+
+priv fn check_soup_pipeline(src: str) -> bool {
+    let ast = parse_file("fuzz.blood", src)
+    if ast.tokens.is_empty() {
+        return false
+    }
+    let (findings, _) = check_sources([ast], default_config(), .None)
+    for f in findings {
+        if f.code.is_empty() || f.file != "fuzz.blood" {
+            return false
+        }
+    }
+    true
+}
+
+priv fn draw_json_text(mut t: std.Tape, max_len: u64) -> str fails { std.Malformed } {
+    let len = t.uint_span(0, max_len)
+    let buf = std.bytes.Bytes.with_capacity(len)
+    for _ in 0..len {
+        let kind = t.pick(8)
+        let b: u8 = match kind {
+            0 => 34
+            1 => 92
+            2 => 10
+            3 => 13
+            4 => 9
+            5 => t.uint_span(0, 31).to_u8()
+            6 => t.uint_span(32, 126).to_u8()
+            _ => 97
+        }
+        buf.push_byte(b)
+    }
+    buf.to_str()?
+}
+
+priv fn draw_fuzz_finding(mut t: std.Tape) -> Finding fails { std.Malformed } {
+    let sev = if t.bool() { Severity.Warn } else { Severity.Advice }
+    Finding {
+        code: "ON101"
+        slug: "cognitive_complexity"
+        severity: sev
+        file: draw_json_text(mut t, 24)?
+        span: Span { start_line: 1, start_col: 1, end_line: 1, end_col: 2 }
+        symbol: draw_json_text(mut t, 24)?
+        message: draw_json_text(mut t, 40)?
+        hint: draw_json_text(mut t, 40)?
+    }
+}
+
+priv fn verify_json_report(out: str, expected_findings: u64) -> bool {
+    let raw = std.bytes.of_str(out)
+    let cur = std.json.Cursor.new(raw)
+    try {
+        let ver = cur.field("schema_version")?.as_u64()?
+        if ver != 1 {
+            return false
+        }
+        let findings_cur = cur.field("findings")?
+        let count: u64 = 0
+        while findings_cur.next_elem()? is .Some(item) {
+            let _ = item.field("file")?.as_str()?
+            let _ = item.field("symbol")?.as_str()?
+            let _ = item.field("message")?.as_str()?
+            let _ = item.field("hint")?.as_str()?
+            count += 1
+        }
+        count == expected_findings
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}
+
+test "pbt: lex totality and span invariants" {
+    verify.property(verify.TrialOptions { trials: 100, name: "lex_totality_and_spans" }) { mut t =>
+        let src = draw_from_alphabet(mut t, LEX_ALPHABET, 64)
+        check_lex_invariants(src)
+    }
+}
+
+test "pbt: parse_file and check_sources crash-freedom on token soups" {
+    verify.property(verify.TrialOptions { trials: 50, name: "parse_file_token_soup" }) { mut t =>
+        let src = draw_token_soup(mut t)
+        check_soup_pipeline(src)
+    }
+}
+
+test "pbt: glob_matches crash-freedom and reflexivity" {
+    verify.property(verify.TrialOptions { trials: 100, name: "glob_matches_reflexivity" }) { mut t =>
+        let pat = draw_from_alphabet(mut t, GLOB_ALPHABET, 24)
+        let path = draw_from_alphabet(mut t, GLOB_ALPHABET, 24)
+        let _ = glob_matches(pat, path)
+        let lit = draw_from_alphabet(mut t, LIT_PATH_ALPHABET, 24)
+        glob_matches(lit, lit)
+    }
+}
+
+test "pbt: format_json_report emits valid JSON for arbitrary strings" {
+    verify.property(verify.TrialOptions { trials: 100, name: "format_json_report_valid" }) { mut t =>
+        try {
+            let count = t.uint_span(0, 4)
+            let findings: Vec<Finding> = Vec.with_capacity(count)
+            for _ in 0..count {
+                findings.push(draw_fuzz_finding(mut t)?)
+            }
+            let summary = ReportSummary {
+                files: 1
+                warnings: count
+                advice: 0
+                suppressed: 0
+                shown: count
+                truncated: 0
+            }
+            let out = format_json_report(findings, summary, count == 0)
+            verify_json_report(out, count)
+        } catch {
+            std.Malformed { .. } => false
+        }
+    }
+}
