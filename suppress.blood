@@ -1,0 +1,288 @@
+namespace oneg
+
+/// Scope of an inline `// oneg: allow...` suppression directive.
+@derive(Copy, Eq, Show)
+pub enum SuppressionScope {
+    Line
+    File
+}
+
+/// A parsed, valid inline suppression directive eligible to silence findings.
+@derive(Eq, Show)
+pub struct Suppression {
+    pub scope: SuppressionScope
+    pub comment_line: u64
+    pub target_line: u64
+    pub rules: Vec<str>
+    pub reason: str
+    pub span: Span
+}
+
+/// Output of scanning a file's comments for inline suppression directives.
+@derive(Eq, Show)
+pub struct SuppressionParseResult {
+    pub suppressions: Vec<Suppression>
+    pub findings: Vec<Finding>
+}
+
+priv fn make_on201_finding(file: str, span: Span) -> Finding {
+    Finding {
+        code: "ON201"
+        slug: "suppression_without_reason"
+        severity: .Warn
+        file: file.clone()
+        span: span
+        symbol: ""
+        message: "inline suppression is missing a `-- <reason>` explanation"
+        hint: "append `-- <reason>` explaining why this suppression is necessary"
+    }
+}
+
+priv fn make_on202_finding(file: str, span: Span) -> Finding {
+    Finding {
+        code: "ON202"
+        slug: "blanket_suppression"
+        severity: .Warn
+        file: file.clone()
+        span: span
+        symbol: ""
+        message: "blanket suppression disables all rules without naming explicit codes or groups"
+        hint: "specify explicit rule codes, slugs, or groups such as `allow(ON101)`"
+    }
+}
+
+priv fn make_on203_finding(file: str, sup: Suppression) -> Finding {
+    let joined = std.text.join(sup.rules, ", ")
+    Finding {
+        code: "ON203"
+        slug: "unused_suppression"
+        severity: .Warn
+        file: file.clone()
+        span: sup.span
+        symbol: ""
+        message: "inline suppression `($joined)` matches zero findings"
+        hint: "remove this unused suppression directive"
+    }
+}
+
+priv fn clone_finding(f: Finding) -> Finding {
+    Finding {
+        code: f.code.clone()
+        slug: f.slug.clone()
+        severity: f.severity
+        file: f.file.clone()
+        span: f.span
+        symbol: f.symbol.clone()
+        message: f.message.clone()
+        hint: f.hint.clone()
+    }
+}
+
+priv fn is_directive_boundary(s: str, idx: u64) -> bool {
+    if idx >= s.len() {
+        return true
+    }
+    let b = s.byte(idx)
+    b == 40 || b == 32 || b == 9
+}
+
+priv fn parse_directive_head(body: str) -> Option<(SuppressionScope, str)> {
+    if body.starts_with("allow-file") && is_directive_boundary(body, 10) {
+        let rest: view str = body[10..body.len()]
+        return .Some((SuppressionScope.File, rest.trim()))
+    }
+    if body.starts_with("allow") && is_directive_boundary(body, 5) {
+        let rest: view str = body[5..body.len()]
+        return .Some((SuppressionScope.Line, rest.trim()))
+    }
+    .None
+}
+
+priv fn find_close_paren(s: str) -> Option<u64> {
+    let i: u64 = 1
+    while i < s.len() {
+        if s.byte(i) == 41 {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn parse_rule_list(inner: str) -> (Vec<str>, bool) {
+    let rules: Vec<str> = []
+    let has_wildcard = false
+    let parts = inner.split(",")
+    for part in parts {
+        let spec = part.trim()
+        if spec.is_empty() {
+            continue
+        }
+        if spec == "*" {
+            has_wildcard = true
+        } else {
+            rules.push(move spec)
+        }
+    }
+    (rules, has_wildcard)
+}
+
+priv fn parse_reason(tail: str) -> str {
+    let trimmed = tail.trim()
+    if !trimmed.starts_with("--") {
+        return ""
+    }
+    let after: view str = trimmed[2..trimmed.len()]
+    after.trim()
+}
+
+priv fn compute_target_line(tokens: Vec<Token>, comment_line: u64) -> u64 {
+    for tok in tokens {
+        if tok.kind == TokenKind.Eof {
+            break
+        }
+        if tok.span.start_line == comment_line {
+            return comment_line
+        }
+        if tok.span.start_line > comment_line {
+            return tok.span.start_line
+        }
+    }
+    comment_line + 1
+}
+
+priv fn parse_comment_suppression(
+    ast: FileAst
+    c: Comment
+    mut suppressions: Vec<Suppression>
+    mut findings: Vec<Finding>
+) {
+    if c.is_doc {
+        return
+    }
+    let trimmed = c.text.trim()
+    if !trimmed.starts_with("oneg:") {
+        return
+    }
+    let after_prefix: view str = trimmed[5..trimmed.len()]
+    let body = after_prefix.trim()
+    let .Some((scope, after_kw)) = parse_directive_head(body) else {
+        return
+    }
+
+    if !after_kw.starts_with("(") {
+        findings.push(make_on202_finding(ast.path, c.span))
+        return
+    }
+
+    let .Some(close_idx) = find_close_paren(after_kw) else {
+        return
+    }
+
+    let inner_view: view str = after_kw[1..close_idx]
+    let (rules, has_wildcard) = parse_rule_list(inner_view.clone())
+    if has_wildcard || rules.is_empty() {
+        findings.push(make_on202_finding(ast.path, c.span))
+        return
+    }
+
+    let tail_view: view str = after_kw[(close_idx + 1)..after_kw.len()]
+    let reason = parse_reason(tail_view.clone())
+    if reason.is_empty() {
+        findings.push(make_on201_finding(ast.path, c.span))
+    }
+
+    let target_line = match scope {
+        .File => 0
+        .Line => compute_target_line(ast.tokens, c.span.start_line)
+    }
+
+    suppressions.push(Suppression {
+        scope: scope
+        comment_line: c.span.start_line
+        target_line: target_line
+        rules: rules
+        reason: reason
+        span: c.span
+    })
+}
+
+/// Scans comments in `ast` for `// oneg: allow(...)` and `// oneg: allow-file(...)`
+/// directives, emitting `ON201` (missing reason) and `ON202` (blanket suppression) findings.
+priv fn parse_suppressions(ast: FileAst) -> SuppressionParseResult {
+    let suppressions: Vec<Suppression> = []
+    let findings: Vec<Finding> = []
+    for c in ast.comments {
+        parse_comment_suppression(ast, c, mut suppressions, mut findings)
+    }
+    SuppressionParseResult {
+        suppressions: suppressions
+        findings: findings
+    }
+}
+
+priv fn is_suppression_meta_rule(code: str) -> bool {
+    code == "ON201" || code == "ON202" || code == "ON203"
+}
+
+priv fn suppression_matches_finding(sup: Suppression, f: Finding) -> bool {
+    let line_ok = match sup.scope {
+        .File => true
+        .Line => sup.target_line == f.span.start_line
+    }
+    if !line_ok {
+        return false
+    }
+    for spec in sup.rules {
+        if matches_rule_spec(f.code, f.slug, spec) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn find_matching_suppression(suppressions: Vec<Suppression>, f: Finding) -> Option<u64> {
+    let idx: u64 = 0
+    while idx < suppressions.len() {
+        if suppression_matches_finding(suppressions[idx], f) {
+            return .Some(idx)
+        }
+        idx += 1
+    }
+    .None
+}
+
+/// Filters `findings` against `suppressions`, returning `(remaining_findings, suppressed_count)`.
+/// Never suppresses `ON201`, `ON202`, or `ON203` themselves, and emits `ON203` for any unused suppression.
+priv fn apply_suppressions(
+    file_path: str
+    suppressions: Vec<Suppression>
+    findings: Vec<Finding>
+) -> (Vec<Finding>, u64) {
+    let used: Vec<bool> = Vec.filled(suppressions.len(), false)
+    let remaining: Vec<Finding> = []
+    let suppressed_count: u64 = 0
+
+    for f in findings {
+        if is_suppression_meta_rule(f.code) {
+            remaining.push(clone_finding(f))
+            continue
+        }
+        if find_matching_suppression(suppressions, f) is .Some(idx) {
+            used[idx] = true
+            suppressed_count += 1
+        } else {
+            remaining.push(clone_finding(f))
+        }
+    }
+
+    let idx: u64 = 0
+    while idx < suppressions.len() {
+        if !used[idx] {
+            remaining.push(make_on203_finding(file_path, suppressions[idx]))
+        }
+        idx += 1
+    }
+
+    (remaining, suppressed_count)
+}

@@ -1,0 +1,272 @@
+namespace oneg
+
+priv fn make_test_finding(code: str, slug: str, line: u64) -> Finding {
+    Finding {
+        code: code.clone()
+        slug: slug.clone()
+        severity: .Warn
+        file: "test.blood"
+        span: Span { start_line: line, start_col: 1, end_line: line, end_col: 10 }
+        symbol: "sample"
+        message: "test finding"
+        hint: "test hint"
+    }
+}
+
+test "line suppression above fn silences ON101 with zero ON203" {
+    let src = """
+        namespace demo
+
+        // oneg: allow(ON101) -- flat dispatch table
+        pub fn dispatch(x: u64) -> u64 {
+            x
+        }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.findings.is_empty()
+    assert parsed.suppressions.len() == 1
+    assert parsed.suppressions[0].scope == SuppressionScope.Line
+    assert parsed.suppressions[0].comment_line == 3
+    assert parsed.suppressions[0].target_line == 4
+    assert parsed.suppressions[0].rules == ["ON101"]
+    assert parsed.suppressions[0].reason == "flat dispatch table"
+
+    let findings: Vec<Finding> = [make_test_finding("ON101", "cognitive_complexity", 4)]
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    assert suppressed == 1
+    assert remaining.is_empty()
+}
+
+test "inline trailing suppression silences ON301 on same line" {
+    let src = """
+        namespace demo
+
+        pub fn slice_it(s: str) -> str {
+            let sub = s[0..2] // oneg: allow(ON301) -- intentional owned copy
+            sub
+        }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.findings.is_empty()
+    assert parsed.suppressions.len() == 1
+    assert parsed.suppressions[0].scope == SuppressionScope.Line
+    assert parsed.suppressions[0].comment_line == 4
+    assert parsed.suppressions[0].target_line == 4
+    assert parsed.suppressions[0].rules == ["ON301"]
+    assert parsed.suppressions[0].reason == "intentional owned copy"
+
+    let findings: Vec<Finding> = [make_test_finding("ON301", "unannotated_str_slice", 4)]
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    assert suppressed == 1
+    assert remaining.is_empty()
+}
+
+test "allow-file suppression silences ON103 anywhere in file" {
+    let src = """
+        // oneg: allow-file(ON103) -- generated code
+        namespace demo
+
+        pub fn dup_a() -> u64 {
+            1
+        }
+
+        pub fn dup_b() -> u64 {
+            1
+        }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.findings.is_empty()
+    assert parsed.suppressions.len() == 1
+    assert parsed.suppressions[0].scope == SuppressionScope.File
+    assert parsed.suppressions[0].comment_line == 1
+    assert parsed.suppressions[0].target_line == 0
+    assert parsed.suppressions[0].rules == ["ON103"]
+    assert parsed.suppressions[0].reason == "generated code"
+
+    let findings: Vec<Finding> = [
+        make_test_finding("ON103", "duplicate_function_body", 4)
+        make_test_finding("ON103", "duplicate_function_body", 8)
+    ]
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    assert suppressed == 2
+    assert remaining.is_empty()
+}
+
+test "group selector ON1xx silences ON101" {
+    let src = """
+        namespace demo
+
+        // oneg: allow(ON1xx) -- parser table
+        pub fn parse_table(x: u64) -> u64 {
+            x
+        }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.findings.is_empty()
+    assert parsed.suppressions.len() == 1
+
+    let findings: Vec<Finding> = [make_test_finding("ON101", "cognitive_complexity", 4)]
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    assert suppressed == 1
+    assert remaining.is_empty()
+}
+
+test "comma-separated multiple rules and slug selectors work" {
+    let src = """
+        namespace demo
+
+        // oneg: allow(ON101, deep_nesting) -- generated state machine
+        pub fn state_machine(x: u64) -> u64 {
+            x
+        }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.findings.is_empty()
+    assert parsed.suppressions.len() == 1
+    assert parsed.suppressions[0].rules == ["ON101", "deep_nesting"]
+
+    let findings: Vec<Finding> = [
+        make_test_finding("ON101", "cognitive_complexity", 4)
+        make_test_finding("ON102", "deep_nesting", 4)
+    ]
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    assert suppressed == 2
+    assert remaining.is_empty()
+}
+
+test "ON201 fires on missing or blank reason" {
+    let src = """
+        namespace demo
+
+        // oneg: allow(ON101)
+        pub fn missing_reason() -> u64 { 1 }
+
+        // oneg: allow(ON102) --   
+        pub fn blank_reason() -> u64 { 2 }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.findings.len() == 2
+    assert parsed.findings[0].code == "ON201"
+    assert parsed.findings[0].slug == "suppression_without_reason"
+    assert parsed.findings[0].severity == Severity.Warn
+    assert parsed.findings[0].span.start_line == 3
+    assert parsed.findings[1].code == "ON201"
+    assert parsed.findings[1].span.start_line == 6
+
+    // Valid rule lists are still recorded so matching findings do not double-fire ON203.
+    assert parsed.suppressions.len() == 2
+    let findings: Vec<Finding> = [
+        make_test_finding("ON101", "cognitive_complexity", 4)
+        make_test_finding("ON102", "deep_nesting", 7)
+    ]
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    assert suppressed == 2
+    assert remaining.is_empty()
+}
+
+test "ON202 fires on blanket suppressions and does not silence findings" {
+    let src = """
+        namespace demo
+
+        // oneg: allow -- lazy
+        pub fn a() -> u64 { 1 }
+
+        // oneg: allow() -- lazy
+        pub fn b() -> u64 { 2 }
+
+        // oneg: allow(*) -- lazy
+        pub fn c() -> u64 { 3 }
+
+        // oneg: allow-file(*) -- lazy
+        pub fn d() -> u64 { 4 }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.suppressions.is_empty()
+    assert parsed.findings.len() == 4
+    assert parsed.findings[0].code == "ON202"
+    assert parsed.findings[0].slug == "blanket_suppression"
+    assert parsed.findings[0].severity == Severity.Warn
+    assert parsed.findings[0].span.start_line == 3
+    assert parsed.findings[1].code == "ON202"
+    assert parsed.findings[1].span.start_line == 6
+    assert parsed.findings[2].code == "ON202"
+    assert parsed.findings[2].span.start_line == 9
+    assert parsed.findings[3].code == "ON202"
+    assert parsed.findings[3].span.start_line == 12
+
+    let findings: Vec<Finding> = [make_test_finding("ON101", "cognitive_complexity", 4)]
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    assert suppressed == 0
+    assert remaining.len() == 1
+    assert remaining[0].code == "ON101"
+}
+
+test "ON203 fires when suppression matches zero findings" {
+    let src = """
+        namespace demo
+
+        // oneg: allow(ON101) -- stale
+        pub fn tiny() -> u64 { 1 }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.findings.is_empty()
+    assert parsed.suppressions.len() == 1
+
+    let findings: Vec<Finding> = []
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    assert suppressed == 0
+    assert remaining.len() == 1
+    assert remaining[0].code == "ON203"
+    assert remaining[0].slug == "unused_suppression"
+    assert remaining[0].severity == Severity.Warn
+    assert remaining[0].span.start_line == 3
+}
+
+test "ON201 ON202 ON203 findings cannot be self-suppressed" {
+    let src = """
+        // oneg: allow-file(ON2xx) -- trying to hide meta warnings
+        namespace demo
+
+        pub fn f() -> u64 { 1 }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.suppressions.len() == 1
+
+    let findings: Vec<Finding> = [
+        make_test_finding("ON201", "suppression_without_reason", 4)
+        make_test_finding("ON202", "blanket_suppression", 4)
+        make_test_finding("ON203", "unused_suppression", 4)
+    ]
+    let (remaining, suppressed) = apply_suppressions("test.blood", parsed.suppressions, findings)
+    assert suppressed == 0
+    // All 3 meta findings remain, plus ON203 because the allow-file(ON2xx) matched nothing.
+    assert remaining.len() == 4
+    assert remaining[0].code == "ON201"
+    assert remaining[1].code == "ON202"
+    assert remaining[2].code == "ON203"
+    assert remaining[3].code == "ON203"
+}
+
+test "non-oneg comments and doc comments are ignored" {
+    let src = """
+        namespace demo
+
+        // regular comment about allow(ON101)
+        /// oneg: allow(ON101) -- doc comment should be ignored
+        // TODO: fix complexity later
+        pub fn normal() -> u64 { 1 }
+        """
+    let ast = parse_file("test.blood", src)
+    let parsed = parse_suppressions(ast)
+    assert parsed.suppressions.is_empty()
+    assert parsed.findings.is_empty()
+}
