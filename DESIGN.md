@@ -84,23 +84,24 @@ Config Resolver (defaults → user config → extend chain → nearest oneg.toml
   │
   ▼
 File Walker (`walk` honoring .gitignore + config `exclude`)
-  + Optional Git Diff Set (`--diff <ref>` records changed files/line ranges; does NOT skip indexing)
+  + Optional Git Diff Set (`--diff <ref>` records changed files; does NOT skip `ON103` indexing)
   │
   ▼
-Per-File Pass (works even before a file typechecks):
-  Source text ─► Lexer (tokens + comments + line table)
-                   ├─► Suppression Parser (`// oneg: allow(...)` / `allow-file(...)`)
-                   └─► Structural Parser (FileAst: namespace, items, bodies, expressions)
-                         └─► Local Type Table (per-fn known types for ON301/ON303)
+Parallel Streaming Per-File Pass (`std.tasks.par_map_dynamic` on `PoolTasks`; preserves file order):
+  Each worker (per file, works even before a file typechecks):
+    Read source ─► Lexer + Structural Parser (`FileAst`: namespace, items, bodies, tokens, comments)
+                     ├─► Normalized whole-fn fingerprints (`ON103`, always extracted even under `--diff`)
+                     └─► If included (not excluded by `--diff`):
+                           ├─► Suppression Parser (`// oneg: allow(...)` / `allow-file(...)`, `ON201`–`ON202`)
+                           └─► Per-File Rules (`ON101`–`ON102`, `ON104`–`ON105`, `ON204`–`ON503`, using Local Type Table)
+                     └─► Retain lightweight `AnalyzedFile` & immediately drop source text + `FileAst`
   │
   ▼
-Project Index Pass (always across ALL discovered files, even under `--diff`):
-  All FileAsts ─► Normalized whole-fn fingerprints (ON103)
-  │
-  ▼
-Rule Evaluation (ON1xx–ON5xx)
-  ─► Suppression & Per-File-Ignore Filtering ─► Emit ON203 for unused ignores
-  ─► `--diff <ref>` Filter (keep only findings in changed files/functions)
+Sequential Cross-File Finalize Pass (deterministic file order):
+  First per-file read/UTF-8 error (if any) fails fast in sorted file order
+  ─► Cross-File `ON103` Merge across all extracted `FnFingerprint`s
+  ─► Per-File Policy (`allow`/`deny`/`per-file-ignores`) ─► Suppression Filtering & `ON203` ─► Post-Suppression Policy
+  ─► `--diff <ref>` Filter (skip findings/suppressions for unchanged files)
   ─► Sort (`warn` before `advice`, then file:line) & apply `--max-findings N`
   │
   ▼

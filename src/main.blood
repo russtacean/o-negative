@@ -169,7 +169,35 @@ priv fn resolve_diff_context(
     (.None, std.sys.Env.var("PWD") ?? "")
 }
 
-priv fn run_check_command(opts: CheckOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { CliError } {
+priv fn parallel_chunk_len(file_count: u64) -> u64 {
+    if file_count >= 256 { 4 } else { 1 }
+}
+
+priv fn analyze_disk_file(
+    file_path: str
+    cfg: Config
+    changed_files: Option<Set<str>>
+    cwd: str
+) -> Result<AnalyzedFile, CliError> needs { std.sys.Fs } {
+    let src = std.sys.Fs.read_text(file_path) catch {
+        std.sys.IoError { .. } => return .Err(CliError { message: "failed to read file '$file_path'" })
+        std.Malformed { .. } => return .Err(CliError { message: "file '$file_path' is not valid UTF-8" })
+    }
+    let include_file = should_include_file(file_path, changed_files, cwd)
+    let ast = parse_file(file_path, src)
+    .Ok(analyze_file_ast(move ast, cfg, include_file))
+}
+
+priv fn unwrap_analyzed_file(move r: Result<AnalyzedFile, CliError>) -> AnalyzedFile fails { CliError } {
+    match r {
+        .Ok(file) => file
+        .Err(err) => fail err
+    }
+}
+
+priv fn run_check_command(
+    opts: CheckOptions
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { CliError } {
     if opts.diff_ref is .Some(r) && (r.is_empty() || r.starts_with("-")) {
         fail CliError { message: "flag '--diff' requires a non-empty git ref not starting with '-'" }
     }
@@ -183,16 +211,16 @@ priv fn run_check_command(opts: CheckOptions) -> u8 needs { std.sys.Fs, std.sys.
     }
     let (changed_files, cwd) = resolve_diff_context(opts)?
 
-    let asts: Vec<FileAst> = Vec.with_capacity(files.len())
-    for file_path in files {
-        let src = std.sys.Fs.read_text(file_path) catch {
-            std.sys.IoError { .. } => fail CliError { message: "failed to read file '$file_path'" }
-            std.Malformed { .. } => fail CliError { message: "file '$file_path' is not valid UTF-8" }
-        }
-        asts.push(parse_file(file_path, src))
+    let chunk_len = parallel_chunk_len(files.len())
+    let per_file: Vec<Result<AnalyzedFile, CliError>> = std.tasks.par_map_dynamic(files.view_of(), chunk_len, { file_path =>
+        analyze_disk_file(file_path, cfg, changed_files, cwd)
+    })
+    let analyzed: Vec<AnalyzedFile> = Vec.with_capacity(per_file.len())
+    for file_res in move per_file {
+        analyzed.push(unwrap_analyzed_file(move file_res)?)
     }
 
-    let (all_findings, suppressed_count) = check_sources_with_cwd(move asts, cfg, changed_files, cwd)
+    let (all_findings, suppressed_count) = finalize_analyzed_files(move analyzed, cfg)
     let (emitted, summary, ok) = build_report_state(move all_findings, files.len(), suppressed_count, opts.max_findings, opts.strict)
 
     let output = if opts.json {
@@ -205,7 +233,9 @@ priv fn run_check_command(opts: CheckOptions) -> u8 needs { std.sys.Fs, std.sys.
     if ok { 0 } else { 1 }
 }
 
-priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { CliError } {
+priv fn run_cli(
+    args: Vec<str>
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { CliError } {
     let cmd = parse_cli_args(args) catch {
         u => return cli.report(move u)
     }
@@ -231,7 +261,9 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.P
     }
 }
 
-priv fn dispatch_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+priv fn dispatch_cli(
+    args: Vec<str>
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     run_cli(args) catch {
         CliError { message } => {
             std.sys.Stdio.eprintln("error: $message")
@@ -242,7 +274,7 @@ priv fn dispatch_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.
 
 /// Entry point for the `oneg` CLI binary.
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         dispatch_cli(std.os.args())
     }
 }

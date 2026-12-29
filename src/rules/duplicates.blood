@@ -1,5 +1,14 @@
 namespace oneg
 
+/// Per-file normalized function fingerprint for cross-file duplicate detection (`ON103`).
+@derive(Eq, Show)
+pub struct FnFingerprint {
+    pub key: str
+    pub file: str
+    pub symbol: str
+    pub span: Span
+}
+
 /// Location of a parsed function body indexed for duplicate detection.
 priv struct FnLocation {
     file: str
@@ -559,31 +568,46 @@ priv fn emit_duplicate_group(locs: Vec<FnLocation>, mut findings: Vec<Finding>) 
     }
 }
 
-/// Checks all parsed files for duplicate normalized function bodies (`ON103`).
-priv fn check_duplicate_functions(asts: Vec<FileAst>, cfg: Config) -> Vec<Finding> {
+/// Extracts all eligible normalized function fingerprints from `ast` in `ast.items` order.
+priv fn extract_file_fingerprints(ast: FileAst, cfg: Config) -> Vec<FnFingerprint> {
+    let out: Vec<FnFingerprint> = []
+    for item in ast.items {
+        let .Fn(f) = item else { continue }
+        let .Some(raw_body) = f.body else { continue }
+        let .Some(body) = inner_body_range(ast.tokens, raw_body) else { continue }
+        if !is_eligible_body(ast.tokens, f, body.start, body.end, cfg.thresholds.duplicate_tokens) {
+            continue
+        }
+        let body_fp = fingerprint_body(ast.tokens, body.start, body.end)
+        let key = build_fingerprint_key(ast.path, f, body_fp)
+        out.push(FnFingerprint {
+            key: move key
+            file: ast.path.clone()
+            symbol: f.name.clone()
+            span: f.span
+        })
+    }
+    out
+}
+
+/// Groups pre-extracted per-file fingerprints in deterministic insertion order and emits `ON103` findings.
+priv fn find_duplicate_findings(move file_fingerprints: Vec<Vec<FnFingerprint>>) -> Vec<Finding> {
     let group_idx: Map<str, u64> = Map.new()
     let groups: Vec<Vec<FnLocation>> = []
 
-    for ast in asts {
-        for item in ast.items {
-            let .Fn(f) = item else { continue }
-            let .Some(raw_body) = f.body else { continue }
-            let .Some(body) = inner_body_range(ast.tokens, raw_body) else { continue }
-            if !is_eligible_body(ast.tokens, f, body.start, body.end, cfg.thresholds.duplicate_tokens) {
-                continue
-            }
-            let body_fp = fingerprint_body(ast.tokens, body.start, body.end)
-            let fp = build_fingerprint_key(ast.path, f, body_fp)
+    for file_fps in move file_fingerprints {
+        for fp in move file_fps {
+            let FnFingerprint { key, file, symbol, span } = move fp
             let loc = FnLocation {
-                file: ast.path.clone()
-                symbol: f.name.clone()
-                span: f.span
+                file: move file
+                symbol: move symbol
+                span: span
             }
-            match group_idx.lookup(fp) {
+            match group_idx.lookup(key) {
                 .Some(idx) => groups[idx].push(move loc)
                 .None => {
                     let idx = groups.len()
-                    group_idx.insert(move fp, idx)
+                    group_idx.insert(move key, idx)
                     groups.push([move loc])
                 }
             }
@@ -595,4 +619,13 @@ priv fn check_duplicate_functions(asts: Vec<FileAst>, cfg: Config) -> Vec<Findin
         emit_duplicate_group(locs, mut findings)
     }
     findings
+}
+
+/// Checks all parsed files for duplicate normalized function bodies (`ON103`).
+priv fn check_duplicate_functions(asts: Vec<FileAst>, cfg: Config) -> Vec<Finding> {
+    let all_fps: Vec<Vec<FnFingerprint>> = Vec.with_capacity(asts.len())
+    for ast in asts {
+        all_fps.push(extract_file_fingerprints(ast, cfg))
+    }
+    find_duplicate_findings(move all_fps)
 }

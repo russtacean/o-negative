@@ -7,6 +7,16 @@ pub struct FileContext {
     pub findings: Vec<Finding> = []
 }
 
+/// Lightweight per-file analysis output retained after dropping the full `FileAst`.
+@derive(Eq, Show)
+pub struct AnalyzedFile {
+    pub path: str
+    pub include: bool
+    pub findings: Vec<Finding> = []
+    pub suppressions: Vec<Suppression> = []
+    pub fingerprints: Vec<FnFingerprint> = []
+}
+
 /// Creates a fresh per-file analysis context taking ownership of `ast`.
 priv fn new_file_context(move ast: FileAst) -> FileContext {
     FileContext { ast: ast }
@@ -91,6 +101,13 @@ priv fn file_in_changed_set(path: str, changed: Set<str>, cwd: str) -> bool {
     false
 }
 
+priv fn should_include_file(path: str, changed_files: Option<Set<str>>, cwd: str) -> bool {
+    match changed_files {
+        .None => true
+        .Some(changed) => file_in_changed_set(path, changed, cwd)
+    }
+}
+
 priv fn run_file_rules(mut ctx: FileContext, cfg: Config) {
     run_complexity_rules(mut ctx, cfg)
     run_matchable_if_rules(mut ctx)
@@ -103,6 +120,64 @@ priv fn run_file_rules(mut ctx: FileContext, cfg: Config) {
     run_concurrency_rules(mut ctx)
 }
 
+/// Runs per-file fingerprint extraction, suppression parsing, and per-file rule packs on `ast`,
+/// returning lightweight analysis outputs and dropping the full `FileAst` immediately.
+priv fn analyze_file_ast(move ast: FileAst, cfg: Config, include_file: bool) -> AnalyzedFile {
+    let fingerprints = extract_file_fingerprints(ast, cfg)
+    if !include_file {
+        let FileAst { path, .. } = move ast
+        return AnalyzedFile {
+            path: move path
+            include: false
+            fingerprints: move fingerprints
+        }
+    }
+    let SuppressionParseResult { suppressions, findings: sup_findings } = parse_suppressions(ast)
+    let ctx = new_file_context(move ast)
+    ctx.findings.append_move(move sup_findings)
+    run_file_rules(mut ctx, cfg)
+    let FileContext { ast: done_ast, findings } = move ctx
+    let FileAst { path, .. } = move done_ast
+    AnalyzedFile {
+        path: move path
+        include: true
+        findings: move findings
+        suppressions: move suppressions
+        fingerprints: move fingerprints
+    }
+}
+
+/// Merges cross-file `ON103` duplicate findings, applies config allow/deny policies and inline
+/// suppressions for included files, and returns `(all_findings, total_suppressed)`.
+priv fn finalize_analyzed_files(move analyzed: Vec<AnalyzedFile>, cfg: Config) -> (Vec<Finding>, u64) {
+    let all_fps: Vec<Vec<FnFingerprint>> = Vec.with_capacity(analyzed.len())
+    for i in 0..analyzed.len() {
+        all_fps.push(std.mem.take(mut analyzed[i].fingerprints))
+    }
+    let project_findings = find_duplicate_findings(move all_fps)
+    let project_by_file = index_findings_by_file(move project_findings)
+
+    let all_findings: Vec<Finding> = []
+    let total_suppressed: u64 = 0
+    for file in move analyzed {
+        if !file.include {
+            continue
+        }
+        let AnalyzedFile { path, findings, suppressions, .. } = move file
+        if project_by_file.remove(path) is .Some(file_proj) {
+            findings.append_move(move file_proj)
+        }
+        let pre_sup = apply_config_policy(cfg, move findings)
+        let (after_sup, file_suppressed) = apply_suppressions(path, suppressions, move pre_sup)
+        let final_file_findings = apply_post_suppression_policy(cfg, move after_sup)
+
+        total_suppressed += file_suppressed
+        all_findings.append_move(move final_file_findings)
+    }
+
+    (all_findings, total_suppressed)
+}
+
 /// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
 /// `--diff` file filtering (resolving relative paths against `cwd`) on parsed `FileAst`s.
 priv fn check_sources_with_cwd(
@@ -111,35 +186,12 @@ priv fn check_sources_with_cwd(
     changed_files: Option<Set<str>>
     cwd: str
 ) -> (Vec<Finding>, u64) {
-    let all_findings: Vec<Finding> = []
-    let total_suppressed: u64 = 0
-    let project_findings = check_duplicate_functions(asts, cfg)
-    let project_by_file = index_findings_by_file(move project_findings)
-
+    let analyzed: Vec<AnalyzedFile> = Vec.with_capacity(asts.len())
     for ast in move asts {
-        let include_file = match changed_files {
-            .None => true
-            .Some(changed) => file_in_changed_set(ast.path, changed, cwd)
-        }
-        if !include_file {
-            continue
-        }
-        let sup_res = parse_suppressions(ast)
-        let ctx = new_file_context(move ast)
-        ctx.findings.append_move(move sup_res.findings)
-        run_file_rules(mut ctx, cfg)
-        if project_by_file.remove(ctx.ast.path) is .Some(file_proj) {
-            ctx.findings.append_move(move file_proj)
-        }
-        let pre_sup = apply_config_policy(cfg, move ctx.findings)
-        let (after_sup, file_suppressed) = apply_suppressions(ctx.ast.path, sup_res.suppressions, move pre_sup)
-        let final_file_findings = apply_post_suppression_policy(cfg, move after_sup)
-
-        total_suppressed += file_suppressed
-        all_findings.append_move(move final_file_findings)
+        let include_file = should_include_file(ast.path, changed_files, cwd)
+        analyzed.push(analyze_file_ast(move ast, cfg, include_file))
     }
-
-    (all_findings, total_suppressed)
+    finalize_analyzed_files(move analyzed, cfg)
 }
 
 /// Evaluates all rule packs, config allow/deny policies, inline suppressions, and optional
