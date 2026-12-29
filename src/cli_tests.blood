@@ -252,6 +252,15 @@ test "parse_cli_args supports --flag=value and -- separator" {
         .Check(opts) => assert opts.config_path == .Some("-custom.toml")
         _ => assert false
     }
+
+    let cmd_on6 = parse_cli_args(["check", "--allow", "ON6xx", "--deny", "ON602"])?
+    match cmd_on6 {
+        .Check(opts) => {
+            assert opts.allow.len() == 1 && opts.allow[0] == RuleSpec.Group(.ON6xx)
+            assert opts.deny.len() == 1 && opts.deny[0] == RuleSpec.Rule(.ON602)
+        }
+        _ => assert false
+    }
 }
 
 test "CLI --deny takes precedence over config allow and per-file-ignores" {
@@ -307,7 +316,8 @@ test "run_cli handles empty args, version, help, rules, and explain" {
         let rules_text = std.sys.Stdio.Capture.stdout_text()?
         assert rules_text.contains("ON101")
         assert rules_text.contains("cognitive_complexity")
-        assert rules_text.contains("ON503")
+        assert rules_text.contains("ON601")
+        assert rules_text.contains("ON602")
         assert rules_text.contains("blocking_in_defer")
         std.sys.Stdio.Capture.clear_stdout()
 

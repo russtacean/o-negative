@@ -652,12 +652,13 @@ priv fn pbt_run_report_state_trial(mut t: std.Tape) -> bool {
 }
 
 priv fn pbt_draw_rule_group(mut t: std.Tape) -> RuleGroup {
-    match t.pick(5) {
+    match t.pick(6) {
         0 => .ON1xx
         1 => .ON2xx
         2 => .ON3xx
         3 => .ON4xx
-        _ => .ON5xx
+        4 => .ON5xx
+        _ => .ON6xx
     }
 }
 

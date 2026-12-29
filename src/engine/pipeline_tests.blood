@@ -216,7 +216,7 @@ test "new_file_context and emit append findings using ctx.ast.path" {
     assert ctx.findings[1].span == span2
 }
 
-test "pipeline: multi-file check_sources triggers all five rule groups" {
+test "pipeline: multi-file check_sources triggers all six rule groups" {
     let asts: Vec<FileAst> = [
         parse_file("src/domain/order.blood", pipeline_domain_order_src())
         parse_file("src/app/copy.blood", pipeline_app_copy_src())
@@ -250,8 +250,8 @@ test "pipeline: multi-file check_sources triggers all five rule groups" {
         "ON402"
         "ON403"
         "ON501"
-        "ON502"
-        "ON503"
+        "ON601"
+        "ON602"
     ]
     for code in expected {
         assert codes.contains(code)

@@ -15,7 +15,7 @@ priv fn severity_str(s: Severity) -> str {
     }
 }
 
-/// Rule family prefix (`ON1xx`..`ON5xx`) used for config and suppression selectors.
+/// Rule family prefix (`ON1xx`..`ON6xx`) used for config and suppression selectors.
 @derive(Copy, Eq, Show)
 pub enum RuleGroup {
     ON1xx
@@ -23,6 +23,7 @@ pub enum RuleGroup {
     ON3xx
     ON4xx
     ON5xx
+    ON6xx
 }
 
 /// Returns the canonical string prefix for a rule group.
@@ -33,10 +34,11 @@ priv fn rule_group_str(g: RuleGroup) -> str {
         .ON3xx => "ON3xx"
         .ON4xx => "ON4xx"
         .ON5xx => "ON5xx"
+        .ON6xx => "ON6xx"
     }
 }
 
-/// Parses a rule group selector (`"ON1xx"`..`"ON5xx"`).
+/// Parses a rule group selector (`"ON1xx"`..`"ON6xx"`).
 priv fn parse_rule_group(s: str) -> Option<RuleGroup> {
     match s {
         "ON1xx" => .Some(.ON1xx)
@@ -44,6 +46,7 @@ priv fn parse_rule_group(s: str) -> Option<RuleGroup> {
         "ON3xx" => .Some(.ON3xx)
         "ON4xx" => .Some(.ON4xx)
         "ON5xx" => .Some(.ON5xx)
+        "ON6xx" => .Some(.ON6xx)
         _ => .None
     }
 }
@@ -70,8 +73,8 @@ pub enum RuleId {
     ON402
     ON403
     ON501
-    ON502
-    ON503
+    ON601
+    ON602
 }
 
 /// Typed rule selector matching either an individual rule or an entire rule group.
@@ -148,8 +151,8 @@ priv fn all_rule_ids() -> Vec<RuleId> {
         .ON402
         .ON403
         .ON501
-        .ON502
-        .ON503
+        .ON601
+        .ON602
     ]
 }
 
@@ -174,8 +177,8 @@ priv fn rule_info(id: RuleId) -> RuleInfo {
         .ON402 => RuleInfo { code: "ON402", slug: "raw_libc_effect", group: .ON4xx, default_severity: .Advice }
         .ON403 => RuleInfo { code: "ON403", slug: "live_layer_in_test", group: .ON4xx, default_severity: .Advice }
         .ON501 => RuleInfo { code: "ON501", slug: "boundary_violation", group: .ON5xx, default_severity: .Warn }
-        .ON502 => RuleInfo { code: "ON502", slug: "blocking_in_lock", group: .ON5xx, default_severity: .Warn }
-        .ON503 => RuleInfo { code: "ON503", slug: "blocking_in_defer", group: .ON5xx, default_severity: .Warn }
+        .ON601 => RuleInfo { code: "ON601", slug: "blocking_in_lock", group: .ON6xx, default_severity: .Warn }
+        .ON602 => RuleInfo { code: "ON602", slug: "blocking_in_defer", group: .ON6xx, default_severity: .Warn }
     }
 }
 
@@ -189,7 +192,7 @@ priv fn rule_slug(id: RuleId) -> str {
     rule_info(id).slug
 }
 
-/// Returns the rule group family (`ON1xx`..`ON5xx`) for a rule identifier.
+/// Returns the rule group family (`ON1xx`..`ON6xx`) for a rule identifier.
 priv fn rule_group(id: RuleId) -> RuleGroup {
     rule_info(id).group
 }
@@ -315,13 +318,13 @@ priv fn rule_docs(id: RuleId) -> (str, str, str, str) {
             "// in src/domain/order.blood\nlet s = std.sys.Fs.read_text(p)?",
             "// pass parsed data into src/domain/order.blood from the I/O layer"
         )
-        .ON502 => (
+        .ON601 => (
             "Blocking sleep, channel, or I/O call inside a mutex lock",
             "Calling `std.tasks.sleep`, `Channel.send`/`recv`, or `std.sys.{Net,Fs}` inside `Mutex.with` or `Shared.with_mutex` risks deadlocks and severe lock contention.",
             "shared.with_mutex { state =>\n    std.tasks.sleep(10)\n}",
             "let snap = shared.with_mutex { state => state.snapshot() }\nstd.tasks.sleep(10)"
         )
-        .ON503 => (
+        .ON602 => (
             "Blocking channel or network call inside `defer` or `errdefer`",
             "Cancellation does not wake socket or channel waits inside `defer`/`errdefer`, which can hang shutdown indefinitely. Close handles non-blockingly or flush before exiting.",
             "defer chan.send(done)",
@@ -363,7 +366,7 @@ priv fn find_rule_id(query: str) -> Option<RuleId> {
     .None
 }
 
-/// Parses a rule code, slug, or group prefix (`"ON1xx"`..`"ON5xx"`) into a typed `RuleSpec`.
+/// Parses a rule code, slug, or group prefix (`"ON1xx"`..`"ON6xx"`) into a typed `RuleSpec`.
 priv fn parse_rule_spec(s: str) -> Option<RuleSpec> {
     if parse_rule_group(s) is .Some(g) {
         return .Some(.Group(g))

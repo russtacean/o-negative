@@ -82,18 +82,22 @@ test "parse_rule_spec validates codes, slugs, groups, and rejects invalid" {
     assert parse_rule_spec("ON101").is_some()
     assert parse_rule_spec("ON104").is_some()
     assert parse_rule_spec("ON105").is_some()
-    assert parse_rule_spec("ON503").is_some()
+    assert parse_rule_spec("ON501").is_some()
+    assert parse_rule_spec("ON601").is_some()
+    assert parse_rule_spec("ON602").is_some()
     assert parse_rule_spec("cognitive_complexity").is_some()
     assert parse_rule_spec("matchable_if_chain").is_some()
     assert parse_rule_spec("matchable_or_chain").is_some()
+    assert parse_rule_spec("blocking_in_lock").is_some()
     assert parse_rule_spec("blocking_in_defer").is_some()
     assert parse_rule_spec("ON1xx").is_some()
     assert parse_rule_spec("ON2xx").is_some()
     assert parse_rule_spec("ON3xx").is_some()
     assert parse_rule_spec("ON4xx").is_some()
     assert parse_rule_spec("ON5xx").is_some()
+    assert parse_rule_spec("ON6xx").is_some()
 
-    assert parse_rule_spec("ON6xx").is_none()
+    assert parse_rule_spec("ON7xx").is_none()
     assert parse_rule_spec("ON0xx").is_none()
     assert parse_rule_spec("ON999").is_none()
     assert parse_rule_spec("").is_none()
@@ -103,12 +107,17 @@ test "parse_rule_spec validates codes, slugs, groups, and rejects invalid" {
 test "rule_matches_spec matches exact rule, group, and rejects non-matches" {
     assert rule_matches_spec(.ON101, .Rule(.ON101))
     assert rule_matches_spec(.ON101, .Group(.ON1xx))
-    assert rule_matches_spec(.ON503, .Group(.ON5xx))
+    assert rule_matches_spec(.ON501, .Group(.ON5xx))
+    assert rule_matches_spec(.ON601, .Group(.ON6xx))
+    assert rule_matches_spec(.ON602, .Group(.ON6xx))
 
     assert !rule_matches_spec(.ON101, .Rule(.ON102))
     assert !rule_matches_spec(.ON101, .Group(.ON2xx))
-    assert !rule_matches_spec(.ON503, .Rule(.ON101))
-    assert !rule_matches_spec(.ON503, .Group(.ON4xx))
+    assert !rule_matches_spec(.ON501, .Group(.ON6xx))
+    assert !rule_matches_spec(.ON601, .Group(.ON5xx))
+    assert !rule_matches_spec(.ON602, .Group(.ON5xx))
+    assert !rule_matches_spec(.ON602, .Rule(.ON101))
+    assert !rule_matches_spec(.ON602, .Group(.ON4xx))
 }
 
 test "severity_str returns lowercase labels" {
@@ -181,7 +190,9 @@ test "all_rule_ids and typed RuleId metadata helpers stay consistent" {
     assert rule_group(.ON204) == RuleGroup.ON2xx
     assert rule_group(.ON301) == RuleGroup.ON3xx
     assert rule_group(.ON401) == RuleGroup.ON4xx
-    assert rule_group(.ON503) == RuleGroup.ON5xx
+    assert rule_group(.ON501) == RuleGroup.ON5xx
+    assert rule_group(.ON601) == RuleGroup.ON6xx
+    assert rule_group(.ON602) == RuleGroup.ON6xx
 }
 
 test "find_rule_id and parse_rule_group handle valid and invalid inputs" {
@@ -191,8 +202,10 @@ test "find_rule_id and parse_rule_group handle valid and invalid inputs" {
     assert find_rule_id("matchable_if_chain") == .Some(.ON104)
     assert find_rule_id("ON105") == .Some(.ON105)
     assert find_rule_id("matchable_or_chain") == .Some(.ON105)
-    assert find_rule_id("ON503") == .Some(.ON503)
-    assert find_rule_id("blocking_in_defer") == .Some(.ON503)
+    assert find_rule_id("ON601") == .Some(.ON601)
+    assert find_rule_id("blocking_in_lock") == .Some(.ON601)
+    assert find_rule_id("ON602") == .Some(.ON602)
+    assert find_rule_id("blocking_in_defer") == .Some(.ON602)
     assert find_rule_id("ON1xx").is_none()
     assert find_rule_id("ON999").is_none()
     assert find_rule_id("").is_none()
@@ -202,8 +215,9 @@ test "find_rule_id and parse_rule_group handle valid and invalid inputs" {
     assert parse_rule_group("ON3xx") == .Some(.ON3xx)
     assert parse_rule_group("ON4xx") == .Some(.ON4xx)
     assert parse_rule_group("ON5xx") == .Some(.ON5xx)
+    assert parse_rule_group("ON6xx") == .Some(.ON6xx)
     assert parse_rule_group("ON0xx").is_none()
-    assert parse_rule_group("ON6xx").is_none()
+    assert parse_rule_group("ON7xx").is_none()
     assert parse_rule_group("ON101").is_none()
     assert parse_rule_group("").is_none()
 }
@@ -239,10 +253,14 @@ test "parse_rule_spec, rule_matches_spec, and rule_spec_str cover rules, slugs, 
     assert parse_rule_spec("ON105") == .Some(.Rule(.ON105))
     assert parse_rule_spec("matchable_or_chain") == .Some(.Rule(.ON105))
     assert parse_rule_spec("ON3xx") == .Some(.Group(.ON3xx))
-    assert parse_rule_spec("ON503") == .Some(.Rule(.ON503))
-    assert parse_rule_spec("blocking_in_defer") == .Some(.Rule(.ON503))
+    assert parse_rule_spec("ON5xx") == .Some(.Group(.ON5xx))
+    assert parse_rule_spec("ON6xx") == .Some(.Group(.ON6xx))
+    assert parse_rule_spec("ON601") == .Some(.Rule(.ON601))
+    assert parse_rule_spec("blocking_in_lock") == .Some(.Rule(.ON601))
+    assert parse_rule_spec("ON602") == .Some(.Rule(.ON602))
+    assert parse_rule_spec("blocking_in_defer") == .Some(.Rule(.ON602))
     assert parse_rule_spec("ON999").is_none()
-    assert parse_rule_spec("ON6xx").is_none()
+    assert parse_rule_spec("ON7xx").is_none()
     assert parse_rule_spec("").is_none()
 
     assert rule_matches_spec(.ON101, .Rule(.ON101))
@@ -251,11 +269,17 @@ test "parse_rule_spec, rule_matches_spec, and rule_spec_str cover rules, slugs, 
     assert rule_matches_spec(.ON105, .Group(.ON1xx))
     assert rule_matches_spec(.ON301, .Group(.ON3xx))
     assert !rule_matches_spec(.ON401, .Group(.ON3xx))
+    assert rule_matches_spec(.ON501, .Group(.ON5xx))
+    assert !rule_matches_spec(.ON602, .Group(.ON5xx))
+    assert rule_matches_spec(.ON601, .Group(.ON6xx))
+    assert rule_matches_spec(.ON602, .Group(.ON6xx))
+    assert !rule_matches_spec(.ON501, .Group(.ON6xx))
 
     assert rule_spec_str(.Rule(.ON101)) == "ON101"
     assert rule_spec_str(.Rule(.ON104)) == "ON104"
-    assert rule_spec_str(.Rule(.ON503)) == "ON503"
+    assert rule_spec_str(.Rule(.ON602)) == "ON602"
     assert rule_spec_str(.Group(.ON2xx)) == "ON2xx"
+    assert rule_spec_str(.Group(.ON6xx)) == "ON6xx"
 
     let on204 = rule_meta(.ON204)
     assert on204.rationale.contains("std.r#test.TempDir")

@@ -170,7 +170,8 @@ test "format_rules_text, format_rules_json, and format_explain_text" {
     assert rt.contains("cognitive_complexity")
     assert rt.contains("ON104")
     assert rt.contains("ON105")
-    assert rt.contains("ON503")
+    assert rt.contains("ON601")
+    assert rt.contains("ON602")
 
     let rj = format_rules_json(rules)
     let root = std.json.Cursor.new(rj)
@@ -181,6 +182,7 @@ test "format_rules_text, format_rules_json, and format_explain_text" {
     let first_slug = ""
     let last_code = ""
     let last_slug = ""
+    let last_group = ""
     while rules_cur.next_elem()? is .Some(item) {
         let code = item.field("code")?.as_str()?
         let slug = item.field("slug")?.as_str()?
@@ -194,11 +196,12 @@ test "format_rules_text, format_rules_json, and format_explain_text" {
         }
         last_code = code.clone()
         last_slug = slug.clone()
+        last_group = grp.clone()
         count += 1
     }
     assert count == 21
     assert first_code == "ON101" && first_slug == "cognitive_complexity"
-    assert last_code == "ON503" && last_slug == "blocking_in_defer"
+    assert last_code == "ON602" && last_slug == "blocking_in_defer" && last_group == "ON6xx"
 
     let .Some(on101) = find_rule("ON101") else {
         assert false

@@ -1,6 +1,6 @@
 namespace oneg
 
-/// Context distinguishing blocking-call checks inside a mutex lock (`ON502`) vs `defer`/`errdefer` (`ON503`).
+/// Context distinguishing blocking-call checks inside a mutex lock (`ON601`) vs `defer`/`errdefer` (`ON602`).
 @derive(Copy, Eq)
 priv enum BlockingContext {
     Lock
@@ -196,7 +196,7 @@ priv fn find_call_closure_range(
     .None
 }
 
-/// Returns true if a qualified dotted path is a blocking call forbidden inside a lock (`ON502`).
+/// Returns true if a qualified dotted path is a blocking call forbidden inside a lock (`ON601`).
 priv fn is_blocking_lock_path(path: str) -> bool {
     match path {
         "std.tasks.sleep" | "Channel.send" | "Channel.recv" | "std.sys.write_text" => true
@@ -212,7 +212,7 @@ priv fn is_nonblocking_defer_suffix(seg: view str) -> bool {
     }
 }
 
-/// Returns true if a qualified dotted path is a blocking wait forbidden inside `defer`/`errdefer` (`ON503`).
+/// Returns true if a qualified dotted path is a blocking wait forbidden inside `defer`/`errdefer` (`ON602`).
 priv fn is_blocking_defer_path(path: str) -> bool {
     match path {
         "Channel.send" | "Channel.recv" => true
@@ -243,7 +243,7 @@ priv fn is_blocking_method_call_at(tokens: Vec<Token>, j: u64, scan_end: u64) ->
     }
 }
 
-/// Emits an `ON502` (lock) or `ON503` (defer) finding for a detected blocking call.
+/// Emits an `ON601` (lock) or `ON602` (defer) finding for a detected blocking call.
 priv fn emit_blocking_finding(
     mut ctx: FileContext
     item_name: str
@@ -255,7 +255,7 @@ priv fn emit_blocking_finding(
         .Lock => {
             emit(
                 mut ctx
-                .ON502
+                .ON601
                 span
                 item_name
                 "blocking call `$call_desc` inside mutex lock in `$item_name`"
@@ -268,7 +268,7 @@ priv fn emit_blocking_finding(
     }
     emit(
         mut ctx
-        .ON503
+        .ON602
         span
         item_name
         "blocking call `$call_desc` inside `$defer_kw` in `$item_name`"
@@ -276,7 +276,7 @@ priv fn emit_blocking_finding(
     )
 }
 
-/// Scans tokens inside `range` for blocking calls inside a lock (`ON502`) or `defer`/`errdefer` (`ON503`).
+/// Scans tokens inside `range` for blocking calls inside a lock (`ON601`) or `defer`/`errdefer` (`ON602`).
 priv fn scan_range_for_blocking(
     mut ctx: FileContext
     item_name: str
@@ -329,8 +329,8 @@ priv fn find_lock_closure_range(tokens: Vec<Token>, i: u64, limit: u64) -> Optio
     .None
 }
 
-/// Checks a single function or test body for `ON502` (`blocking_in_lock`).
-priv fn check_on502_body(mut ctx: FileContext, item_name: str, body: TokenRange) {
+/// Checks a single function or test body for `ON601` (`blocking_in_lock`).
+priv fn check_on601_body(mut ctx: FileContext, item_name: str, body: TokenRange) {
     let i = body.start
     while i < body.end {
         if find_lock_closure_range(ctx.ast.tokens, i, body.end) is .Some(scan) {
@@ -361,8 +361,8 @@ priv fn find_defer_expr_end(tokens: Vec<Token>, start: u64, limit: u64, defer_li
     j
 }
 
-/// Checks a single function or test body for `ON503` (`blocking_in_defer`).
-priv fn check_on503_body(mut ctx: FileContext, item_name: str, body: TokenRange) {
+/// Checks a single function or test body for `ON602` (`blocking_in_defer`).
+priv fn check_on602_body(mut ctx: FileContext, item_name: str, body: TokenRange) {
     let i = body.start
     while i < body.end {
         let blocking: BlockingContext = match ctx.ast.tokens[i].kw {
@@ -388,11 +388,11 @@ priv fn check_on503_body(mut ctx: FileContext, item_name: str, body: TokenRange)
 
 priv fn check_concurrency_body(mut ctx: FileContext, item_name: str, body: TokenRange) {
     let .Some(range) = inner_body_range(ctx.ast.tokens, body) else { return }
-    check_on502_body(mut ctx, item_name, range)
-    check_on503_body(mut ctx, item_name, range)
+    check_on601_body(mut ctx, item_name, range)
+    check_on602_body(mut ctx, item_name, range)
 }
 
-/// Evaluates `ON502` (`blocking_in_lock`) and `ON503` (`blocking_in_defer`) on `ctx`.
+/// Evaluates `ON601` (`blocking_in_lock`) and `ON602` (`blocking_in_defer`) on `ctx`.
 priv fn run_concurrency_rules(mut ctx: FileContext) {
     for item in ctx.ast.items {
         match item {

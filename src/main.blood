@@ -11,7 +11,7 @@ impl cli.Value for oneg.RuleSpec {
         cli.Kind.One
     }
     fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
-        let expected = "a rule code (e.g. ON101), slug (e.g. cognitive_complexity), or group (ON1xx..ON5xx)"
+        let expected = "a rule code (e.g. ON101), slug (e.g. cognitive_complexity), or group (ON1xx..ON6xx)"
         let raw = texts.pop() catch {
             NotFound => fail cli.ValueError { text: "", expected: expected }
         }
@@ -27,6 +27,7 @@ impl cli.Value for oneg.RuleSpec {
         out.push("ON3xx")
         out.push("ON4xx")
         out.push("ON5xx")
+        out.push("ON6xx")
         out
     }
 }

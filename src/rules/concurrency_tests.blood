@@ -10,10 +10,10 @@ priv fn run_concurrency(move ast: FileAst, code: str) -> Vec<Finding> {
 }
 
 // =========================================================================
-// ON502 — blocking_in_lock
+// ON601 — blocking_in_lock
 // =========================================================================
 
-test "ON502 positive: sleep and fs call inside with_mutex" {
+test "ON601 positive: sleep and fs call inside with_mutex" {
     let src = """
 namespace app
 
@@ -25,7 +25,7 @@ pub fn bad_lock(shared: Shared<State>, p: str) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON502")
+    let findings = run_concurrency(move ast, "ON601")
     assert findings.len() == 2
     assert findings[0].slug == "blocking_in_lock"
     assert findings[0].severity == Severity.Warn
@@ -34,7 +34,7 @@ pub fn bad_lock(shared: Shared<State>, p: str) {
     assert findings[1].span.start_line == 6
 }
 
-test "ON502 positive: channel send and net call inside Mutex.with and m.with" {
+test "ON601 positive: channel send and net call inside Mutex.with and m.with" {
     let src = """
 namespace app
 
@@ -49,14 +49,14 @@ pub fn bad_mutex(m: Mutex<u64>, ch: Channel<u64>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON502")
+    let findings = run_concurrency(move ast, "ON601")
     assert findings.len() == 3
     assert findings[0].span.start_line == 5
     assert findings[1].span.start_line == 8
     assert findings[2].span.start_line == 9
 }
 
-test "ON502 negative: pure state update inside lock does not trigger" {
+test "ON601 negative: pure state update inside lock does not trigger" {
     let src = """
 namespace app
 
@@ -69,11 +69,11 @@ pub fn good_lock(m: Mutex<u64>, shared: Shared<State>) -> u64 {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON502")
+    let findings = run_concurrency(move ast, "ON601")
     assert findings.is_empty()
 }
 
-test "ON502 negative: blocking call after releasing lock does not trigger" {
+test "ON601 negative: blocking call after releasing lock does not trigger" {
     let src = """
 namespace app
 
@@ -84,11 +84,11 @@ pub fn good_snapshot(shared: Shared<State>, ch: Channel<u64>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON502")
+    let findings = run_concurrency(move ast, "ON601")
     assert findings.is_empty()
 }
 
-test "ON502 positive: m.with() and m.with({...}) with typed closure param and std.sys.write_text" {
+test "ON601 positive: m.with() and m.with({...}) with typed closure param and std.sys.write_text" {
     let src = """
 namespace app
 
@@ -102,13 +102,13 @@ pub fn bad_typed_with(m: Mutex<State>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON502")
+    let findings = run_concurrency(move ast, "ON601")
     assert findings.len() == 2
     assert findings[0].span.start_line == 5
     assert findings[1].span.start_line == 8
 }
 
-test "ON502 negative: non-call Option<std.sys.Net.Socket> type annotation inside lock does not trigger" {
+test "ON601 negative: non-call Option<std.sys.Net.Socket> type annotation inside lock does not trigger" {
     let src = """
 namespace app
 
@@ -121,11 +121,11 @@ pub fn good_lock_type(m: Mutex<State>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON502")
+    let findings = run_concurrency(move ast, "ON601")
     assert findings.is_empty()
 }
 
-test "ON502 positive: Shared.with_mutex<T, R> with trailing brace, braced pipe, and unbraced pipe closures" {
+test "ON601 positive: Shared.with_mutex<T, R> with trailing brace, braced pipe, and unbraced pipe closures" {
     let src = """
 namespace app
 
@@ -142,14 +142,14 @@ pub fn bad_generic_shared(lock: Shared<State>, ch: Channel<u64>, p: str) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON502")
+    let findings = run_concurrency(move ast, "ON601")
     assert findings.len() == 3
     assert findings[0].span.start_line == 5
     assert findings[1].span.start_line == 9
     assert findings[2].span.start_line == 12
 }
 
-test "ON502 positive: m.with with braced and unbraced pipe closures" {
+test "ON601 positive: m.with with braced and unbraced pipe closures" {
     let src = """
 namespace app
 
@@ -161,13 +161,13 @@ pub fn bad_pipe_with(m: Mutex<State>, ch: Channel<u64>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON502")
+    let findings = run_concurrency(move ast, "ON601")
     assert findings.len() == 2
     assert findings[0].span.start_line == 5
     assert findings[1].span.start_line == 7
 }
 
-test "ON502 negative: clean generic Shared.with_mutex and pipe closures do not trigger" {
+test "ON601 negative: clean generic Shared.with_mutex and pipe closures do not trigger" {
     let src = """
 namespace app
 
@@ -191,11 +191,11 @@ pub fn good_generic_shared(lock: Shared<State>, m: Mutex<State>, ch: Channel<u64
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON502")
+    let findings = run_concurrency(move ast, "ON601")
     assert findings.is_empty()
 }
 
-test "ON502 positive: non-ident receiver, move pipe closure, and return-typed pipe closure" {
+test "ON601 positive: non-ident receiver, move pipe closure, and return-typed pipe closure" {
     let src = """
 namespace app
 
@@ -210,14 +210,14 @@ pub fn bad_variants(m: Mutex<State>, ch: Channel<u64>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON502")
+    let findings = run_concurrency(move ast, "ON601")
     assert findings.len() == 3
     assert findings[0].span.start_line == 5
     assert findings[1].span.start_line == 7
     assert findings[2].span.start_line == 9
 }
 
-test "ON502 positive: flags blocking call inside lock in test block" {
+test "ON601 positive: flags blocking call inside lock in test block" {
     let src = """
 namespace app
 
@@ -229,17 +229,17 @@ test "lock in test" {
 }
 """
     let ast = parse_file("src/app_tests.blood", src)
-    let findings = run_concurrency(move ast, "ON502")
+    let findings = run_concurrency(move ast, "ON601")
     assert findings.len() == 1
     assert findings[0].symbol == "lock in test"
     assert findings[0].span.start_line == 5
 }
 
 // =========================================================================
-// ON503 — blocking_in_defer
+// ON602 — blocking_in_defer
 // =========================================================================
 
-test "ON503 positive: single-line defer and errdefer with channel send/recv" {
+test "ON602 positive: single-line defer and errdefer with channel send/recv" {
     let src = """
 namespace app
 
@@ -249,7 +249,7 @@ pub fn bad_defer(ch: Channel<u64>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON503")
+    let findings = run_concurrency(move ast, "ON602")
     assert findings.len() == 2
     assert findings[0].slug == "blocking_in_defer"
     assert findings[0].severity == Severity.Warn
@@ -258,7 +258,7 @@ pub fn bad_defer(ch: Channel<u64>) {
     assert findings[1].span.start_line == 5
 }
 
-test "ON503 positive: block defer with std.sys.Net blocking wait" {
+test "ON602 positive: block defer with std.sys.Net blocking wait" {
     let src = """
 namespace app
 
@@ -270,13 +270,13 @@ pub fn bad_net_defer(sock: u64) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON503")
+    let findings = run_concurrency(move ast, "ON602")
     assert findings.len() == 2
     assert findings[0].span.start_line == 5
     assert findings[1].span.start_line == 6
 }
 
-test "ON503 negative: non-blocking close_quiet and Channel.close in defer" {
+test "ON602 negative: non-blocking close_quiet and Channel.close in defer" {
     let src = """
 namespace app
 
@@ -287,11 +287,11 @@ pub fn good_defer(move fd: Fd, ch: Channel<u64>, sock: u64) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON503")
+    let findings = run_concurrency(move ast, "ON602")
     assert findings.is_empty()
 }
 
-test "ON503 negative: try_send in defer and blocking send outside defer" {
+test "ON602 negative: try_send in defer and blocking send outside defer" {
     let src = """
 namespace app
 
@@ -304,11 +304,11 @@ pub fn good_try_defer(ch: Channel<u64>) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON503")
+    let findings = run_concurrency(move ast, "ON602")
     assert findings.is_empty()
 }
 
-test "ON503 negative: catch error variant std.sys.Net.Timeout inside defer does not trigger" {
+test "ON602 negative: catch error variant std.sys.Net.Timeout inside defer does not trigger" {
     let src = """
 namespace app
 
@@ -321,11 +321,11 @@ pub fn good_defer_catch(sock: u64) {
 }
 """
     let ast = parse_file("src/app.blood", src)
-    let findings = run_concurrency(move ast, "ON503")
+    let findings = run_concurrency(move ast, "ON602")
     assert findings.is_empty()
 }
 
-test "ON503 positive: block errdefer and defer inside test block" {
+test "ON602 positive: block errdefer and defer inside test block" {
     let src = """
 namespace app
 
@@ -342,7 +342,7 @@ test "defer in test" {
 }
 """
     let ast = parse_file("src/app_tests.blood", src)
-    let findings = run_concurrency(move ast, "ON503")
+    let findings = run_concurrency(move ast, "ON602")
     assert findings.len() == 2
     assert findings[0].symbol == "bad_errdefer_block"
     assert findings[0].span.start_line == 5
