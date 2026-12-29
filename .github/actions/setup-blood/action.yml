@@ -1,0 +1,128 @@
+name: Setup Blood
+description: Install the pinned Blood toolchain from package.blood with SHA-256 verification and caching
+
+inputs:
+  version:
+    description: Blood toolchain version (defaults to the version pinned in package.blood)
+    required: false
+    default: ""
+
+outputs:
+  version:
+    description: Resolved Blood toolchain version
+    value: ${{ steps.resolve.outputs.version }}
+  host:
+    description: Resolved Blood host target triple
+    value: ${{ steps.resolve.outputs.host }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve Blood version and host target
+      id: resolve
+      shell: bash
+      run: |
+        set -euo pipefail
+        ver="${{ inputs.version }}"
+        if [ -z "$ver" ]; then
+          ver=$(sed -nE 's/^[[:space:]]*toolchain:[[:space:]]*"([^"]+)".*/\1/p' package.blood | head -n 1)
+        fi
+        if [ -z "$ver" ]; then
+          echo "could not determine Blood toolchain version from package.blood" >&2
+          exit 1
+        fi
+
+        platform=$(uname -sm)
+        case "$platform" in
+          "Darwin arm64") host="macos-arm64" ;;
+          "Linux x86_64") host="linux-x86_64" ;;
+          "Linux aarch64") host="linux-arm64" ;;
+          *)
+            echo "unsupported runner platform: $platform" >&2
+            exit 1
+            ;;
+        esac
+
+        echo "version=$ver" >> "$GITHUB_OUTPUT"
+        echo "host=$host" >> "$GITHUB_OUTPUT"
+        echo "install_dir=$HOME/.local/blood-$ver" >> "$GITHUB_OUTPUT"
+
+    - name: Ensure Clang is available on Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v clang >/dev/null 2>&1; then
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang
+        fi
+        clang --version | head -n 1
+
+    - name: Cache Blood toolchain
+      id: cache-toolchain
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.resolve.outputs.install_dir }}
+        key: blood-toolchain-${{ steps.resolve.outputs.host }}-${{ steps.resolve.outputs.version }}
+
+    - name: Download and verify Blood toolchain
+      if: steps.cache-toolchain.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BLOOD_VER: ${{ steps.resolve.outputs.version }}
+        BLOOD_HOST: ${{ steps.resolve.outputs.host }}
+        INSTALL_DIR: ${{ steps.resolve.outputs.install_dir }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.local"
+        tmp=$(mktemp -d "$RUNNER_TEMP/blood-install.XXXXXX")
+        cleanup() {
+          rc=$?
+          if [ -d "$tmp/install/std-store" ]; then
+            find -P "$tmp/install/std-store" -type d -exec chmod u+w {} + || true
+          fi
+          rm -rf "$tmp" || true
+          return "$rc"
+        }
+        trap cleanup EXIT
+
+        archive="blood-${BLOOD_VER}-${BLOOD_HOST}.tar.gz"
+        base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}"
+        curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 300 \
+          "$base/$archive" -o "$tmp/$archive"
+        curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 60 \
+          "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+
+        (
+          cd "$tmp"
+          grep -E "  ${archive}\$" SHA256SUMS.txt > archive.sha256
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum -c archive.sha256
+          else
+            shasum -a 256 -c archive.sha256
+          fi
+        )
+
+        mkdir -p "$tmp/install"
+        tar -xzf "$tmp/$archive" -C "$tmp/install"
+        if [ ! -x "$tmp/install/blood" ] || [ ! -s "$tmp/install/std-store/sysroot.k2" ]; then
+          echo "expected blood binary and std-store/sysroot.k2 at archive root" >&2
+          exit 1
+        fi
+        rm -rf "$INSTALL_DIR"
+        mv "$tmp/install" "$INSTALL_DIR"
+
+    - name: Cache Blood package and build store
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/blood
+        key: blood-cache-${{ steps.resolve.outputs.host }}-${{ steps.resolve.outputs.version }}-${{ hashFiles('package.blood', 'package.lock') }}
+        restore-keys: |
+          blood-cache-${{ steps.resolve.outputs.host }}-${{ steps.resolve.outputs.version }}-
+
+    - name: Add Blood to PATH
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "${{ steps.resolve.outputs.install_dir }}" >> "$GITHUB_PATH"
+        "${{ steps.resolve.outputs.install_dir }}/blood" --version
