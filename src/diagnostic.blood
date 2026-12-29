@@ -66,10 +66,6 @@ pub enum RuleId {
     ON302
     ON303
     ON304
-    ON305
-    ON306
-    ON307
-    ON308
     ON401
     ON402
     ON403
@@ -130,7 +126,7 @@ priv struct RuleInfo {
     default_severity: Severity
 }
 
-/// Returns all 25 built-in rule identifiers in canonical code order.
+/// Returns all 21 built-in rule identifiers in canonical code order.
 priv fn all_rule_ids() -> Vec<RuleId> {
     [
         .ON101
@@ -148,10 +144,6 @@ priv fn all_rule_ids() -> Vec<RuleId> {
         .ON302
         .ON303
         .ON304
-        .ON305
-        .ON306
-        .ON307
-        .ON308
         .ON401
         .ON402
         .ON403
@@ -178,10 +170,6 @@ priv fn rule_info(id: RuleId) -> RuleInfo {
         .ON302 => RuleInfo { code: "ON302", slug: "clone_on_borrowed_key", group: .ON3xx, default_severity: .Warn }
         .ON303 => RuleInfo { code: "ON303", slug: "str_clear_in_pure", group: .ON3xx, default_severity: .Advice }
         .ON304 => RuleInfo { code: "ON304", slug: "bare_item_visibility", group: .ON3xx, default_severity: .Warn }
-        .ON305 => RuleInfo { code: "ON305", slug: "unnecessary_bytes_alloc", group: .ON3xx, default_severity: .Warn }
-        .ON306 => RuleInfo { code: "ON306", slug: "manual_struct_clone", group: .ON3xx, default_severity: .Warn }
-        .ON307 => RuleInfo { code: "ON307", slug: "manual_vec_append_loop", group: .ON3xx, default_severity: .Advice }
-        .ON308 => RuleInfo { code: "ON308", slug: "ascii_magic_number", group: .ON3xx, default_severity: .Advice }
         .ON401 => RuleInfo { code: "ON401", slug: "broad_host_effect", group: .ON4xx, default_severity: .Warn }
         .ON402 => RuleInfo { code: "ON402", slug: "raw_libc_effect", group: .ON4xx, default_severity: .Advice }
         .ON403 => RuleInfo { code: "ON403", slug: "live_layer_in_test", group: .ON4xx, default_severity: .Advice }
@@ -303,30 +291,6 @@ priv fn rule_docs(id: RuleId) -> (str, str, str, str) {
             "fn helper(x: u64) -> u64 { x + 1 }",
             "priv fn helper(x: u64) -> u64 { x + 1 }"
         )
-        .ON305 => (
-            "Allocating std.bytes.of_str(s) passed to a [u8]-borrowing std function",
-            "`std.bytes.of_str(s)` heap-allocates and copies every byte into a `Vec<u8>`, whereas Blood `str` auto-borrows directly to `[u8]` (and `std.sys.write_text` writes `str` directly).",
-            "std.sys.Stdio.write_out(std.bytes.of_str(s))?\nlet cur = std.json.Cursor.new(std.bytes.of_str(s))",
-            "std.sys.Stdio.write_out(s)?\nlet cur = std.json.Cursor.new(s)"
-        )
-        .ON306 => (
-            "Struct literal manually copies or clones every field of the same base struct",
-            "Blood provides structural `.clone()` automatically on non-linear structs (no `@derive(Clone)` needed). Manual field-by-field clones are noisy and silently drop newly added defaulted fields when the struct evolves.",
-            "let copy = Config { a: base.a.clone(), b: base.b }",
-            "let copy = base.clone()"
-        )
-        .ON307 => (
-            "Loop appends elements one-by-one into a Vec instead of using append_cloned/append_move/append_copy",
-            "Appending elements in `for x in src { dst.push(x.clone()) }` repeatedly reallocates without reserving capacity. `dst.append_cloned(src)`, `dst.append_move(move src)`, or `dst.append_copy(src)` reserves once or steals the buffer in O(1).",
-            "for x in src {\n    dst.push(x.clone())\n}",
-            "dst.append_cloned(src)"
-        )
-        .ON308 => (
-            "String byte comparison uses a decimal ASCII code instead of a character literal",
-            "Blood character literals like `'a'`, `'\"'`, and `'\\n'` auto-type to `u8` (no Rust `b'a'` prefix). Decimal codes like `34` or `65` obscure intent and invite off-by-one typos.",
-            "if s.byte(i) == 34 { ... }",
-            "if s.byte(i) == '\"' { ... }"
-        )
         .ON401 => (
             "Non-`main` function requests the broad `std.sys.Host` capability bundle",
             "Requesting `std.sys.Host` violates least-privilege capabilities and forces every caller and test to wire the entire host. Declare only the specific services needed.",
@@ -383,7 +347,7 @@ priv fn rule_meta(id: RuleId) -> RuleMeta {
     }
 }
 
-/// Returns metadata for all 25 built-in rules in canonical code order.
+/// Returns metadata for all 21 built-in rules in canonical code order.
 priv fn all_rules() -> Vec<RuleMeta> {
     [rule_meta(id) for id in all_rule_ids()]
 }

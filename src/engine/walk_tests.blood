@@ -57,7 +57,7 @@ test "discover_blood_files handles direct file paths and ignores non-blood files
         std.sys.write_text("repo/src/notes.txt", "plain text\n")?
 
         let cfg = default_config()
-        let direct = discover_blood_files(["repo/src/main.blood", "repo/src/notes.txt"], cfg)?
+        let direct = discover_blood_files(["repo/src/main.blood", "repo/src/notes.txt"], cfg, .None)?
         assert direct.len() == 1
         assert direct[0] == "repo/src/main.blood"
     }
@@ -81,7 +81,7 @@ test "discover_blood_files recurses directories, skips .git and .blood, respects
         let cfg = default_config()
         cfg.exclude.push("**/generated/**")
 
-        let found = discover_blood_files(["ws"], cfg)?
+        let found = discover_blood_files(["ws"], cfg, .None)?
         assert found.len() == 3
         assert found[0] == "ws/src/a.blood"
         assert found[1] == "ws/src/nested/m.blood"
@@ -99,11 +99,11 @@ test "discover_blood_files does not skip checkouts under ancestor .blood directo
         std.sys.write_text("/home/user/.blood/worktrees/app/.git/hooks/pre.blood", "namespace hook\n")?
 
         let cfg = default_config()
-        let found = discover_blood_files(["/home/user/.blood/worktrees/app"], cfg)?
+        let found = discover_blood_files(["/home/user/.blood/worktrees/app"], cfg, .None)?
         assert found.len() == 1
         assert found[0] == "/home/user/.blood/worktrees/app/src/main.blood"
 
-        let direct = discover_blood_files(["/home/user/.blood/worktrees/app/src/main.blood"], cfg)?
+        let direct = discover_blood_files(["/home/user/.blood/worktrees/app/src/main.blood"], cfg, .None)?
         assert direct.len() == 1
         assert direct[0] == "/home/user/.blood/worktrees/app/src/main.blood"
     }
@@ -123,7 +123,7 @@ test "push_safe_walk_excludes prunes safe unanchored and root-matched globs only
     ]
 
     let root_opts = walk.Options.new(["/repo"])
-    push_safe_walk_excludes(cfg, ["/repo"], mut root_opts)
+    push_safe_walk_excludes(cfg, ["/repo"], .None, mut root_opts)
     assert root_opts.excludes.len() == 5
     assert root_opts.excludes[0].pattern == ".git" && root_opts.excludes[0].dir_only && !root_opts.excludes[0].anchored
     assert root_opts.excludes[1].pattern == ".blood" && root_opts.excludes[1].dir_only && !root_opts.excludes[1].anchored
@@ -133,7 +133,7 @@ test "push_safe_walk_excludes prunes safe unanchored and root-matched globs only
 
     // Walking a subdirectory under a different config root only keeps unanchored subtree prunes
     let sub_opts = walk.Options.new(["/repo/sub"])
-    push_safe_walk_excludes(cfg, ["/repo/sub"], mut sub_opts)
+    push_safe_walk_excludes(cfg, ["/repo/sub"], .None, mut sub_opts)
     assert sub_opts.excludes.len() == 3
     assert sub_opts.excludes[2].pattern == "gen" && sub_opts.excludes[2].dir_only && !sub_opts.excludes[2].anchored
 
@@ -141,13 +141,66 @@ test "push_safe_walk_excludes prunes safe unanchored and root-matched globs only
     let no_root_cfg = default_config()
     no_root_cfg.exclude = ["vendor/**"]
     let dot_opts = walk.Options.new(["."])
-    push_safe_walk_excludes(no_root_cfg, ["."], mut dot_opts)
+    push_safe_walk_excludes(no_root_cfg, ["."], .None, mut dot_opts)
     assert dot_opts.excludes.len() == 3
     assert dot_opts.excludes[2].pattern == "vendor" && dot_opts.excludes[2].anchored
 
     let rel_opts = walk.Options.new(["ws"])
-    push_safe_walk_excludes(no_root_cfg, ["ws"], mut rel_opts)
+    push_safe_walk_excludes(no_root_cfg, ["ws"], .None, mut rel_opts)
     assert rel_opts.excludes.len() == 2
+}
+
+test "push_safe_walk_excludes matches relative dir_roots against absolute config root via cwd" {
+    let cfg = default_config()
+    cfg.root_dir = .Some("/repo")
+    cfg.exclude = [
+        "**/gen/**"
+        "vendor/**"
+        "third_party/gen/**"
+        ".cache/**"
+        "./vendor/**"
+    ]
+
+    let dot_at_root = walk.Options.new(["."])
+    push_safe_walk_excludes(cfg, ["."], .Some("/repo"), mut dot_at_root)
+    assert dot_at_root.excludes.len() == 7
+    assert dot_at_root.excludes[2].pattern == "gen" && dot_at_root.excludes[2].dir_only && !dot_at_root.excludes[2].anchored
+    assert dot_at_root.excludes[3].pattern == "vendor" && dot_at_root.excludes[3].dir_only && dot_at_root.excludes[3].anchored
+    assert dot_at_root.excludes[4].pattern == "third_party/gen" && dot_at_root.excludes[4].dir_only && dot_at_root.excludes[4].anchored
+    assert dot_at_root.excludes[5].pattern == ".cache" && dot_at_root.excludes[5].dir_only && dot_at_root.excludes[5].anchored
+    assert dot_at_root.excludes[6].pattern == "vendor" && dot_at_root.excludes[6].dir_only && dot_at_root.excludes[6].anchored
+
+    // Relative "." from a subdirectory does not match /repo
+    let dot_in_sub = walk.Options.new(["."])
+    push_safe_walk_excludes(cfg, ["."], .Some("/repo/sub"), mut dot_in_sub)
+    assert dot_in_sub.excludes.len() == 3
+
+    // Parent ".." from /repo/sub resolves back to /repo
+    let parent_from_sub = walk.Options.new([".."])
+    push_safe_walk_excludes(cfg, [".."], .Some("/repo/sub"), mut parent_from_sub)
+    assert parent_from_sub.excludes.len() == 7
+
+    // Unknown cwd stays conservative for relative roots against absolute config root
+    let dot_no_cwd = walk.Options.new(["."])
+    push_safe_walk_excludes(cfg, ["."], .None, mut dot_no_cwd)
+    assert dot_no_cwd.excludes.len() == 3
+
+    // Multi-root dir_roots disables anchored pruning to avoid over-pruning other roots
+    let multi_opts = walk.Options.new(["/repo", "/repo/sub"])
+    push_safe_walk_excludes(cfg, ["/repo", "/repo/sub"], .Some("/repo"), mut multi_opts)
+    assert multi_opts.excludes.len() == 3
+
+    // No config root still allows anchored pruning for "." even when cwd is provided, but not for absolute roots
+    let no_root_cfg = default_config()
+    no_root_cfg.exclude = ["vendor/**"]
+    let no_root_dot = walk.Options.new(["."])
+    push_safe_walk_excludes(no_root_cfg, ["."], .Some("/repo"), mut no_root_dot)
+    assert no_root_dot.excludes.len() == 3
+    assert no_root_dot.excludes[2].pattern == "vendor" && no_root_dot.excludes[2].anchored
+
+    let no_root_abs = walk.Options.new(["/repo"])
+    push_safe_walk_excludes(no_root_cfg, ["/repo"], .Some("/repo"), mut no_root_abs)
+    assert no_root_abs.excludes.len() == 2
 }
 
 test "discover_blood_files prunes unanchored and root-anchored dirs without over-pruning subdirs" {
@@ -170,25 +223,101 @@ test "discover_blood_files prunes unanchored and root-anchored dirs without over
         cfg.root_dir = .Some("/repo")
         cfg.exclude = ["**/gen/**", "vendor/**", "*.gen.blood"]
 
-        let from_root = discover_blood_files(["/repo"], cfg)?
+        let from_root = discover_blood_files(["/repo"], cfg, .None)?
         assert from_root.len() == 3
         assert from_root[0] == "/repo/src/keep.blood"
         assert from_root[1] == "/repo/src/vendor/keep_nested.blood"
         assert from_root[2] == "/repo/sub/vendor/keep_sub.blood"
 
-        let from_sub = discover_blood_files(["/repo/sub"], cfg)?
+        let from_sub = discover_blood_files(["/repo/sub"], cfg, .None)?
         assert from_sub.len() == 1
         assert from_sub[0] == "/repo/sub/vendor/keep_sub.blood"
     }
 }
 
+test "discover_blood_files prunes anchored vendor via cwd when dir_roots is relative" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("repo/src/vendor")?
+        std.sys.Fs.make_dir_all("repo/vendor")?
+        std.sys.write_text("repo/src/keep.blood", "namespace keep\n")?
+        std.sys.write_text("repo/src/vendor/keep_nested.blood", "namespace keep_nested\n")?
+        std.sys.write_text("repo/vendor/skip_root.blood", "namespace skip_root\n")?
+
+        let cfg = default_config()
+        cfg.root_dir = .Some("/ws/repo")
+        cfg.exclude = ["vendor/**"]
+
+        let matched = discover_blood_files(["repo"], cfg, .Some("/ws"))?
+        assert matched.len() == 2
+        assert matched[0] == "repo/src/keep.blood"
+        assert matched[1] == "repo/src/vendor/keep_nested.blood"
+
+        let unmatched = discover_blood_files(["repo"], cfg, .Some("/other"))?
+        assert unmatched.len() == 3
+        assert unmatched[2] == "repo/vendor/skip_root.blood"
+    }
+}
+
+test "discover_blood_files handles multi-segment, dot-directory, dot-slash, and multi-root excludes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/src/third_party/gen")?
+        std.sys.Fs.make_dir_all("/repo/third_party/gen")?
+        std.sys.Fs.make_dir_all("/repo/.cache")?
+        std.sys.Fs.make_dir_all("/repo/vendor")?
+        std.sys.Fs.make_dir_all("/repo/src/vendor")?
+        std.sys.Fs.make_dir_all("/repo/sub/vendor")?
+        std.sys.Fs.make_dir_all("/repo/sub/auto")?
+
+        std.sys.write_text("/repo/src/keep.blood", "namespace keep\n")?
+        std.sys.write_text("/repo/third_party/keep_tp.blood", "namespace keep_tp\n")?
+        std.sys.write_text("/repo/third_party/gen/skip_tp.blood", "namespace skip_tp\n")?
+        std.sys.write_text("/repo/src/third_party/gen/keep_nested_tp.blood", "namespace keep_nested_tp\n")?
+        std.sys.write_text("/repo/.cache/skip_cache.blood", "namespace skip_cache\n")?
+        std.sys.write_text("/repo/vendor/skip_vendor.blood", "namespace skip_vendor\n")?
+        std.sys.write_text("/repo/src/vendor/keep_nested_vendor.blood", "namespace keep_nested_vendor\n")?
+        std.sys.write_text("/repo/sub/vendor/keep_sub_vendor.blood", "namespace keep_sub_vendor\n")?
+        std.sys.write_text("/repo/sub/auto/skip_sub_auto.blood", "namespace skip_sub_auto\n")?
+
+        let cfg = default_config()
+        cfg.root_dir = .Some("/repo")
+        cfg.exclude = ["**/auto/**", "third_party/gen/**", ".cache/**", "./vendor/**"]
+
+        let single = discover_blood_files(["/repo"], cfg, .None)?
+        assert single.len() == 5
+        assert single[0] == "/repo/src/keep.blood"
+        assert single[1] == "/repo/src/third_party/gen/keep_nested_tp.blood"
+        assert single[2] == "/repo/src/vendor/keep_nested_vendor.blood"
+        assert single[3] == "/repo/sub/vendor/keep_sub_vendor.blood"
+        assert single[4] == "/repo/third_party/keep_tp.blood"
+
+        let multi = discover_blood_files(["/repo", "/repo/sub"], cfg, .None)?
+        assert multi == single
+    }
+}
+
 test "discover_blood_files returns WalkError naming missing path" {
     provide { std.sys.MemFs } {
-        let res = try discover_blood_files(["does/not/exist.blood"], default_config())
+        let res = try discover_blood_files(["does/not/exist.blood"], default_config(), .None)
         assert res.is_err()
         if res is .Err(e) {
             assert e.path == "does/not/exist.blood"
             assert e.message.contains("does/not/exist.blood")
+        }
+    }
+}
+
+test "git_changed_files rejects empty and leading-dash git refs" {
+    provide { std.sys.Process.Test } {
+        let empty_res = try git_changed_files("", ".")
+        assert empty_res.is_err()
+        if empty_res is .Err(e) {
+            assert e.message.contains("must be non-empty")
+        }
+
+        let flag_res = try git_changed_files("--cached", ".")
+        assert flag_res.is_err()
+        if flag_res is .Err(e) {
+            assert e.message.contains("not start with '-'")
         }
     }
 }

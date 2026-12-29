@@ -2,7 +2,7 @@
 
 **A fast, standalone code-health linter for [Blood](https://blood-lang.org), written in Blood.**
 
-`oneg` complements `blood lint` and `blood rewrite` with a tight, zero-fluff set of 19 high-signal checks covering structural rot, architectural boundaries, effect hygiene, zero-RC traps, concurrency safety, and test integrity — built for CI and AI coding-agent edit loops.
+`oneg` complements `blood lint` and `blood rewrite` with a tight, zero-fluff set of 21 high-signal checks covering structural rot, architectural boundaries, effect hygiene, zero-RC traps, concurrency safety, and test integrity — built for CI and AI coding-agent edit loops.
 
 See [DESIGN.md](DESIGN.md) for the full architecture, rule specifications, and validation plan.
 
@@ -15,7 +15,7 @@ See [DESIGN.md](DESIGN.md) for the full architecture, rule specifications, and v
 - **`blood lint`** owns semantic, type- and ownership-aware checks (`needless_clone`, `unused_fails`, `unmarked_copy`, `bool_param_flag`, `silent_catch`, `assertless_test`, `unwired_export`, `remove_front_in_loop`, `--dead`, and `lexicon`).
 - **`blood rewrite`** owns mechanical syntax migrations.
 - **`oneg`** owns:
-  - **Structural rot:** cognitive complexity, deep nesting, and whole-function duplication.
+  - **Structural rot:** cognitive complexity, deep nesting, whole-function duplication, and matchable `if`/`||` chains.
   - **Anti-gaming & test integrity:** mandatory-reason suppressions, hardcoded `/tmp` (in tests with a host-FS provider), unasserted `pkg/verify` calls, and wall-clock sleeps in unit tests.
   - **Zero-RC & visibility traps:** unannotated `str` slices, cloning borrowed keys, `str.clear()` in pure code, and bare top-level visibility.
   - **Effect, boundary & concurrency safety:** `needs { std.sys.Host }`, raw `std.os.Libc`, `*.Live` layers in unit tests, declarative `[[boundaries]]`, and blocking inside locks or `defer`.
@@ -40,9 +40,10 @@ oneg check --json --max-findings 20
 # Treat advice-level findings as failures
 oneg check --strict
 
-# Inspect rules and examples
+# Inspect rules, examples, or generate shell completions
 oneg rules
 oneg explain ON101
+oneg --completions zsh
 ```
 
 **Exit codes** (matching `blood lint`):
@@ -104,11 +105,11 @@ priv fn step(state: State, tok: Token) -> State { ... }
 
 ---
 
-## Rule Groups (19 Rules)
+## Rule Groups (21 Rules)
 
 | Group | Focus | Rules |
 |---|---|---|
-| **`ON1xx`** | Structural rot | `ON101` cognitive complexity, `ON102` deep nesting, `ON103` duplicate function body |
+| **`ON1xx`** | Structural rot | `ON101` cognitive complexity, `ON102` deep nesting, `ON103` duplicate function body, `ON104` matchable `if` chain, `ON105` matchable `\|\|` chain (`advice`) |
 | **`ON2xx`** | Anti-gaming & test integrity | `ON201`–`ON203` suppression hygiene, `ON204` hardcoded `/tmp` (requires host-FS provider), `ON205` unasserted `verify` call, `ON206` wall-clock `sleep` in unit test |
 | **`ON3xx`** | Zero-RC & visibility traps | `ON301` unannotated `let x = s[a..b]` slice, `ON302` clone on borrowed key, `ON303` `str.clear()` in pure code, `ON304` bare visibility |
 | **`ON4xx`** | Effect & capability hygiene | `ON401` `needs { std.sys.Host }`, `ON402` raw `std.os.Libc` (`advice`), `ON403` `*.Live` layer in unit tests |

@@ -158,6 +158,29 @@ test "parse_cli_args returns structured cli.Usage kinds for help, version, compl
     assert u_unknown_flag.code == 2 && u_unknown_flag.kind is cli.UsageKind.Error { err: cli.ParseError.UnknownFlag { .. } }
 }
 
+test "parse_cli_args supports help and help subcommands and rejects invalid help usage" {
+    let u_help = parse_usage(["help"])
+    assert u_help.code == 0 && u_help.kind is cli.UsageKind.Help { level: cli.HelpLevel.Long }
+    assert u_help.message.contains("Usage: oneg")
+
+    let u_help_check = parse_usage(["help", "check"])
+    assert u_help_check.code == 0 && u_help_check.kind is cli.UsageKind.Help { level: cli.HelpLevel.Long }
+    assert u_help_check.message.contains("Usage: oneg check")
+    assert u_help_check.message.contains("--max-findings")
+
+    let u_help_rules = parse_usage(["help", "rules"])
+    assert u_help_rules.code == 0 && u_help_rules.kind is cli.UsageKind.Help { level: cli.HelpLevel.Long }
+    assert u_help_rules.message.contains("Usage: oneg rules")
+
+    let u_help_explain = parse_usage(["help", "explain"])
+    assert u_help_explain.code == 0 && u_help_explain.kind is cli.UsageKind.Help { level: cli.HelpLevel.Long }
+    assert u_help_explain.message.contains("Usage: oneg explain")
+
+    assert_cli_parse_usage_err(["help", "bogus"], "unrecognized subcommand 'bogus'")
+    assert_cli_parse_usage_err(["help", "--version"], "unrecognized subcommand 'help'")
+    assert_cli_parse_usage_err(["help", "check", "extra"], "unrecognized subcommand 'help'")
+}
+
 test "parse_cli_args rejects unknown flags, missing values, bad specs, overflow, and flag values" {
     assert_cli_parse_usage_err(["check", "--bogus"], "unexpected argument '--bogus' found")
     assert_cli_parse_usage_err(["check", "--max-findings"], "a value is required for '--max-findings <N>'")
@@ -327,6 +350,20 @@ test "run_cli supports check --help and shell completions for zsh and bash" {
         assert run_cli(["--completions", "bash"])? == 0
         let bash_out = std.sys.Stdio.Capture.stdout_text()?
         assert !bash_out.is_empty() && bash_out.contains("oneg")
+    }
+}
+
+test "run_cli supports help and help subcommand with exit 0" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        assert run_cli(["help"])? == 0
+        let help_out = std.sys.Stdio.Capture.stdout_text()?
+        assert help_out.contains("Usage: oneg")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["help", "check"])? == 0
+        let check_help = std.sys.Stdio.Capture.stdout_text()?
+        assert check_help.contains("Usage: oneg check")
+        assert check_help.contains("--max-findings")
     }
 }
 
@@ -551,6 +588,7 @@ test "run_cli returns exit 2 with stderr on usage errors and fails CliError on r
 
         assert_cli_run_err(["check", "--diff=", "/proj"], "requires a non-empty git ref")
         assert_cli_run_err(["check", "--diff", "", "/proj"], "requires a non-empty git ref")
+        assert_cli_run_err(["check", "--diff=--cached", "/proj"], "requires a non-empty git ref not starting with '-'")
         assert_cli_run_err(["check", "--config=", "/proj"], "requires a non-empty path")
         assert_cli_run_err(["check", "--config", "", "/proj"], "requires a non-empty path")
         assert_cli_run_err(["check", "/no/such/path"], "failed to stat target path '/no/such/path'")
@@ -558,5 +596,19 @@ test "run_cli returns exit 2 with stderr on usage errors and fails CliError on r
 
         std.sys.write_text("/proj/oneg.toml", "[thresholds]\ncognitive_complexity = \"bad\"\n")?
         assert_cli_run_err(["check", "/proj"], "config error in '/proj/oneg.toml'")
+    }
+}
+
+test "dispatch_cli rejects --diff values starting with dash with exit 2" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        assert dispatch_cli(["check", "--diff", "--json"]) == 2
+        let err_flag = std.sys.Stdio.Capture.stderr_text()?
+        assert err_flag.contains("--diff")
+    }
+
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        assert dispatch_cli(["check", "--diff=--cached"]) == 2
+        let err_inline = std.sys.Stdio.Capture.stderr_text()?
+        assert err_inline.contains("flag '--diff' requires a non-empty git ref not starting with '-'")
     }
 }

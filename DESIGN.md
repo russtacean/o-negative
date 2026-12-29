@@ -36,12 +36,12 @@ o-negative/
 ├── package.blood                 # Package { name: "oneg", version: "0.1.0", entry: "oneg.main", toolchain: "0.0.25" }
 ├── oneg.toml                     # Self-dogfooding config + purity [[boundaries]]
 ├── src/
-│   ├── main.blood                # CLI: check, rules, explain <CODE>, flags, exit-code mapping
+│   ├── main.blood                # CLI (@derive(cli.Command)): check, rules, explain, --completions
 │   ├── diagnostic.blood          # RuleId, RuleGroup, RuleSpec, Finding, Severity, Span, RuleMeta
 │   ├── *_tests.blood             # cli_tests, diagnostic_tests, verify_tests (property fuzzing)
 │   ├── syntax/
 │   │   ├── token.blood           # TokenKind, Keyword, Token, TokenRange, DelimDepth, Comment, LexResult
-│   │   ├── token_scan.blood      # Shared delimiter, dotted-chain, generic, and provide-block helpers
+│   │   ├── token_scan.blood      # Shared delimiter, dotted-chain, generic, provide-block, and const helpers
 │   │   ├── lexer.blood           # Full Blood lexer (tokens, spans, // and /// comments)
 │   │   ├── ast.blood             # FileAst, Item, FnItem, TestItem, DeclItem, Attr, Param
 │   │   ├── parser.blood          # Structural Blood AST parser
@@ -53,7 +53,7 @@ o-negative/
 │   │   ├── config_tests.blood    # Layered config and boundary tests
 │   │   └── glob_tests.blood      # Glob matcher tests
 │   ├── engine/
-│   │   ├── walk.blood            # .blood file discovery (via walk) + git --diff
+│   │   ├── walk.blood            # .blood file discovery (via walk with safe subtree pruning) + git --diff
 │   │   ├── suppress.blood        # Inline `// oneg: allow(...)` & `allow-file(...)` (ON201–ON203)
 │   │   ├── pipeline.blood        # End-to-end analysis pipeline, policy filtering, and report state
 │   │   ├── report.blood          # Compact terminal + versioned --json + --max-findings cap
@@ -61,6 +61,8 @@ o-negative/
 │   └── rules/
 │       ├── complexity.blood      # ON101–ON102
 │       ├── duplicates.blood      # Cross-file duplicate function index (ON103)
+│       ├── matchable_if.blood    # ON104
+│       ├── matchable_or.blood    # ON105
 │       ├── tmp_paths.blood       # ON204
 │       ├── verify_calls.blood    # ON205–ON206
 │       ├── ownership.blood       # ON301–ON304
@@ -107,7 +109,7 @@ Reporter (compact text or `--json` schema_version: 1) ─► Exit code (0 | 1 | 
 
 ### 2.3 Parsing & Precision Strategy
 
-- **Hand-written lexer + structural recursive-descent parser:** Blood has no preprocessor, no imports, no `/* */` block comments, one statement per line, and explicit braces on blocks. A dedicated parser yields exact byte/line/column spans, runs on code that does not yet typecheck, and resyncs at the next top-level item on unfamiliar constructs.
+- **Hand-written lexer + structural recursive-descent parser:** Blood has no preprocessor, no imports, no `/* */` block comments, one statement per line, and explicit braces on blocks. A dedicated parser yields exact byte/line/column spans, runs on code that does not yet typecheck, and resyncs at the next top-level item on unfamiliar constructs. Because `src/syntax/` is isolated behind `FileAst`, `lexer.blood` and `parser.blood` can be swapped for `pkg/tree_sitter` once upstream ships a compiled Blood `.bstb` grammar table and pure-Blood external scanner.
 - **Intra-function local type tracking (`local_types.blood`):** Tracks `local_name -> KnownType` (`Str`, `Bytes`, `Vec`, `Map`, `Unknown`) from parameter annotations, explicit `let` annotations, string literals, and unambiguous `std` constructors (`Bytes.new()`, `.to_str()`, `.trim()`, `.read_text()`). **Fail-closed:** when receiver type is `Unknown`, `ON301` and `ON303` do not fire.
 
 ---
@@ -176,7 +178,7 @@ reason = "domain layer must stay pure and I/O-free"
 
 ---
 
-## 5. v0.1 Rule Catalog (19 Rules)
+## 5. v0.1 Rule Catalog (21 Rules)
 
 ### `ON1xx` — Structural Rot
 | Code | Slug | Default | Specification & Exclusions |
@@ -184,6 +186,8 @@ reason = "domain layer must stay pure and I/O-free"
 | `ON101` | `cognitive_complexity` | `warn` (`> 20`) | G. Ann Campbell cognitive complexity per `fn`/`test`: `+1` for `if`/`else if`/`match`/`for`/`while`/`loop`/`catch`, `+nesting` for each nested control structure, `+1` for `else`, `+1` for boolean operator switches (`&&` ↔ `\|\|`), `+1` for direct recursion. `provide { ... }` and `try { ... }` wrappers do **not** increment nesting depth. Hint identifies the deepest branch and suggests guard clauses (`let ... else`) or helper extraction. |
 | `ON102` | `deep_nesting` | `warn` (`> 5`) | Max control-flow nesting depth (`if`/`match`/`for`/`while`/`loop`) inside a `fn`/`test`. `provide`/`try` excluded. |
 | `ON103` | `duplicate_function_body` | `warn` (`>= 40` tokens) | Whole-function body duplicate detection across the full indexed project — alpha-renames local identifiers and normalizes literals into a canonical token fingerprint, flagging identical bodies (excluding `test` blocks unless configured). |
+| `ON104` | `matchable_if_chain` | `warn` (`>= 4` branches) | Flat `if`/`else if` chains or sequential early-return `if` ladders comparing the same pure scrutinee against 4 or more matchable constants (int/char/non-interpolated string/bool/unit enum variant literals). Excludes floats, interpolated/byte strings, `is` patterns, and side-effecting calls. |
+| `ON105` | `matchable_or_chain` | `advice` (`>= 5` checks) | Chained `x == C1 \|\| x == C2 \|\| ...` expressions comparing the same pure scrutinee against 5 or more matchable constants. Suggests `match x { ... => true, _ => false }` or `x is C1 \| C2 \| ...`. |
 
 ### `ON2xx` — Anti-Gaming & Test Integrity
 | Code | Slug | Default | Specification & Exclusions |
@@ -230,6 +234,7 @@ reason = "domain layer must stay pure and I/O-free"
   - `--config <path>`, `--max-complexity <N>`, `--allow <SPEC>`, `--deny <SPEC>`.
 - `oneg rules [--json]` — List all rules with code, slug, default severity, and summary.
 - `oneg explain <CODE|SLUG>` — Print rationale, bad/good Blood examples, exclusions, and config keys.
+- `oneg --completions <bash|zsh|fish>` — Emit shell completion scripts via Blood's built-in `std/cli`.
 
 ### 6.2 Compact Text (default)
 ```text
@@ -301,7 +306,7 @@ Run `oneg check --json --max-findings 20` on a deliberately messy Blood fixture 
 |---|---|---|
 | **M1 — Foundation** | `package.blood`, `lexer.blood`, `parser.blood`, `local_types.blood`, `diagnostic.blood` | `blood test` passes lexer, structural parser, and local-type golden suite |
 | **M2 — Engine & Config** | `config.blood` (layered TOML + `[[boundaries]]`), `walk.blood` (+ `--diff`), `suppress.blood`, `report.blood` (+ `--max-findings`), `main.blood` (`check`, `rules`, `explain`) | Config precedence/cycle tests + `--json` schema + truncation + exit-code tests pass |
-| **M3 — Rule Packs** | `rules/{complexity,safety,ownership,effects,arch_safety}.blood` + `index.blood` | All 19 rules pass positive & negative fixture suites; `oneg` passes on itself |
+| **M3 — Rule Packs** | `rules/{complexity,duplicates,matchable_if,matchable_or,tmp_paths,verify_calls,ownership,effects,boundaries,concurrency}.blood` | All 21 rules pass positive & negative fixture suites; `oneg` passes on itself |
 | **M4 — Real-World Audit** | Run against external Blood repos; calibrate thresholds & eliminate false positives | `< 5%` warn false-positive rate, `< 500ms` scan time, zero parser crashes |
 
 ### v0.2 / v0.3 Roadmap

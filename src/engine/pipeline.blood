@@ -98,9 +98,6 @@ priv fn run_file_rules(mut ctx: FileContext, cfg: Config) {
     run_tmp_path_rules(mut ctx)
     run_verify_and_sleep_rules(mut ctx)
     run_ownership_rules(mut ctx)
-    run_bytes_alloc_rules(mut ctx)
-    run_vec_append_rules(mut ctx)
-    run_ascii_magic_rules(mut ctx)
     run_effect_rules(mut ctx)
     run_boundary_rules(mut ctx, cfg)
     run_concurrency_rules(mut ctx)
@@ -117,7 +114,6 @@ priv fn check_sources_with_cwd(
     let all_findings: Vec<Finding> = []
     let total_suppressed: u64 = 0
     let project_findings = check_duplicate_functions(asts, cfg)
-    project_findings.append_move(check_manual_struct_clones(asts))
     let project_by_file = index_findings_by_file(move project_findings)
 
     for ast in move asts {

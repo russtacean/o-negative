@@ -251,3 +251,67 @@ priv fn leading_guards(flag: bool, x: u64) -> bool {
     let hits = mo_run(src)
     assert hits.is_empty()
 }
+
+test "ON105 positive: flags || chain on raw strings with $ and escaped $$ literals" {
+    let src = std.text.join([
+        "namespace sample"
+        ""
+        "priv fn is_special(s: str) -> bool {"
+        r#"    s == r"$not_interp""#
+        r##"        || s == r#"${also_raw}"#"##
+        r#"        || s == "$$literal""#
+        r#"        || s == "$$other""#
+        r#"        || s == "plain""#
+        "}"
+    ], "\n")
+    let hits = mo_run(src)
+    assert hits.len() == 1
+    assert hits[0].symbol == "is_special"
+    assert hits[0].span.start_line == 4
+    assert hits[0].span.end_line == 8
+    assert hits[0].message == "`is_special` chains 5 `||` equality checks against `s`"
+}
+
+test "ON105 negative: ignores interpolated strings, byte strings, and local.UpperField" {
+    let src = std.text.join([
+        "namespace sample"
+        ""
+        "priv fn interp_dollar(s: str, x: str) -> bool {"
+        r#"    s == "$x" || s == "a" || s == "b" || s == "c" || s == "d""#
+        "}"
+        ""
+        "priv fn interp_brace(s: str, a: str) -> bool {"
+        r#"    s == "a" || s == "${a}_1" || s == "b" || s == "c" || s == "d""#
+        "}"
+        ""
+        "priv fn interp_multiline(s: str, x: str) -> bool {"
+        r#"    s == "a" || s == "b" || s == """$x""" || s == "c" || s == "d""#
+        "}"
+        ""
+        "priv fn byte_strings(m: [u8; 3]) -> bool {"
+        r#"    m == b"GET" || m == b"PUT" || m == b"DEL" || m == b"OPT" || m == b"NEW""#
+        "}"
+        ""
+        "priv fn upper_fields(x: str, req: Req) -> bool {"
+        "    x == req.Method || x == req.Path || x == req.Host || x == req.Scheme || x == req.Port"
+        "}"
+    ], "\n")
+    let hits = mo_run(src)
+    assert hits.is_empty()
+}
+
+test "ON105 negative: ignores subtraction, arithmetic RHS, and generic call arguments" {
+    let src = """
+namespace sample
+
+priv fn edge_exprs(a: i64, x: i64) -> bool {
+    let sub = a - 1 == x || -2 == x || -3 == x || -4 == x || -5 == x
+    let arith_first = x == 1 + 2 || x == 2 || x == 3 || x == 4 || x == 5
+    let arith_last = x == 1 || x == 2 || x == 3 || x == 4 || x == 5 + 1
+    let gen_call = check<u64>(x == 1) || x == 2 || x == 3 || x == 4 || x == 5
+    sub || arith_first || arith_last || gen_call
+}
+"""
+    let hits = mo_run(src)
+    assert hits.is_empty()
+}

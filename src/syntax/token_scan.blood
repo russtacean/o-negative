@@ -538,9 +538,55 @@ priv fn is_variant_disqualifying_tail(tokens: Vec<Token>, pos: u64, end: u64) ->
     }
 }
 
-/// Parses a pure local/field scrutinee (`ident` or `ident.field1.field2`) at `start` within `[0, limit)`.
+/// Returns true if `tokens[pos]` is a `.` token within `[0, end)`.
+priv fn is_dot_at(tokens: Vec<Token>, pos: u64, end: u64) -> bool {
+    pos < end && tokens[pos].kind == TokenKind.Dot
+}
+
+/// Returns true if a `StrLit` token's raw source text is a valid Blood `match` pattern
+/// (accepts plain, multiline, and raw strings; rejects byte strings `b"..."` and interpolated strings).
+priv fn is_matchable_str_lit(raw: str) -> bool {
+    let n = raw.len()
+    if n < 2 || raw.starts_with("b") {
+        return false
+    }
+    if raw.starts_with("r") {
+        return true
+    }
+    if !raw.starts_with("\"") {
+        return false
+    }
+    let i: u64 = 1
+    if raw.starts_with("\"\"\"") {
+        i = 3
+    }
+    while i < n {
+        let b = raw.byte(i)
+        if b == '\\' {
+            i += 2
+            continue
+        }
+        if b != '$' || i + 1 >= n {
+            i += 1
+            continue
+        }
+        let next = raw.byte(i + 1)
+        if next == '$' {
+            i += 2
+            continue
+        }
+        if next == '{' || is_ident_start(next) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Locates the exclusive end token index of a pure local/field scrutinee (`ident` or `ident.field1.field2`)
+/// at `start` within `[0, limit)` without allocating.
 /// Rejects keywords, UpperCamel segments, and calls/indexes/generics (`(`, `[`, `<`, trailing `.`).
-priv fn parse_pure_scrutinee_in(tokens: Vec<Token>, start: u64, limit: u64) -> Option<(str, u64)> {
+priv fn scan_pure_scrutinee_end_in(tokens: Vec<Token>, start: u64, limit: u64) -> Option<u64> {
     let end = clamp_tok_end(tokens, limit)
     if start >= end
         || tokens[start].kind != TokenKind.Ident
@@ -548,7 +594,6 @@ priv fn parse_pure_scrutinee_in(tokens: Vec<Token>, start: u64, limit: u64) -> O
         || starts_with_ascii_upper(tokens[start].text) {
         return .None
     }
-    let out = tokens[start].text.clone()
     let pos = start + 1
     while pos + 1 < end
         && tokens[pos].kind == TokenKind.Dot
@@ -556,8 +601,6 @@ priv fn parse_pure_scrutinee_in(tokens: Vec<Token>, start: u64, limit: u64) -> O
         if starts_with_ascii_upper(tokens[pos + 1].text) {
             return .None
         }
-        out.push(".")
-        out.push(tokens[pos + 1].text)
         pos += 2
     }
     if pos < end {
@@ -566,12 +609,24 @@ priv fn parse_pure_scrutinee_in(tokens: Vec<Token>, start: u64, limit: u64) -> O
             _ => ()
         }
     }
-    .Some((out, pos))
+    .Some(pos)
+}
+
+/// Formats a previously validated pure scrutinee spanning `tokens[start..end]` into a dotted `str`.
+priv fn format_pure_scrutinee_in(tokens: Vec<Token>, start: u64, end: u64) -> str {
+    let out = tokens[start].text.clone()
+    let pos = start + 1
+    while pos + 1 < end {
+        out.push(".")
+        out.push(tokens[pos + 1].text)
+        pos += 2
+    }
+    out
 }
 
 priv fn parse_qualified_const_in(tokens: Vec<Token>, start: u64, end: u64) -> Option<u64> {
     if tokens[start].kw == Keyword.True || tokens[start].kw == Keyword.False {
-        if start + 1 < end && tokens[start + 1].kind == TokenKind.Dot {
+        if is_dot_at(tokens, start + 1, end) {
             return .None
         }
         return .Some(start + 1)
@@ -585,7 +640,9 @@ priv fn parse_qualified_const_in(tokens: Vec<Token>, start: u64, end: u64) -> Op
         && tokens[pos + 1].kind == TokenKind.Ident {
         pos += 2
     }
-    if pos <= start + 1 || !is_upper_camel_ident(tokens[pos - 1].text) {
+    if pos <= start + 1
+        || !is_upper_camel_ident(tokens[pos - 1].text)
+        || !starts_with_ascii_upper(tokens[pos - 3].text) {
         return .None
     }
     if is_variant_disqualifying_tail(tokens, pos, end) {
@@ -595,8 +652,9 @@ priv fn parse_qualified_const_in(tokens: Vec<Token>, start: u64, end: u64) -> Op
 }
 
 /// Parses a Blood `match`-compatible constant at `start` within `[0, limit)`.
-/// Accepts string/char/int literals (including negative ints), `true`/`false`, `.Variant` shorthands,
-/// and qualified UpperCamel unit variants (`Prefix.Variant`); rejects floats, ALL_CAPS constants, and ctors.
+/// Accepts non-interpolated string, char, and int literals (including negative ints),
+/// `true`/`false`, `.Variant` shorthands, and qualified UpperCamel unit variants (`Enum.Variant`);
+/// rejects byte/interpolated strings, floats, ALL_CAPS constants, and variant ctors.
 priv fn parse_matchable_const_in(tokens: Vec<Token>, start: u64, limit: u64) -> Option<u64> {
     let end = clamp_tok_end(tokens, limit)
     if start >= end {
@@ -604,13 +662,16 @@ priv fn parse_matchable_const_in(tokens: Vec<Token>, start: u64, limit: u64) -> 
     }
     match tokens[start].kind {
         .StrLit | .CharLit | .IntLit => {
-            if start + 1 < end && tokens[start + 1].kind == TokenKind.Dot {
+            if tokens[start].kind == TokenKind.StrLit && !is_matchable_str_lit(tokens[start].text) {
+                return .None
+            }
+            if is_dot_at(tokens, start + 1, end) {
                 return .None
             }
             .Some(start + 1)
         }
         .Minus if start + 1 < end && tokens[start + 1].kind == TokenKind.IntLit => {
-            if start + 2 < end && tokens[start + 2].kind == TokenKind.Dot {
+            if is_dot_at(tokens, start + 2, end) {
                 return .None
             }
             .Some(start + 2)
@@ -632,17 +693,17 @@ priv fn parse_matchable_const_in(tokens: Vec<Token>, start: u64, limit: u64) -> 
 /// starting at `start` within `[0, limit)`, returning `(scrutinee_text, next_pos)`.
 priv fn parse_scrutinee_eq_const_in(tokens: Vec<Token>, start: u64, limit: u64) -> Option<(str, u64)> {
     let end = clamp_tok_end(tokens, limit)
-    if parse_pure_scrutinee_in(tokens, start, end) is .Some((scrut, p1)) {
+    if scan_pure_scrutinee_end_in(tokens, start, end) is .Some(p1) {
         if p1 < end && tokens[p1].kind == TokenKind.EqEq {
             if parse_matchable_const_in(tokens, p1 + 1, end) is .Some(p2) {
-                return .Some((scrut, p2))
+                return .Some((format_pure_scrutinee_in(tokens, start, p1), p2))
             }
         }
     }
     if parse_matchable_const_in(tokens, start, end) is .Some(p1) {
         if p1 < end && tokens[p1].kind == TokenKind.EqEq {
-            if parse_pure_scrutinee_in(tokens, p1 + 1, end) is .Some((scrut, p2)) {
-                return .Some((scrut, p2))
+            if scan_pure_scrutinee_end_in(tokens, p1 + 1, end) is .Some(p2) {
+                return .Some((format_pure_scrutinee_in(tokens, p1 + 1, p2), p2))
             }
         }
     }

@@ -26,12 +26,11 @@ priv fn mo_is_disqualifying_prev(tokens: Vec<Token>, pos: u64, range_start: u64)
     }
     let prev_kind = tokens[pos - 1].kind
     let prev_kw = tokens[pos - 1].kw
+    if prev_kind != TokenKind.PipePipe && is_binary_op_token(prev_kind) {
+        return true
+    }
     match prev_kind {
-        .AmpAmp | .Bang | .Tilde | .Dot
-            | .EqEq | .BangEq | .Lt | .LtEq | .Gt | .GtEq
-            | .Plus | .Minus | .Star | .Slash | .Percent
-            | .Amp | .Pipe | .Caret | .Shl | .Shr
-            | .QuestionQuestion | .DotDot | .DotDotEq => return true
+        .Bang | .Tilde | .DotDot | .DotDotEq => return true
         _ => ()
     }
     if prev_kw == Keyword.Is {
@@ -50,15 +49,14 @@ priv fn mo_is_disqualifying_next(tokens: Vec<Token>, next_pos: u64, limit: u64) 
     if next_pos >= limit {
         return false
     }
-    match tokens[next_pos].kind {
-        .AmpAmp | .Plus | .Star | .Slash | .Percent
-            | .Amp | .Pipe | .Caret | .Shl | .Shr
-            | .EqEq | .BangEq | .Lt | .LtEq | .Gt | .GtEq
-            | .Question | .QuestionQuestion => return true
+    let k = tokens[next_pos].kind
+    match k {
+        .PipePipe => return false
         .Minus | .Dot | .LParen | .LBracket => return !starts_new_line(tokens, next_pos)
+        .Question => return true
         _ => ()
     }
-    tokens[next_pos].kw == Keyword.Is
+    is_binary_op_token(k) || tokens[next_pos].kw == Keyword.Is
 }
 
 priv fn mo_parse_or_arm(tokens: Vec<Token>, pos: u64, limit: u64) -> Option<(str, u64)> {
@@ -132,14 +130,37 @@ priv fn mo_scan_range(tokens: Vec<Token>, range: TokenRange) -> Vec<MoChain> {
     let limit = clamp_tok_end(tokens, range.end)
     let i = range.start
     while i < limit {
-        let next_i = mo_scan_chain_at(tokens, i, range.start, limit, mut out)
-        i = if next_i > i { next_i } else { i + 1 }
+        match tokens[i].kind {
+            .Ident | .IntLit | .StrLit | .CharLit | .Minus | .Dot | .LParen => {
+                let next_i = mo_scan_chain_at(tokens, i, range.start, limit, mut out)
+                i = if next_i > i { next_i } else { i + 1 }
+            }
+            _ => i += 1
+        }
     }
     out
 }
 
+priv fn mo_has_enough_ors(tokens: Vec<Token>, range: TokenRange) -> bool {
+    let limit = clamp_tok_end(tokens, range.end)
+    let needed = MO_MIN_CHAIN_LEN - 1
+    let count: u64 = 0
+    for i in range.start..limit {
+        if tokens[i].kind == TokenKind.PipePipe {
+            count += 1
+            if count >= needed {
+                return true
+            }
+        }
+    }
+    false
+}
+
 priv fn mo_check_body(mut ctx: FileContext, symbol: str, body: TokenRange) {
     let .Some(range) = inner_body_range(ctx.ast.tokens, body) else {
+        return
+    }
+    if !mo_has_enough_ors(ctx.ast.tokens, range) {
         return
     }
     let chains = mo_scan_range(ctx.ast.tokens, range)

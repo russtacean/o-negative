@@ -4,46 +4,15 @@ namespace oneg
 
 priv const MI_MIN_BRANCHES: u64 = 4
 
-@derive(Copy)
-priv struct MiTopOps {
-    first_or: Option<u64> = .None
-    first_and: Option<u64> = .None
-}
-
 @derive(Copy, Eq)
 priv struct MiBranchSpan {
     if_idx: u64
-    cond_end: u64
     body_open: u64
     body_close: u64
 }
 
-priv struct MiIfBranch {
-    span: MiBranchSpan
-    scrutinee: Option<str>
-}
-
-priv struct MiIfChain {
-    branches: Vec<MiIfBranch>
-    else_body: Option<TokenRange>
-    end_idx: u64
-}
-
-priv fn mi_is_cond_cont(tokens: Vec<Token>, pos: u64, limit: u64) -> bool {
-    if pos >= limit {
-        return false
-    }
-    match tokens[pos].kind {
-        .EqEq | .BangEq | .Dot | .AmpAmp | .PipePipe => true
-        .LBrace => !starts_new_line(tokens, pos)
-        _ => false
-    }
-}
-
 priv fn mi_skip_embedded_cond_brace(tokens: Vec<Token>, pos: u64, cond_start: u64, end: u64) -> Option<u64> {
-    if pos <= cond_start {
-        return .None
-    }
+    if pos <= cond_start { return .None }
     match tokens[pos - 1].kw {
         .Try => return .Some(advance_past_delim(tokens, pos, end, .LBrace, .RBrace))
         .Provide => {
@@ -55,21 +24,15 @@ priv fn mi_skip_embedded_cond_brace(tokens: Vec<Token>, pos: u64, cond_start: u6
         }
         _ => ()
     }
-    if !is_struct_lit_brace(tokens, pos, end) {
-        return .None
-    }
-    let close = find_matching_brace_in(tokens, pos, end)
-    if mi_is_cond_cont(tokens, close + 1, end) {
-        return .Some(if close < end { close + 1 } else { end })
-    }
-    .None
-}
-
-priv fn mi_is_if_cond_abort(kind: TokenKind) -> bool {
-    match kind {
-        .FatArrow | .Semi | .Comma | .RBrace | .RParen | .RBracket | .Eof => true
+    if !is_struct_lit_brace(tokens, pos, end) { return .None }
+    let after = find_matching_brace_in(tokens, pos, end) + 1
+    if after >= end { return .None }
+    let is_cont = match tokens[after].kind {
+        .EqEq | .BangEq | .Dot | .AmpAmp | .PipePipe => true
+        .LBrace => !starts_new_line(tokens, after)
         _ => false
     }
+    if is_cont { .Some(after) } else { .None }
 }
 
 priv fn mi_find_if_brace(tokens: Vec<Token>, if_idx: u64, limit: u64) -> Option<u64> {
@@ -84,15 +47,16 @@ priv fn mi_find_if_brace(tokens: Vec<Token>, if_idx: u64, limit: u64) -> Option<
             p += 1
             continue
         }
-        if k == TokenKind.LBrace {
-            if mi_skip_embedded_cond_brace(tokens, p, cond_start, end) is .Some(next_p) {
-                p = next_p
-                continue
+        match k {
+            .LBrace => {
+                if mi_skip_embedded_cond_brace(tokens, p, cond_start, end) is .Some(next_p) {
+                    p = next_p
+                    continue
+                }
+                return if p > cond_start { .Some(p) } else { .None }
             }
-            return if p > cond_start { .Some(p) } else { .None }
-        }
-        if mi_is_if_cond_abort(k) {
-            return .None
+            .FatArrow | .Semi | .Comma | .RBrace | .RParen | .RBracket | .Eof => return .None
+            _ => ()
         }
         step_delim_depth(k, mut d)
         p += 1
@@ -100,461 +64,255 @@ priv fn mi_find_if_brace(tokens: Vec<Token>, if_idx: u64, limit: u64) -> Option<
     .None
 }
 
-priv fn mi_contains_is_kw(tokens: Vec<Token>, start: u64, end: u64) -> bool {
-    let p = start
-    while p < end {
-        if is_tok_kw(tokens, p, .Is) && !is_prev_dot(tokens, p, start) {
-            return true
-        }
-        p += 1
-    }
-    false
-}
-
 priv fn mi_strip_outer_parens(tokens: Vec<Token>, start: u64, end: u64) -> (u64, u64) {
     let s = start
     let e = end
     while s + 1 < e && tokens[s].kind == TokenKind.LParen {
-        let close = find_matching_paren_in(tokens, s, e)
-        if close + 1 == e {
-            s += 1
-            e -= 1
-        } else {
-            break
-        }
+        if find_matching_paren_in(tokens, s, e) + 1 != e { break }
+        s += 1
+        e -= 1
     }
     (s, e)
 }
 
-priv fn mi_scan_top_bool_ops(tokens: Vec<Token>, start: u64, end: u64) -> MiTopOps {
-    let ops = MiTopOps {}
-    let d = DelimDepth {}
-    let p = start
-    while p < end {
-        let k = tokens[p].kind
-        if delim_depth_is_zero(d) {
-            match k {
-                .PipePipe if ops.first_or.is_none() => ops.first_or = .Some(p)
-                .AmpAmp if ops.first_and.is_none() => ops.first_and = .Some(p)
-                _ => ()
-            }
-        }
-        step_delim_depth(k, mut d)
-        p += 1
-    }
-    ops
-}
-
-priv fn mi_find_next_top_or(tokens: Vec<Token>, start: u64, end: u64) -> u64 {
-    let d = DelimDepth {}
-    let p = start
-    while p < end {
-        let k = tokens[p].kind
-        if delim_depth_is_zero(d) && k == TokenKind.PipePipe {
-            return p
-        }
-        step_delim_depth(k, mut d)
-        p += 1
-    }
-    end
-}
-
-priv fn mi_parse_single_eq_const(tokens: Vec<Token>, start: u64, end: u64) -> Option<str> {
-    let .Some((scrut, next_pos)) = parse_scrutinee_eq_const_in(tokens, start, end) else {
-        return .None
-    }
-    if next_pos == end { .Some(move scrut) } else { .None }
-}
-
-priv fn mi_parse_or_segments(tokens: Vec<Token>, start: u64, end: u64) -> Option<str> {
+priv fn mi_parse_or_parts(tokens: Vec<Token>, s: u64, e: u64, or_seps: Vec<u64>) -> Option<str> {
     let expected: str = ""
-    let has_expected = false
-    let seg_start = start
-    while seg_start <= end {
-        let sep = mi_find_next_top_or(tokens, seg_start, end)
-        let .Some(seg_scrut) = mi_parse_pure_or_chain(tokens, seg_start, sep) else {
+    let seg_start = s
+    for idx in 0..(or_seps.len() + 1) {
+        let seg_end = if idx < or_seps.len() { or_seps[idx] } else { e }
+        let .Some(seg) = mi_parse_cond(tokens, seg_start, seg_end, false) else { return .None }
+        if idx == 0 {
+            expected = move seg
+        } else if seg != expected {
             return .None
         }
-        if has_expected {
-            if seg_scrut != expected {
-                return .None
-            }
-        } else {
-            expected = move seg_scrut
-            has_expected = true
-        }
-        if sep >= end {
-            break
-        }
-        seg_start = sep + 1
+        seg_start = seg_end + 1
     }
-    if has_expected { .Some(move expected) } else { .None }
+    .Some(move expected)
 }
 
-priv fn mi_parse_pure_or_chain(tokens: Vec<Token>, start: u64, end: u64) -> Option<str> {
+priv fn mi_parse_cond(tokens: Vec<Token>, start: u64, end: u64, allow_guard: bool) -> Option<str> {
     let (s, e) = mi_strip_outer_parens(tokens, start, end)
-    if s >= e || tokens[s].kind == TokenKind.Bang {
-        return .None
+    if s >= e || tokens[s].kind == TokenKind.Bang { return .None }
+    let last_and: Option<u64> = .None
+    let or_seps: Vec<u64> = []
+    let d = DelimDepth {}
+    for p in s..e {
+        if tokens[p].kw == Keyword.Is && !is_prev_dot(tokens, p, s) { return .None }
+        let k = tokens[p].kind
+        if !delim_depth_is_zero(d) {
+            step_delim_depth(k, mut d)
+            continue
+        }
+        match k {
+            .PipePipe => or_seps.push(p)
+            .AmpAmp => last_and = .Some(p)
+            _ => step_delim_depth(k, mut d)
+        }
     }
-    let ops = mi_scan_top_bool_ops(tokens, s, e)
-    if ops.first_and.is_some() {
-        return .None
-    }
-    if ops.first_or.is_none() {
-        return mi_parse_single_eq_const(tokens, s, e)
-    }
-    mi_parse_or_segments(tokens, s, e)
-}
-
-priv fn mi_parse_branch_cond(tokens: Vec<Token>, start: u64, end: u64) -> Option<str> {
-    if start >= end || tokens[start].kind == TokenKind.Bang || mi_contains_is_kw(tokens, start, end) {
-        return .None
-    }
-    let (s, e) = mi_strip_outer_parens(tokens, start, end)
-    if s >= e || tokens[s].kind == TokenKind.Bang {
-        return .None
-    }
-    let ops = mi_scan_top_bool_ops(tokens, s, e)
-    if ops.first_or.is_some() && ops.first_and.is_some() {
-        return .None
-    }
-    if ops.first_and is .Some(and_idx) {
-        if and_idx <= s || and_idx + 1 >= e {
+    if last_and is .Some(and_idx) {
+        if !allow_guard || !or_seps.is_empty() || and_idx <= s || and_idx + 1 >= e {
             return .None
         }
-        return mi_parse_branch_cond(tokens, s, and_idx)
+        return mi_parse_cond(tokens, s, and_idx, true)
     }
-    mi_parse_pure_or_chain(tokens, s, e)
-}
-
-priv fn mi_is_exit_kw(kw: Keyword) -> bool {
-    match kw {
-        .Return | .Break | .Continue | .Fail => true
-        _ => false
-    }
-}
-
-priv fn mi_is_non_unconditional_prev(tokens: Vec<Token>, pos: u64, start: u64) -> bool {
-    if pos <= start {
-        return false
-    }
-    match tokens[pos - 1].kind {
-        .Dot | .QuestionQuestion | .AmpAmp | .PipePipe => true
-        _ => false
-    }
+    if !or_seps.is_empty() { return mi_parse_or_parts(tokens, s, e, or_seps) }
+    let .Some((scrut, next_pos)) = parse_scrutinee_eq_const_in(tokens, s, e) else { return .None }
+    if next_pos != e { return .None }
+    .Some(move scrut)
 }
 
 priv fn mi_has_unconditional_exit(tokens: Vec<Token>, body_open: u64, body_close: u64) -> bool {
     let inner_start = body_open + 1
     let limit = clamp_tok_end(tokens, body_close)
     let d = DelimDepth {}
-    let p = inner_start
-    while p < limit {
-        if delim_depth_is_zero(d)
-            && mi_is_exit_kw(tokens[p].kw)
-            && !mi_is_non_unconditional_prev(tokens, p, inner_start) {
-            return true
+    for p in inner_start..limit {
+        if !delim_depth_is_zero(d) {
+            step_delim_depth(tokens[p].kind, mut d)
+            continue
         }
-        step_delim_depth(tokens[p].kind, mut d)
-        p += 1
+        match tokens[p].kw {
+            .Return | .Break | .Continue | .Fail => {
+                if p == inner_start { return true }
+                match tokens[p - 1].kind {
+                    .Dot | .QuestionQuestion | .AmpAmp | .PipePipe => ()
+                    _ => return true
+                }
+            }
+            _ => step_delim_depth(tokens[p].kind, mut d)
+        }
     }
     false
 }
 
-priv fn mi_is_expr_prefix_tok(tok: Token) -> bool {
-    match tok.kw {
-        .Return | .Fail | .Let | .Else | .If | .While | .Match | .In | .Is | .Mut | .Move | .Assert => return true
+priv fn mi_is_stmt_start(tokens: Vec<Token>, pos: u64, range_start: u64) -> bool {
+    if pos <= range_start { return true }
+    let k = tokens[pos - 1].kind
+    match k {
+        .Semi | .LBrace | .RBrace | .FatArrow => return true
         _ => ()
     }
-    match tok.kind {
-        .Eq | .AssignOp | .Comma | .Colon | .LParen | .LBracket
-        | .AmpAmp | .PipePipe | .EqEq | .BangEq | .Lt | .LtEq | .Gt | .GtEq
-        | .Plus | .Minus | .Star | .Slash | .Percent | .Amp | .Pipe | .Caret
-        | .Shl | .Shr | .QuestionQuestion | .Bang | .Tilde | .Dot => true
-        _ => false
+    if !starts_new_line(tokens, pos) || is_binary_op_token(k) { return false }
+    match tokens[pos - 1].kw {
+        .Return | .Fail | .Let | .Else | .If | .While | .Match | .In | .Is | .Mut | .Move | .Assert => return false
+        _ => ()
+    }
+    match k {
+        .Eq | .AssignOp | .Comma | .Colon | .LParen | .LBracket | .Bang | .Tilde => false
+        _ => true
     }
 }
 
-priv fn mi_is_stmt_start(tokens: Vec<Token>, pos: u64, range_start: u64) -> bool {
-    if pos <= range_start {
-        return true
-    }
-    let prev = tokens[pos - 1]
-    match prev.kind {
-        .Semi | .RBrace | .FatArrow => true
-        _ => starts_new_line(tokens, pos) && !mi_is_expr_prefix_tok(prev)
-    }
-}
-
-priv fn mi_parse_single_if(tokens: Vec<Token>, if_idx: u64, limit: u64) -> Option<MiIfBranch> {
-    let .Some(open_brace) = mi_find_if_brace(tokens, if_idx, limit) else {
-        return .None
-    }
+priv fn mi_parse_if_span(tokens: Vec<Token>, if_idx: u64, limit: u64) -> Option<MiBranchSpan> {
+    let .Some(open_brace) = mi_find_if_brace(tokens, if_idx, limit) else { return .None }
     let close_brace = find_matching_brace_in(tokens, open_brace, limit)
-    if close_brace >= limit || tokens[close_brace].kind != TokenKind.RBrace {
-        return .None
-    }
-    let scrutinee = mi_parse_branch_cond(tokens, if_idx + 1, open_brace)
-    .Some(MiIfBranch {
-        span: MiBranchSpan {
-            if_idx: if_idx
-            cond_end: open_brace
-            body_open: open_brace
-            body_close: close_brace
-        }
-        scrutinee: scrutinee
-    })
+    if close_brace >= limit || tokens[close_brace].kind != TokenKind.RBrace { return .None }
+    .Some(MiBranchSpan { if_idx: if_idx, body_open: open_brace, body_close: close_brace })
 }
 
-priv fn mi_parse_plain_if(tokens: Vec<Token>, if_idx: u64, limit: u64) -> Option<MiIfBranch> {
-    let .Some(branch) = mi_parse_single_if(tokens, if_idx, limit) else {
-        return .None
-    }
-    let next = branch.span.body_close + 1
-    if next < limit && is_tok_kw(tokens, next, .Else) {
-        return .None
-    }
-    .Some(branch)
-}
-
-priv fn mi_emit_chain(
-    mut ctx: FileContext
-    symbol: str
-    first_if_idx: u64
-    first_cond_end: u64
-    count: u64
-    scrutinee: str
-) {
-    let end_tok = if first_cond_end > first_if_idx { first_cond_end - 1 } else { first_if_idx }
-    let span = merge_span(tok_span(ctx.ast.tokens, first_if_idx), tok_span(ctx.ast.tokens, end_tok))
+priv fn mi_maybe_emit(mut ctx: FileContext, symbol: str, sp: MiBranchSpan, count: u64, scrutinee: str) {
+    if count < MI_MIN_BRANCHES { return }
+    let end_tok = if sp.body_open > sp.if_idx { sp.body_open - 1 } else { sp.if_idx }
+    let span = merge_span(tok_span(ctx.ast.tokens, sp.if_idx), tok_span(ctx.ast.tokens, end_tok))
     let msg = "`$symbol` has a $count-branch `if` chain comparing `$scrutinee` against constants"
     let hint = "replace the repeated equality checks on `$scrutinee` with a `match $scrutinee { ... }` expression"
     emit(mut ctx, .ON104, span, symbol, msg, hint)
 }
 
-priv fn mi_flush_run(
+priv fn mi_update_run(
     mut ctx: FileContext
     symbol: str
-    run_if_idx: u64
-    run_cond_end: u64
-    run_count: u64
-    run_scrut: str
+    sp: MiBranchSpan
+    mut run_scrut: str
+    mut run_count: u64
+    mut run_first: MiBranchSpan
 ) {
-    if run_count >= MI_MIN_BRANCHES {
-        mi_emit_chain(mut ctx, symbol, run_if_idx, run_cond_end, run_count, run_scrut)
+    let .Some(scrut) = mi_parse_cond(ctx.ast.tokens, sp.if_idx + 1, sp.body_open, true) else {
+        mi_maybe_emit(mut ctx, symbol, run_first, run_count, run_scrut)
+        run_scrut = ""
+        run_count = 0
+        return
     }
-}
-
-priv fn mi_check_else_if_runs(
-    mut ctx: FileContext
-    symbol: str
-    branches: Vec<MiIfBranch>
-) {
-    let run_scrut: str = ""
-    let run_count: u64 = 0
-    let run_if_idx: u64 = 0
-    let run_cond_end: u64 = 0
-
-    for b in branches {
-        if b.scrutinee is .Some(scrut) {
-            if run_count > 0 && scrut == run_scrut {
-                run_count += 1
-            } else {
-                mi_flush_run(mut ctx, symbol, run_if_idx, run_cond_end, run_count, run_scrut)
-                run_scrut = scrut.clone()
-                run_count = 1
-                run_if_idx = b.span.if_idx
-                run_cond_end = b.span.cond_end
-            }
-        } else {
-            mi_flush_run(mut ctx, symbol, run_if_idx, run_cond_end, run_count, run_scrut)
-            run_scrut = ""
-            run_count = 0
-        }
+    if run_count > 0 && scrut == run_scrut {
+        run_count += 1
+        return
     }
-
-    mi_flush_run(mut ctx, symbol, run_if_idx, run_cond_end, run_count, run_scrut)
-}
-
-priv fn mi_parse_else_if_rest(
-    tokens: Vec<Token>
-    move first: MiIfBranch
-    limit: u64
-) -> MiIfChain {
-    let cur_end = first.span.body_close + 1
-    let branches: Vec<MiIfBranch> = []
-    branches.push(move first)
-    let else_body: Option<TokenRange> = .None
-
-    while cur_end < limit && is_tok_kw(tokens, cur_end, .Else) {
-        let after_else = cur_end + 1
-        if after_else < limit && is_tok_kw(tokens, after_else, .If) {
-            let .Some(next_b) = mi_parse_single_if(tokens, after_else, limit) else {
-                cur_end = after_else
-                break
-            }
-            cur_end = next_b.span.body_close + 1
-            branches.push(move next_b)
-        } else if after_else < limit && tokens[after_else].kind == TokenKind.LBrace {
-            let else_close = find_matching_brace_in(tokens, after_else, limit)
-            let body_end = if else_close < limit && tokens[else_close].kind == TokenKind.RBrace {
-                cur_end = else_close + 1
-                else_close
-            } else {
-                cur_end = limit
-                limit
-            }
-            else_body = .Some(TokenRange { start: after_else + 1, end: body_end })
-            break
-        } else {
-            break
-        }
-    }
-
-    MiIfChain {
-        branches: branches
-        else_body: else_body
-        end_idx: cur_end
-    }
+    mi_maybe_emit(mut ctx, symbol, run_first, run_count, run_scrut)
+    run_scrut = move scrut
+    run_count = 1
+    run_first = sp
 }
 
 priv fn mi_recurse_branch(mut ctx: FileContext, symbol: str, sp: MiBranchSpan) {
-    if sp.if_idx + 1 < sp.cond_end {
-        mi_scan_range(mut ctx, symbol, TokenRange { start: sp.if_idx + 1, end: sp.cond_end }, false)
+    if sp.if_idx + 1 < sp.body_open {
+        mi_scan_range(mut ctx, symbol, TokenRange { start: sp.if_idx + 1, end: sp.body_open }, false)
     }
     if sp.body_open + 1 < sp.body_close {
         mi_scan_range(mut ctx, symbol, TokenRange { start: sp.body_open + 1, end: sp.body_close }, true)
     }
 }
 
-priv fn mi_handle_else_if_chain(
-    mut ctx: FileContext
-    symbol: str
-    move first: MiIfBranch
-    limit: u64
-) -> u64 {
-    let chain = mi_parse_else_if_rest(ctx.ast.tokens, move first, limit)
-    mi_check_else_if_runs(mut ctx, symbol, chain.branches)
-    for b in chain.branches {
-        mi_recurse_branch(mut ctx, symbol, b.span)
-    }
-    if chain.else_body is .Some(else_range) {
-        if else_range.start < else_range.end {
-            mi_scan_range(mut ctx, symbol, else_range, true)
+priv fn mi_handle_else_if_chain(mut ctx: FileContext, symbol: str, first: MiBranchSpan, limit: u64) -> u64 {
+    let spans: Vec<MiBranchSpan> = [first]
+    let cur_end = first.body_close + 1
+    let else_body: Option<TokenRange> = .None
+    let run_scrut: str = ""
+    let run_count: u64 = 0
+    let run_first = first
+    mi_update_run(mut ctx, symbol, first, mut run_scrut, mut run_count, mut run_first)
+    while cur_end < limit && is_tok_kw(ctx.ast.tokens, cur_end, .Else) {
+        let after_else = cur_end + 1
+        if after_else >= limit { break }
+        if ctx.ast.tokens[after_else].kind == TokenKind.LBrace {
+            let close = find_matching_brace_in(ctx.ast.tokens, after_else, limit)
+            else_body = .Some(TokenRange { start: after_else + 1, end: close })
+            cur_end = if close < limit && ctx.ast.tokens[close].kind == TokenKind.RBrace { close + 1 } else { limit }
+            break
         }
+        if !is_tok_kw(ctx.ast.tokens, after_else, .If) { break }
+        let .Some(next_sp) = mi_parse_if_span(ctx.ast.tokens, after_else, limit) else {
+            cur_end = after_else
+            break
+        }
+        cur_end = next_sp.body_close + 1
+        spans.push(next_sp)
+        mi_update_run(mut ctx, symbol, next_sp, mut run_scrut, mut run_count, mut run_first)
     }
-    chain.end_idx
+    mi_maybe_emit(mut ctx, symbol, run_first, run_count, run_scrut)
+    for sp in spans { mi_recurse_branch(mut ctx, symbol, sp) }
+    if else_body is .Some(r) && r.start < r.end { mi_scan_range(mut ctx, symbol, r, true) }
+    cur_end
 }
 
-priv fn mi_next_ladder_branch(
-    tokens: Vec<Token>
-    cur: u64
-    limit: u64
-    target_scrut: str
-) -> Option<MiBranchSpan> {
+priv fn mi_next_ladder_branch(tokens: Vec<Token>, cur: u64, limit: u64, target_scrut: str) -> Option<MiBranchSpan> {
     let next_pos = if cur < limit && tokens[cur].kind == TokenKind.Semi { cur + 1 } else { cur }
-    if next_pos >= limit || !is_tok_kw(tokens, next_pos, .If) {
-        return .None
-    }
-    let .Some(nb) = mi_parse_plain_if(tokens, next_pos, limit) else {
-        return .None
-    }
-    let sp = nb.span
-    let .Some(s) = nb.scrutinee else {
-        return .None
-    }
-    if s != target_scrut {
-        return .None
-    }
-    .Some(sp)
+    if next_pos >= limit || !is_tok_kw(tokens, next_pos, .If) { return .None }
+    let .Some(sp) = mi_parse_if_span(tokens, next_pos, limit) else { return .None }
+    if sp.body_close + 1 < limit && is_tok_kw(tokens, sp.body_close + 1, .Else) { return .None }
+    let .Some(s) = mi_parse_cond(tokens, sp.if_idx + 1, sp.body_open, true) else { return .None }
+    if s == target_scrut { .Some(sp) } else { .None }
 }
 
-priv fn mi_handle_ladder(
-    mut ctx: FileContext
-    symbol: str
-    first_span: MiBranchSpan
-    target_scrut: str
-    limit: u64
-) -> u64 {
-    let ladder: Vec<MiBranchSpan> = [first_span]
-    let cur = first_span.body_close + 1
+priv fn mi_handle_ladder(mut ctx: FileContext, symbol: str, first: MiBranchSpan, target_scrut: str, limit: u64) -> u64 {
+    let ladder: Vec<MiBranchSpan> = [first]
+    let cur = first.body_close + 1
     while cur < limit {
-        let .Some(next_span) = mi_next_ladder_branch(ctx.ast.tokens, cur, limit, target_scrut) else {
-            break
-        }
-        ladder.push(next_span)
-        cur = next_span.body_close + 1
-        if !mi_has_unconditional_exit(ctx.ast.tokens, next_span.body_open, next_span.body_close) {
-            break
-        }
+        let .Some(next_sp) = mi_next_ladder_branch(ctx.ast.tokens, cur, limit, target_scrut) else { break }
+        ladder.push(next_sp)
+        cur = next_sp.body_close + 1
+        if !mi_has_unconditional_exit(ctx.ast.tokens, next_sp.body_open, next_sp.body_close) { break }
     }
-    if ladder.len() >= MI_MIN_BRANCHES {
-        mi_emit_chain(mut ctx, symbol, ladder[0].if_idx, ladder[0].cond_end, ladder.len(), target_scrut)
-    }
-    for sp in ladder {
-        mi_recurse_branch(mut ctx, symbol, sp)
-    }
+    mi_maybe_emit(mut ctx, symbol, ladder[0], ladder.len(), target_scrut)
+    for sp in ladder { mi_recurse_branch(mut ctx, symbol, sp) }
     cur
 }
 
-priv fn mi_handle_if_at(
-    mut ctx: FileContext
-    symbol: str
-    i: u64
-    range: TokenRange
-    allow_ladder: bool
-) -> u64 {
-    let .Some(first) = mi_parse_single_if(ctx.ast.tokens, i, range.end) else {
-        return i + 1
-    }
-    let first_span = first.span
-    let after_first = first_span.body_close + 1
+priv fn mi_handle_if_at(mut ctx: FileContext, symbol: str, i: u64, range: TokenRange, allow_ladder: bool) -> u64 {
+    let .Some(first) = mi_parse_if_span(ctx.ast.tokens, i, range.end) else { return i + 1 }
+    let after_first = first.body_close + 1
     if after_first < range.end && is_tok_kw(ctx.ast.tokens, after_first, .Else) {
-        return mi_handle_else_if_chain(mut ctx, symbol, move first, range.end)
+        return mi_handle_else_if_chain(mut ctx, symbol, first, range.end)
     }
     if allow_ladder
         && mi_is_stmt_start(ctx.ast.tokens, i, range.start)
-        && mi_has_unconditional_exit(ctx.ast.tokens, first_span.body_open, first_span.body_close) {
-        if first.scrutinee is .Some(target_scrut) {
-            return mi_handle_ladder(mut ctx, symbol, first_span, target_scrut, range.end)
+        && mi_has_unconditional_exit(ctx.ast.tokens, first.body_open, first.body_close) {
+        if mi_parse_cond(ctx.ast.tokens, first.if_idx + 1, first.body_open, true) is .Some(target_scrut) {
+            return mi_handle_ladder(mut ctx, symbol, first, target_scrut, range.end)
         }
     }
-    mi_recurse_branch(mut ctx, symbol, first_span)
+    mi_recurse_branch(mut ctx, symbol, first)
     after_first
 }
 
-priv fn mi_scan_delim_group(
-    mut ctx: FileContext
-    symbol: str
-    open_idx: u64
-    limit: u64
-    open_kind: TokenKind
-    close_kind: TokenKind
-    allow_ladder: bool
-) -> u64 {
-    let close = find_matching_delim_in(ctx.ast.tokens, open_idx, limit, open_kind, close_kind)
-    if open_idx + 1 < close {
-        mi_scan_range(mut ctx, symbol, TokenRange { start: open_idx + 1, end: close }, allow_ladder)
-    }
-    if close < limit { close + 1 } else { limit }
-}
-
-priv fn mi_scan_range(
-    mut ctx: FileContext
-    symbol: str
-    range: TokenRange
-    allow_ladder: bool
-) {
+priv fn mi_scan_range(mut ctx: FileContext, symbol: str, range: TokenRange, allow_ladder: bool) {
     let limit = clamp_tok_end(ctx.ast.tokens, range.end)
     let clamped = TokenRange { start: range.start, end: limit }
+    let ladder_stack: Vec<bool> = []
+    let cur_allow = allow_ladder
     let i = range.start
     while i < limit {
         match ctx.ast.tokens[i].kind {
-            .LBrace => i = mi_scan_delim_group(mut ctx, symbol, i, limit, .LBrace, .RBrace, true)
-            .LParen => i = mi_scan_delim_group(mut ctx, symbol, i, limit, .LParen, .RParen, false)
-            .LBracket => i = mi_scan_delim_group(mut ctx, symbol, i, limit, .LBracket, .RBracket, false)
-            .Ident if is_tok_kw(ctx.ast.tokens, i, .If) && !is_prev_dot(ctx.ast.tokens, i, range.start) => {
-                i = mi_handle_if_at(mut ctx, symbol, i, clamped, allow_ladder)
+            .LBrace => {
+                ladder_stack.push(cur_allow)
+                cur_allow = true
+                i += 1
+            }
+            .LParen | .LBracket => {
+                ladder_stack.push(cur_allow)
+                cur_allow = false
+                i += 1
+            }
+            .RBrace | .RParen | .RBracket => {
+                if !ladder_stack.is_empty() {
+                    let top = ladder_stack.len() - 1
+                    cur_allow = ladder_stack[top]
+                    ladder_stack.truncate(top)
+                }
+                i += 1
+            }
+            .Ident if ctx.ast.tokens[i].kw == Keyword.If
+                && !is_prev_dot(ctx.ast.tokens, i, range.start) => {
+                i = mi_handle_if_at(mut ctx, symbol, i, clamped, cur_allow)
             }
             _ => i += 1
         }
@@ -562,27 +320,26 @@ priv fn mi_scan_range(
 }
 
 priv fn mi_check_body(mut ctx: FileContext, symbol: str, body: TokenRange) {
-    let .Some(range) = inner_body_range(ctx.ast.tokens, body) else {
-        return
+    let .Some(range) = inner_body_range(ctx.ast.tokens, body) else { return }
+    let limit = clamp_tok_end(ctx.ast.tokens, range.end)
+    let if_count: u64 = 0
+    for i in range.start..limit {
+        if ctx.ast.tokens[i].kw == Keyword.If {
+            if_count += 1
+            if if_count >= MI_MIN_BRANCHES {
+                mi_scan_range(mut ctx, symbol, range, true)
+                return
+            }
+        }
     }
-    mi_scan_range(mut ctx, symbol, range, true)
 }
 
 /// Evaluates `ON104` (`matchable_if_chain`) across all functions and tests in `ctx.ast`.
 priv fn run_matchable_if_rules(mut ctx: FileContext) {
-    let n = ctx.ast.items.len()
-    for idx in 0..n {
+    for idx in 0..ctx.ast.items.len() {
         match ctx.ast.items[idx] {
-            .Fn(f) => {
-                if f.body is .Some(body) {
-                    mi_check_body(mut ctx, f.name, body)
-                }
-            }
-            .Test(t) => {
-                if t.body is .Some(body) {
-                    mi_check_body(mut ctx, t.name, body)
-                }
-            }
+            .Fn(f) => if f.body is .Some(body) { mi_check_body(mut ctx, f.name, body) }
+            .Test(t) => if t.body is .Some(body) { mi_check_body(mut ctx, t.name, body) }
             .Decl(_) => ()
         }
     }

@@ -1,8 +1,8 @@
 namespace oneg
 
-test "all_rules has 25 unique non-empty rules" {
+test "all_rules has 21 unique non-empty rules" {
     let rules = all_rules()
-    assert rules.len() == 25
+    assert rules.len() == 21
     let codes: Set<str> = Set.new()
     let slugs: Set<str> = Set.new()
     for r in rules {
@@ -21,8 +21,8 @@ test "all_rules has 25 unique non-empty rules" {
         assert codes.insert(r.code.clone())
         assert slugs.insert(r.slug.clone())
     }
-    assert codes.len() == 25
-    assert slugs.len() == 25
+    assert codes.len() == 21
+    assert slugs.len() == 21
 }
 
 test "find_rule matches by code, slug, and returns None when missing" {
@@ -82,18 +82,10 @@ test "parse_rule_spec validates codes, slugs, groups, and rejects invalid" {
     assert parse_rule_spec("ON101").is_some()
     assert parse_rule_spec("ON104").is_some()
     assert parse_rule_spec("ON105").is_some()
-    assert parse_rule_spec("ON305").is_some()
-    assert parse_rule_spec("ON306").is_some()
-    assert parse_rule_spec("ON307").is_some()
-    assert parse_rule_spec("ON308").is_some()
     assert parse_rule_spec("ON503").is_some()
     assert parse_rule_spec("cognitive_complexity").is_some()
     assert parse_rule_spec("matchable_if_chain").is_some()
     assert parse_rule_spec("matchable_or_chain").is_some()
-    assert parse_rule_spec("unnecessary_bytes_alloc").is_some()
-    assert parse_rule_spec("manual_struct_clone").is_some()
-    assert parse_rule_spec("manual_vec_append_loop").is_some()
-    assert parse_rule_spec("ascii_magic_number").is_some()
     assert parse_rule_spec("blocking_in_defer").is_some()
     assert parse_rule_spec("ON1xx").is_some()
     assert parse_rule_spec("ON2xx").is_some()
@@ -145,13 +137,9 @@ test "Span and Finding construct and compare with Eq" {
 
 test "all_rule_ids and typed RuleId metadata helpers stay consistent" {
     let ids = all_rule_ids()
-    assert ids.len() == 25
+    assert ids.len() == 21
     assert ids[3] == RuleId.ON104
     assert ids[4] == RuleId.ON105
-    assert ids[15] == RuleId.ON305
-    assert ids[16] == RuleId.ON306
-    assert ids[17] == RuleId.ON307
-    assert ids[18] == RuleId.ON308
     let seen_codes: Set<str> = Set.new()
     let seen_slugs: Set<str> = Set.new()
     let advice_count: u64 = 0
@@ -177,29 +165,21 @@ test "all_rule_ids and typed RuleId metadata helpers stay consistent" {
             advice_count += 1
         }
     }
-    assert seen_codes.len() == 25
-    assert seen_slugs.len() == 25
-    assert advice_count == 7
+    assert seen_codes.len() == 21
+    assert seen_slugs.len() == 21
+    assert advice_count == 5
     assert rule_default_severity(.ON105) == Severity.Advice
     assert rule_default_severity(.ON206) == Severity.Advice
     assert rule_default_severity(.ON303) == Severity.Advice
-    assert rule_default_severity(.ON307) == Severity.Advice
-    assert rule_default_severity(.ON308) == Severity.Advice
     assert rule_default_severity(.ON402) == Severity.Advice
     assert rule_default_severity(.ON403) == Severity.Advice
     assert rule_default_severity(.ON101) == Severity.Warn
     assert rule_default_severity(.ON104) == Severity.Warn
-    assert rule_default_severity(.ON305) == Severity.Warn
-    assert rule_default_severity(.ON306) == Severity.Warn
     assert rule_group(.ON101) == RuleGroup.ON1xx
     assert rule_group(.ON104) == RuleGroup.ON1xx
     assert rule_group(.ON105) == RuleGroup.ON1xx
     assert rule_group(.ON204) == RuleGroup.ON2xx
     assert rule_group(.ON301) == RuleGroup.ON3xx
-    assert rule_group(.ON305) == RuleGroup.ON3xx
-    assert rule_group(.ON306) == RuleGroup.ON3xx
-    assert rule_group(.ON307) == RuleGroup.ON3xx
-    assert rule_group(.ON308) == RuleGroup.ON3xx
     assert rule_group(.ON401) == RuleGroup.ON4xx
     assert rule_group(.ON503) == RuleGroup.ON5xx
 }
@@ -211,14 +191,6 @@ test "find_rule_id and parse_rule_group handle valid and invalid inputs" {
     assert find_rule_id("matchable_if_chain") == .Some(.ON104)
     assert find_rule_id("ON105") == .Some(.ON105)
     assert find_rule_id("matchable_or_chain") == .Some(.ON105)
-    assert find_rule_id("ON305") == .Some(.ON305)
-    assert find_rule_id("unnecessary_bytes_alloc") == .Some(.ON305)
-    assert find_rule_id("ON306") == .Some(.ON306)
-    assert find_rule_id("manual_struct_clone") == .Some(.ON306)
-    assert find_rule_id("ON307") == .Some(.ON307)
-    assert find_rule_id("manual_vec_append_loop") == .Some(.ON307)
-    assert find_rule_id("ON308") == .Some(.ON308)
-    assert find_rule_id("ascii_magic_number") == .Some(.ON308)
     assert find_rule_id("ON503") == .Some(.ON503)
     assert find_rule_id("blocking_in_defer") == .Some(.ON503)
     assert find_rule_id("ON1xx").is_none()
@@ -266,14 +238,6 @@ test "parse_rule_spec, rule_matches_spec, and rule_spec_str cover rules, slugs, 
     assert parse_rule_spec("matchable_if_chain") == .Some(.Rule(.ON104))
     assert parse_rule_spec("ON105") == .Some(.Rule(.ON105))
     assert parse_rule_spec("matchable_or_chain") == .Some(.Rule(.ON105))
-    assert parse_rule_spec("ON305") == .Some(.Rule(.ON305))
-    assert parse_rule_spec("unnecessary_bytes_alloc") == .Some(.Rule(.ON305))
-    assert parse_rule_spec("ON306") == .Some(.Rule(.ON306))
-    assert parse_rule_spec("manual_struct_clone") == .Some(.Rule(.ON306))
-    assert parse_rule_spec("ON307") == .Some(.Rule(.ON307))
-    assert parse_rule_spec("manual_vec_append_loop") == .Some(.Rule(.ON307))
-    assert parse_rule_spec("ON308") == .Some(.Rule(.ON308))
-    assert parse_rule_spec("ascii_magic_number") == .Some(.Rule(.ON308))
     assert parse_rule_spec("ON3xx") == .Some(.Group(.ON3xx))
     assert parse_rule_spec("ON503") == .Some(.Rule(.ON503))
     assert parse_rule_spec("blocking_in_defer") == .Some(.Rule(.ON503))
@@ -286,13 +250,10 @@ test "parse_rule_spec, rule_matches_spec, and rule_spec_str cover rules, slugs, 
     assert rule_matches_spec(.ON104, .Group(.ON1xx))
     assert rule_matches_spec(.ON105, .Group(.ON1xx))
     assert rule_matches_spec(.ON301, .Group(.ON3xx))
-    assert rule_matches_spec(.ON305, .Group(.ON3xx))
-    assert rule_matches_spec(.ON308, .Group(.ON3xx))
     assert !rule_matches_spec(.ON401, .Group(.ON3xx))
 
     assert rule_spec_str(.Rule(.ON101)) == "ON101"
     assert rule_spec_str(.Rule(.ON104)) == "ON104"
-    assert rule_spec_str(.Rule(.ON308)) == "ON308"
     assert rule_spec_str(.Rule(.ON503)) == "ON503"
     assert rule_spec_str(.Group(.ON2xx)) == "ON2xx"
 
@@ -321,11 +282,7 @@ priv fn assert_rule_lookup(code: str, slug: str, id: RuleId, grp: RuleGroup, sev
     assert by_slug == by_code
 }
 
-test "find_rule resolves ON104, ON105, and ON305..ON308 by code and slug" {
+test "find_rule resolves ON104 and ON105 by code and slug" {
     assert_rule_lookup("ON104", "matchable_if_chain", .ON104, .ON1xx, .Warn)
     assert_rule_lookup("ON105", "matchable_or_chain", .ON105, .ON1xx, .Advice)
-    assert_rule_lookup("ON305", "unnecessary_bytes_alloc", .ON305, .ON3xx, .Warn)
-    assert_rule_lookup("ON306", "manual_struct_clone", .ON306, .ON3xx, .Warn)
-    assert_rule_lookup("ON307", "manual_vec_append_loop", .ON307, .ON3xx, .Advice)
-    assert_rule_lookup("ON308", "ascii_magic_number", .ON308, .ON3xx, .Advice)
 }

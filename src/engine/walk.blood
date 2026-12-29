@@ -101,30 +101,27 @@ priv fn anchored_subtree_prefix(pat: str) -> Option<str> {
     .Some(prefix.to_owned())
 }
 
-priv fn walk_root_matches_config_root(cfg: Config, dir_roots: Vec<str>) -> bool {
+priv fn walk_root_matches_config_root(cfg: Config, dir_roots: Vec<str>, cwd: Option<str>) -> bool {
     if dir_roots.len() != 1 {
         return false
     }
-    let walk_root = std.path.normalize(dir_roots[0])
+    let raw_walk = std.path.normalize(dir_roots[0])
     match cfg.root_dir {
         .Some(cfg_root) => {
             let norm_cfg = std.path.normalize(cfg_root)
-            if norm_cfg.is_empty() {
-                walk_root == "."
-            } else {
-                walk_root == norm_cfg
-            }
+            let target_cfg = if norm_cfg.is_empty() { "." } else { norm_cfg }
+            absolutize_dir(raw_walk, cwd) == absolutize_dir(target_cfg, cwd)
         }
-        .None => walk_root == "."
+        .None => raw_walk == "."
     }
 }
 
 /// Appends `.git/`, `.blood/`, and guaranteed-safe directory excludes from `cfg.exclude`
 /// onto `opts.excludes` so `walk` prunes excluded subtrees before descending.
-priv fn push_safe_walk_excludes(cfg: Config, dir_roots: Vec<str>, mut opts: walk.Options) {
+priv fn push_safe_walk_excludes(cfg: Config, dir_roots: Vec<str>, cwd: Option<str>, mut opts: walk.Options) {
     opts.excludes.push(walk.Glob.parse(".git/"))
     opts.excludes.push(walk.Glob.parse(".blood/"))
-    let can_prune_anchored = walk_root_matches_config_root(cfg, dir_roots)
+    let can_prune_anchored = walk_root_matches_config_root(cfg, dir_roots, cwd)
     for pat in cfg.exclude {
         if unanchored_subtree_dir(pat) is .Some(dir) {
             opts.excludes.push(walk.Glob.parse("$dir/"))
@@ -139,7 +136,7 @@ priv fn push_safe_walk_excludes(cfg: Config, dir_roots: Vec<str>, mut opts: walk
 /// Discovers all `.blood` files under `paths` (supporting both files and directories),
 /// pruning `.git`, `.blood`, and safe excluded subtrees and skipping files matching `cfg.exclude`.
 /// Returns sorted normalized paths.
-priv fn discover_blood_files(paths: Vec<str>, cfg: Config) -> Vec<str> needs { std.sys.Fs } fails { WalkError } {
+priv fn discover_blood_files(paths: Vec<str>, cfg: Config, cwd: Option<str>) -> Vec<str> needs { std.sys.Fs } fails { WalkError } {
     let dir_roots: Vec<str> = []
     let files: Vec<str> = []
     let seen: Set<str> = Set.new()
@@ -164,7 +161,7 @@ priv fn discover_blood_files(paths: Vec<str>, cfg: Config) -> Vec<str> needs { s
     if !dir_roots.is_empty() {
         let opts = walk.Options.new(dir_roots)
         opts.enter_git = false
-        push_safe_walk_excludes(cfg, dir_roots, mut opts)
+        push_safe_walk_excludes(cfg, dir_roots, cwd, mut opts)
         let w = walk.Walk.new(opts)
         while w.next() is .Some(entry) {
             if entry.kind == std.sys.FileKind.File {
@@ -219,6 +216,12 @@ priv fn run_git_stdout(move args: Vec<str>, desc: str, err_path: str) -> str nee
 /// (including tracked diffs and untracked non-ignored working-tree files across the repo).
 priv fn git_changed_files(git_ref: str, target_dir: str) -> (Set<str>, str) needs { std.sys.Process } fails { WalkError } {
     let dir = if target_dir.is_empty() { "." } else { target_dir }
+    if git_ref.is_empty() || git_ref.starts_with("-") {
+        fail WalkError {
+            path: dir.clone()
+            message: "invalid git ref '$git_ref': must be non-empty and not start with '-'"
+        }
+    }
 
     let root_args: Vec<str> = ["-C", dir.clone(), "rev-parse", "--show-toplevel"]
     let repo_root = run_git_stdout(move root_args, "git rev-parse --show-toplevel", dir)?.trim()
