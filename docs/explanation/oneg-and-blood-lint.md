@@ -51,6 +51,6 @@ test "queue invariants hold under fault injection" {
 
 ### `ON304` (`bare_item_visibility`) and future visibility defaults
 
-In Blood `0.0.25`, a top-level declaration without `pub` or `priv` is currently public, and future language visibility rules are set to flip bare defaults. `blood check` and `blood lint` accept bare top-level items today.
+In Blood `0.0.26`, a top-level declaration without `pub` or `priv` is currently public, and future language visibility rules are set to flip bare defaults. `blood check` and `blood lint` accept bare top-level items today.
 
 [`ON304`](../rules/ON304.md) enforces explicit `pub` or `priv` on top-level `fn`, `struct`, `enum`, `const`, `type`, `trait`, `service`, and `bundle` declarations now, while leaving `impl`, `layer`, `extern service`, and member functions alone.

@@ -2,7 +2,7 @@
 
 ## Install
 
-`oneg` requires Blood `0.0.25` or later. Clone the `o-negative` repository, build a release binary, and check that it runs:
+`oneg` requires Blood `0.0.26` or later. Clone the `o-negative` repository, build a release binary, and check that it runs:
 
 ```sh
 git clone https://github.com/russtacean/o-negative.git && cd o-negative

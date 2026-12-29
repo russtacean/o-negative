@@ -1,6 +1,6 @@
 # Design principles
 
-`oneg` is a standalone companion linter for Blood `0.0.25+`. Five design choices shape what it checks, how it runs, and where its rules come from.
+`oneg` is a standalone companion linter for Blood `0.0.26+`. Five design choices shape what it checks, how it runs, and where its rules come from.
 
 ## Complementing blood lint and blood rewrite
 

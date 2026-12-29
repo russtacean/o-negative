@@ -28,7 +28,7 @@ Each `oneg check` run executes five stages:
 4. **Apply config and suppressions.** Policy from `oneg.toml` and CLI flags (`--allow`, `--deny`) filters or promotes findings before inline `// oneg: allow` and `// oneg: allow-file` directives are matched. Unmatched inline directives produce [`ON203`](../rules/ON203.md), which is then filtered through the same config policy.
 5. **Sort and report.** Remaining findings are sorted into a total order (warnings before advice, then by file path, span, rule code, and message) and formatted as text or JSON.
 
-Because cross-file matching and error checks always consume per-file results in sorted path order, output and error reporting are deterministic regardless of CPU core count or `BLOOD_THREADS`.
+Because cross-file matching and error checks always consume per-file results in sorted path order, output and error reporting are deterministic regardless of CPU core count or `BLOOD_THREADS`. On a 10-core Apple M1 Pro, a full run over Blood's own ~4.7M-line repository (6,661 `.blood` files, including cross-file `ON103` matching) finishes in ~0.64s (~0.66s with `--json`).
 
 ## Cross-file rules
 

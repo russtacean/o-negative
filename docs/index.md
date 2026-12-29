@@ -46,7 +46,7 @@ hide:
 
     ---
 
-    Analyzes `.blood` files in parallel across CPU cores and pairs cleanly with `blood lint`, printing diagnostics in a consistent order for local checks, CI, and JSON tooling.
+    Analyzes `.blood` files in parallel across CPU cores and prints diagnostics in a deterministic order for local checks, CI, and JSON tooling. Checks Blood's own ~4.7M-line repository (6,661 files) in ~0.64s on a 10-core Apple M1 Pro.
 
 </div>
 
