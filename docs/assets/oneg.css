@@ -25,7 +25,11 @@
   --oneg-border: #dce1e8;
   --oneg-muted: #4e5663;
   --oneg-radius: 0.6rem;
+  --md-mermaid-edge-color: #4a5568;
+  --md-mermaid-node-bg-color: var(--oneg-accent-soft);
+  --md-mermaid-node-fg-color: var(--oneg-accent);
   --md-mermaid-label-bg-color: var(--oneg-surface);
+  --md-mermaid-label-fg-color: #181c22;
 }
 
 [data-md-color-scheme="slate"] {
@@ -55,13 +59,17 @@
   --oneg-border: #283140;
   --oneg-muted: #8f9bad;
   --oneg-radius: 0.6rem;
+  --md-mermaid-edge-color: #9fb0c4;
+  --md-mermaid-node-bg-color: var(--oneg-accent-soft);
+  --md-mermaid-node-fg-color: var(--oneg-accent);
   --md-mermaid-label-bg-color: var(--oneg-surface);
+  --md-mermaid-label-fg-color: #e6ebf2;
 }
 
 /* Header logo sizing */
 .md-header__button.md-logo img,
 .md-header__button.md-logo svg {
-  height: 1.5rem;
+  height: 1.65rem;
   width: auto;
 }
 
@@ -668,7 +676,9 @@ table.oneg-rules tr.group-row td {
   border-color: var(--oneg-accent);
 }
 
-/* Mermaid diagrams */
+/* Mermaid diagrams: keep classDef fills translucent (#rrggbbaa) with no hardcoded
+   color so Material's shadow-DOM .nodeLabel p inherits --md-mermaid-label-fg-color
+   and switches live with data-md-color-scheme. */
 .md-typeset .mermaid {
   margin: 1.1rem 0;
   padding: 0.9rem;

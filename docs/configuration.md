@@ -21,9 +21,9 @@ flowchart TD
     project --> cli
     user --> cli
     defaults --> cli
-    classDef blue fill:#9cc0e3,stroke:#1f4f7d,color:#062d59
-    classDef yellow fill:#f2d27a,stroke:#6b5410,color:#062d59
-    classDef green fill:#93cfa9,stroke:#1d5e3a,color:#0b2e1a
+    classDef blue fill:#3578c72e,stroke:#3578c7,stroke-width:1.5px
+    classDef yellow fill:#c26d0c2e,stroke:#b86b0e,stroke-width:1.5px
+    classDef green fill:#1c8f4b2e,stroke:#1c8f4b,stroke-width:1.5px
     class start blue
     class cfg,walk,home yellow
     class explicit,project,user,defaults,cli green

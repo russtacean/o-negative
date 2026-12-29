@@ -1,12 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="o-negative favicon">
   <title>o-negative</title>
   <defs>
-    <linearGradient id="oneg-fav-ring" x1="0" y1="0" x2="0.85" y2="1">
-      <stop offset="0%" stop-color="#f46b73"/>
-      <stop offset="100%" stop-color="#c82331"/>
+    <linearGradient id="fav-bag" x1="0" y1="0" x2="0.15" y2="1">
+      <stop offset="0%" stop-color="#ee2f4a"/>
+      <stop offset="100%" stop-color="#bd172e"/>
     </linearGradient>
+    <linearGradient id="fav-ring" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#f56870"/>
+      <stop offset="100%" stop-color="#dc3542"/>
+    </linearGradient>
+    <mask id="fav-grommet" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <rect x="0" y="0" width="256" height="256" fill="#fff"/>
+      <rect x="113" y="23" width="30" height="12" rx="6" fill="#000"/>
+    </mask>
   </defs>
   <rect width="64" height="64" rx="14" fill="#151a22"/>
-  <circle cx="28" cy="36" r="16" fill="none" stroke="url(#oneg-fav-ring)" stroke-width="7"/>
-  <rect x="42" y="13" width="15" height="6" rx="3" fill="#ffffff"/>
+  <g transform="translate(3.84 3.6) scale(0.22)">
+    <g mask="url(#fav-grommet)">
+      <path fill="url(#fav-bag)" d="M102 14 L154 14 L164 24 L164 46 L182 46 L198 62 L198 172 L182 188 L180 188 L180 202 L164 202 L164 188 L140 188 L136 206 L120 206 L116 188 L92 188 L92 202 L76 202 L76 188 L74 188 L58 172 L58 62 L74 46 L92 46 L92 24 Z"/>
+    </g>
+    <rect x="68" y="68" width="120" height="104" rx="10" fill="#fafbfc"/>
+    <g transform="translate(71.24 59.72) scale(0.44)">
+      <circle cx="110" cy="138" r="74" fill="none" stroke="url(#fav-ring)" stroke-width="32"/>
+      <rect x="172" y="46" width="66" height="28" rx="14" fill="#dc3542"/>
+    </g>
+    <path fill="url(#fav-bag)" transform="translate(89.6 189.73) scale(0.075)" d="M494.75 307.36a20 20 0 0 1 34.5 0L648.24 510a158 158 0 1 1-272.48 0Z"/>
+  </g>
 </svg>

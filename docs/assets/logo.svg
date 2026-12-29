@@ -1,6 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="o-negative logo">
   <title>o-negative</title>
   <defs>
+    <linearGradient id="bag-crimson" x1="0" y1="0" x2="0.15" y2="1">
+      <stop offset="0%" stop-color="#e82641"/>
+      <stop offset="100%" stop-color="#b8162c"/>
+    </linearGradient>
     <linearGradient id="oneg-ring" x1="0" y1="0" x2="0.85" y2="1">
       <stop offset="0%" stop-color="#f56870"/>
       <stop offset="100%" stop-color="#dc3542"/>
@@ -9,7 +13,67 @@
       <stop offset="0%" stop-color="#f56b73"/>
       <stop offset="100%" stop-color="#c82331"/>
     </linearGradient>
+    <mask id="bag-grommet" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <rect x="0" y="0" width="256" height="256" fill="#fff"/>
+      <rect x="113" y="23" width="30" height="12" rx="6" fill="#000"/>
+    </mask>
   </defs>
-  <circle cx="110" cy="138" r="74" fill="none" stroke="url(#oneg-ring)" stroke-width="28"/>
-  <rect x="172" y="48" width="64" height="24" rx="12" fill="url(#oneg-minus)"/>
+
+  <!-- Blood bag body -->
+  <g mask="url(#bag-grommet)">
+    <path fill="url(#bag-crimson)" d="
+      M 102 14
+      L 154 14
+      L 164 24
+      L 164 46
+      L 182 46
+      L 198 62
+      L 198 172
+      L 182 188
+      L 180 188
+      L 180 202
+      L 164 202
+      L 164 188
+      L 140 188
+      L 136 206
+      L 120 206
+      L 116 188
+      L 92 188
+      L 92 202
+      L 76 202
+      L 76 188
+      L 74 188
+      L 58 172
+      L 58 62
+      L 74 46
+      L 92 46
+      L 92 24 Z
+    "/>
+    <!-- Subtle glossy side edge highlight -->
+    <path fill="#ff7d8d" fill-opacity="0.22" d="
+      M 66 66
+      L 77 55
+      L 86 55
+      L 72 69
+      L 72 167
+      L 84 179
+      L 77 179
+      L 66 168 Z
+    "/>
+    <!-- Inner heat-sealed top & bottom seam accents -->
+    <rect x="78" y="54" width="100" height="5" rx="2.5" fill="#7a0d1c" fill-opacity="0.35"/>
+    <rect x="78" y="177" width="100" height="4" rx="2" fill="#7a0d1c" fill-opacity="0.35"/>
+  </g>
+
+  <!-- White medical pouch label -->
+  <rect x="68" y="68" width="120" height="104" rx="10" fill="#fafbfc"/>
+
+  <!-- O-negative mark -->
+  <g transform="translate(71.24 59.72) scale(0.44)">
+    <circle cx="110" cy="138" r="74" fill="none" stroke="url(#oneg-ring)" stroke-width="28"/>
+    <rect x="172" y="48" width="64" height="24" rx="12" fill="url(#oneg-minus)"/>
+  </g>
+
+  <!-- Dripping Blood teardrop below central nozzle -->
+  <path fill="url(#bag-crimson)" transform="translate(89.6 189.73) scale(0.075)" d="M494.75 307.36a20 20 0 0 1 34.5 0L648.24 510a158 158 0 1 1-272.48 0Z"/>
 </svg>

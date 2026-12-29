@@ -35,11 +35,11 @@ flowchart LR
     discover --> parallel["④ par_map_dynamic:<br/>read, lex, parse,<br/>fingerprint & rules"]
     parallel --> merge["⑤ sequential ON103 merge,<br/>policy, suppressions & sort"]
     merge --> report["⑥ text or JSON report"]
-    classDef blue fill:#9cc0e3,stroke:#1f4f7d,color:#062d59
-    classDef yellow fill:#f2d27a,stroke:#6b5410,color:#062d59
-    classDef green fill:#93cfa9,stroke:#1d5e3a,color:#0b2e1a
-    classDef teal fill:#8ccbc3,stroke:#145c55,color:#072b28
-    classDef orange fill:#f0b48c,stroke:#8a3d12,color:#3d1606
+    classDef blue fill:#3578c72e,stroke:#3578c7,stroke-width:1.5px
+    classDef yellow fill:#c26d0c2e,stroke:#b86b0e,stroke-width:1.5px
+    classDef green fill:#1c8f4b2e,stroke:#1c8f4b,stroke-width:1.5px
+    classDef teal fill:#11857c2e,stroke:#11857c,stroke-width:1.5px
+    classDef orange fill:#c449272e,stroke:#c44927,stroke-width:1.5px
     class paths,config blue
     class discover yellow
     class parallel green

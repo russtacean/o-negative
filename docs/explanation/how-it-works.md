@@ -10,10 +10,10 @@ flowchart LR
     analyze --> dups["Match cross-file<br/>duplicates"]
     dups --> policy["Apply config &<br/>suppressions"]
     policy --> report["Sort & report"]
-    classDef blue fill:#9cc0e3,stroke:#1f4f7d,color:#062d59
-    classDef yellow fill:#f2d27a,stroke:#6b5410,color:#062d59
-    classDef teal fill:#8ccbc3,stroke:#145c55,color:#072b28
-    classDef green fill:#93cfa9,stroke:#1d5e3a,color:#0b2e1a
+    classDef blue fill:#3578c72e,stroke:#3578c7,stroke-width:1.5px
+    classDef yellow fill:#c26d0c2e,stroke:#b86b0e,stroke-width:1.5px
+    classDef teal fill:#11857c2e,stroke:#11857c,stroke-width:1.5px
+    classDef green fill:#1c8f4b2e,stroke:#1c8f4b,stroke-width:1.5px
     class discover blue
     class analyze yellow
     class dups teal
