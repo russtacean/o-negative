@@ -107,7 +107,7 @@ uv run --with-requirements docs/requirements.txt mkdocs build --strict
 uv run --with-requirements docs/requirements.txt mkdocs serve
 ```
 
-For Cloudflare Pages deployment, use build command `pip install -r docs/requirements.txt && mkdocs build --strict` and publish directory `site`.
+Pushes to `main` touching documentation or `src/diagnostic.blood` automatically build and deploy the site to GitHub Pages via [.github/workflows/docs.yml](.github/workflows/docs.yml).
 
 Verify rule-registry parity against `./oneg rules --json`, required sections in every `docs/rules/ON*.md` page, `oneg.schema.json` selector completeness, and every `oneg.toml` example across the repository and `docs/`:
 

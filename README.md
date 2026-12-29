@@ -8,7 +8,7 @@
 # o-negative
 
 [![CI](https://github.com/russtacean/o-negative/actions/workflows/ci.yml/badge.svg)](https://github.com/russtacean/o-negative/actions/workflows/ci.yml)
-[![Docs](https://img.shields.io/badge/docs-o--negative-a61c28?style=flat-square)](https://o-negative.rgunther30.workers.dev/)
+[![Docs](https://img.shields.io/badge/docs-o--negative-a61c28?style=flat-square)](https://russtacean.github.io/o-negative/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-a61c28?style=flat-square)](LICENSE)
 [![Blood 0.0.26+](https://img.shields.io/badge/blood-0.0.26%2B-a61c28?style=flat-square)](package.blood)
 
@@ -41,7 +41,7 @@ oneg check .
 
 ## Links
 
-- [Documentation site](https://o-negative.rgunther30.workers.dev/)
+- [Documentation site](https://russtacean.github.io/o-negative/)
 - [Getting started](docs/tutorial/getting-started.md)
 - [How-to guides](docs/how-to/index.md)
 - [Rule reference](docs/rules/index.md)
