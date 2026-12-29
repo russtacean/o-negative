@@ -75,19 +75,40 @@ priv fn sort_findings(mut findings: Vec<Finding>) {
 
 /// Formats findings and optional truncation footer in compact terminal text format.
 priv fn format_text_report(findings: Vec<Finding>, summary: ReportSummary) -> str {
-    let out: str = ""
+    if findings.is_empty() && summary.truncated == 0 {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(findings.len() * 128 + 96)
     for f in findings {
-        let sev = severity_str(f.severity)
-        out.push("${f.file}:${f.span.start_line}:${f.span.start_col}: $sev[${f.code}] ${f.slug}: ${f.message}\n")
+        out.push_str(f.file)
+        out.push_byte(':')
+        out.push_u64(f.span.start_line)
+        out.push_byte(':')
+        out.push_u64(f.span.start_col)
+        out.push_str(": ")
+        out.push_str(severity_str(f.severity))
+        out.push_byte('[')
+        out.push_str(f.code)
+        out.push_str("] ")
+        out.push_str(f.slug)
+        out.push_str(": ")
+        out.push_str(f.message)
+        out.push_byte('\n')
         if !f.hint.is_empty() {
-            out.push("  hint: ${f.hint}\n")
+            out.push_str("  hint: ")
+            out.push_str(f.hint)
+            out.push_byte('\n')
         }
     }
     if summary.truncated > 0 {
         let total = summary.shown + summary.truncated
-        out.push("... (showing ${summary.shown} of $total findings; pass --max-findings 0 to show all)\n")
+        out.push_str("... (showing ")
+        out.push_u64(summary.shown)
+        out.push_str(" of ")
+        out.push_u64(total)
+        out.push_str(" findings; pass --max-findings 0 to show all)\n")
     }
-    out
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 priv fn to_json_finding(move f: Finding) -> JsonFinding {
@@ -120,7 +141,8 @@ priv fn to_json_rule(r: RuleMeta) -> JsonRule {
 
 /// Formats findings and summary in structured `schema_version: 1` JSON.
 priv fn format_json_report(move findings: Vec<Finding>, summary: ReportSummary, ok: bool) -> str {
-    let json_findings: Vec<JsonFinding> = Vec.with_capacity(findings.len())
+    let count = findings.len()
+    let json_findings: Vec<JsonFinding> = Vec.with_capacity(count)
     for f in move findings {
         json_findings.push(to_json_finding(move f))
     }
@@ -130,50 +152,56 @@ priv fn format_json_report(move findings: Vec<Finding>, summary: ReportSummary, 
         summary: summary
         findings: json_findings
     }
-    let out = std.json.encode_pretty(report)
-    out.push("\n")
-    out
+    let out = std.bytes.Bytes.with_capacity(count * 256 + 128)
+    std.json.encode_pretty_into(report, std.json.PrettyOptions { indent: 2 }, mut out)
+    out.push_byte('\n')
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
-priv fn push_padded(mut out: str, s: str, width: u64) {
-    out.push(s)
+priv fn push_padded(mut out: std.bytes.Bytes, s: str, width: u64) {
+    out.push_str(s)
     if s.len() < width {
         for _ in 0..(width - s.len()) {
-            out.push(" ")
+            out.push_byte(' ')
         }
     }
 }
 
 /// Formats the rule catalog for `oneg rules`.
 priv fn format_rules_text(rules: Vec<RuleMeta>) -> str {
-    let out: str = ""
+    let out = std.bytes.Bytes.with_capacity(rules.len() * 128)
     for r in rules {
         push_padded(mut out, r.code, 7)
         push_padded(mut out, severity_str(r.default_severity), 8)
         push_padded(mut out, r.slug, 28)
-        out.push(r.summary)
-        out.push("\n")
+        out.push_str(r.summary)
+        out.push_byte('\n')
     }
-    out
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 /// Formats the rule catalog as structured JSON for `oneg rules --json`.
 priv fn format_rules_json(rules: Vec<RuleMeta>) -> str {
+    let out = std.bytes.Bytes.with_capacity(rules.len() * 256 + 128)
     let report = JsonRulesReport {
         schema_version: 1
         rules: [to_json_rule(r) for r in rules]
     }
-    let out = std.json.encode_pretty(report)
-    out.push("\n")
-    out
+    std.json.encode_pretty_into(report, std.json.PrettyOptions { indent: 2 }, mut out)
+    out.push_byte('\n')
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 priv fn indent_lines(text: str) -> str {
-    let out: str = ""
-    for line in text.lines() {
-        out.push("  $line\n")
+    let out = std.bytes.Bytes.with_capacity(text.len() + 32)
+    let lines: Vec<view str> = text.lines_views()
+    for i in 0..lines.len() {
+        let line: view str = lines[i]
+        out.push_str("  ")
+        out.push_str(line)
+        out.push_byte('\n')
     }
-    out
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 /// Formats detailed documentation for a single rule (`oneg explain <CODE|SLUG>`).

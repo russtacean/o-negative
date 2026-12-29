@@ -8,13 +8,18 @@ pub struct WalkError {
 }
 
 priv fn has_ignored_dir_segment(path: str) -> bool {
-    let parts = path.split("/")
-    for part in parts {
-        if part == ".git" || part == ".blood" {
-            return true
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' {
+            let seg: view str = path[start..i]
+            if seg == ".git" || seg == ".blood" {
+                return true
+            }
+            start = i + 1
         }
     }
-    false
+    let last: view str = path[start..]
+    last == ".git" || last == ".blood"
 }
 
 priv fn add_if_valid_blood_file(
@@ -182,17 +187,20 @@ priv fn discover_blood_files(paths: Vec<str>, cfg: Config, cwd: Option<str>) -> 
 
 priv fn parse_git_file_list_rooted(stdout: str, root: str, mut out: Set<str>) {
     let norm_root = root.trim()
-    for line in stdout.lines() {
-        let trimmed = line.trim()
-        if !trimmed.is_empty() {
-            let joined = if norm_root.is_empty() {
-                trimmed
-            } else {
-                std.path.join(norm_root, trimmed)
-            }
-            let norm = std.path.normalize(joined)
-            let _ = out.insert(move norm)
+    let lines: Vec<view str> = stdout.lines_views()
+    for i in 0..lines.len() {
+        let line: view str = lines[i]
+        let trimmed: view str = line.trim_view()
+        if trimmed.is_empty() {
+            continue
         }
+        let item = trimmed.to_owned()
+        let norm = if norm_root.is_empty() {
+            std.path.normalize(item)
+        } else {
+            std.path.normalize(std.path.join(norm_root, item))
+        }
+        let _ = out.insert(move norm)
     }
 }
 
@@ -202,7 +210,7 @@ priv fn run_git_stdout(move args: Vec<str>, desc: str, err_path: str) -> str nee
     let out = std.sys.Process.run(cmd) catch {
         std.sys.IoError { .. } => fail WalkError { path: err_path.clone(), message: "failed to run `$desc`" }
         std.sys.Nonzero { output } => {
-            let detail = output.stderr.trim()
+            let detail: view str = output.stderr.trim_view()
             if detail.is_empty() {
                 fail WalkError { path: err_path.clone(), message: "`$desc` exited with non-zero status" }
             }

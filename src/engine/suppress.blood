@@ -88,14 +88,14 @@ priv fn is_directive_boundary(s: str, idx: u64) -> bool {
     b == '(' || b == ' ' || b == '\t'
 }
 
-priv fn parse_directive_head(body: str) -> Option<(SuppressionScope, str)> {
+priv fn parse_directive_head(body: str) -> Option<(SuppressionScope, view str)> from { body } {
     if body.starts_with("allow-file") && is_directive_boundary(body, 10) {
         let rest: view str = body[10..]
-        return .Some((SuppressionScope.File, rest.trim()))
+        return .Some((SuppressionScope.File, rest.trim_view()))
     }
     if body.starts_with("allow") && is_directive_boundary(body, 5) {
         let rest: view str = body[5..]
-        return .Some((SuppressionScope.Line, rest.trim()))
+        return .Some((SuppressionScope.Line, rest.trim_view()))
     }
     .None
 }
@@ -103,9 +103,10 @@ priv fn parse_directive_head(body: str) -> Option<(SuppressionScope, str)> {
 priv fn parse_rule_list(inner: str) -> (Vec<SuppressionRule>, bool) {
     let rules: Vec<SuppressionRule> = []
     let has_wildcard = false
-    let parts = inner.split(",")
-    for part in parts {
-        let spec = part.trim()
+    let parts: Vec<view str> = inner.split_views(",")
+    for i in 0..parts.len() {
+        let part: view str = parts[i]
+        let spec: view str = part.trim_view()
         if spec.is_empty() {
             continue
         }
@@ -114,19 +115,19 @@ priv fn parse_rule_list(inner: str) -> (Vec<SuppressionRule>, bool) {
         } else if parse_rule_spec(spec) is .Some(parsed) {
             rules.push(.Valid(parsed))
         } else {
-            rules.push(.Unknown(move spec))
+            rules.push(.Unknown(spec.to_owned()))
         }
     }
     (rules, has_wildcard)
 }
 
 priv fn parse_reason(tail: str) -> str {
-    let trimmed = tail.trim()
+    let trimmed: view str = tail.trim_view()
     if !trimmed.starts_with("--") {
         return ""
     }
     let after: view str = trimmed[2..]
-    after.trim()
+    after.trim_view().to_owned()
 }
 
 priv fn compute_target_line(tokens: Vec<Token>, comment_line: u64) -> u64 {
@@ -153,12 +154,12 @@ priv fn parse_comment_suppression(
     if c.is_doc {
         return
     }
-    let trimmed = c.text.trim()
+    let trimmed: view str = c.text.trim_view()
     if !trimmed.starts_with("oneg:") {
         return
     }
     let after_prefix: view str = trimmed[5..]
-    let body = after_prefix.trim()
+    let body: view str = after_prefix.trim_view()
     let .Some((scope, after_kw)) = parse_directive_head(body) else {
         return
     }

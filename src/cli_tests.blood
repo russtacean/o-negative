@@ -787,3 +787,25 @@ test "run_cli check under PoolTasks reports first failing file deterministically
         }
     }
 }
+
+test "run_cli treats stdout BrokenPipe cleanly and fails CliError on other stdout I/O errors" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+        std.sys.Env.Test.set("PWD", "/proj")
+        std.sys.Fs.make_dir_all("/proj/src")?
+        std.sys.write_text(
+            "/proj/src/bare.blood"
+            "namespace demo\nfn bare_helper(x: u64) -> u64 {\n    x + 1\n}\n"
+        )?
+
+        provide { std.sys.Stdio.BrokenPipe } {
+            assert run_cli(["rules"])? == 0
+            assert run_cli(["explain", "ON101"])? == 0
+            assert run_cli(["check", "/proj"])? == 1
+        }
+
+        provide { std.sys.Stdio.Full } {
+            assert_cli_run_err(["rules"], "failed to write output to stdout")
+            assert_cli_run_err(["check", "/proj"], "failed to write output to stdout")
+        }
+    }
+}

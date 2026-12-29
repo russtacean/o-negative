@@ -92,13 +92,13 @@ priv fn parse_cli_args(args: Vec<str>) -> CliCommand fails { cli.Usage } {
 
 priv fn apply_cli_overrides(move cfg: Config, opts: CheckOptions) -> Config {
     cfg.thresholds.cognitive_complexity = opts.max_complexity ?? cfg.thresholds.cognitive_complexity
-    cfg.allow.append_cloned(opts.allow)
-    cfg.cli_deny.append_cloned(opts.deny)
+    cfg.allow.append_copy(opts.allow)
+    cfg.cli_deny.append_copy(opts.deny)
     cfg
 }
 
 priv fn write_stdout(text: str) needs { std.sys.Stdio } fails { CliError } {
-    std.sys.Stdio.write_out(text) catch {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(text) catch {
         std.sys.IoError { .. } => fail CliError { message: "failed to write output to stdout" }
     }
 }
@@ -275,6 +275,7 @@ priv fn dispatch_cli(
 /// Entry point for the `oneg` CLI binary.
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.sys.Process.ignore_sigpipe()
         dispatch_cli(std.os.args())
     }
 }
