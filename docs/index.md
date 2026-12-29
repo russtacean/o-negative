@@ -1,21 +1,22 @@
 ---
-title: o-negative
+title: Companion linter for Blood
 hide:
   - navigation
   - toc
 ---
 
-<section class="oneg-hero" markdown="1">
+# o-negative
 
+<section class="oneg-hero" markdown="1">
 <img class="oneg-hero-logo" src="assets/logo.svg" alt="" width="200" height="200">
 
 <p class="oneg-hero-title">Blood code that is <span>easier to read and maintain</span>.</p>
 
-<p class="oneg-hero-tagline">A companion linter for <code>blood lint</code>, written in Blood, covering structural complexity, test integrity, zero-RC traps, capability hygiene, and architectural boundaries.</p>
+<p class="oneg-hero-tagline">A companion linter for <code>blood lint</code>, written in Blood, that checks structure, tests, ownership, effects, boundaries, and concurrency.</p>
 
 <div class="oneg-hero-actions" markdown="1">
 [Get started](tutorial/getting-started.md){ .md-button .md-button--primary }
-[Browse the rules](rules.md){ .md-button }
+[Browse the rules](rules/index.md){ .md-button }
 [GitHub](https://github.com/russtacean/o-negative){ .md-button }
 </div>
 
@@ -27,34 +28,34 @@ hide:
 
     ---
 
-    Flag [overly complex functions](rules/ON101.md), [hardcoded `/tmp` paths](rules/ON204.md), [unannotated `str` slices](rules/ON301.md), or [architectural boundary violations](rules/ON501.md). Choose the thresholds and selectors that fit your project.
+    Catch [complex functions](rules/ON101.md), [unannotated `str` slices](rules/ON301.md), [broad `Host` capabilities](rules/ON401.md), [module boundary violations](rules/ON501.md), and [blocking calls inside a lock](rules/ON601.md). Choose the rules and thresholds that fit your project.
 
 -   **Cross-file checks**
 
     ---
 
-    Index every function across the repository for duplicate body detection ([`ON103`](rules/ON103.md)), even when `--diff` restricts reported findings to changed files.
+    Scan the whole repository, tests included, so duplicate detection ([`ON103`](rules/ON103.md)) sees every function — even when `--diff` limits output to changed files.
 
--   **Layered configuration**
-
-    ---
-
-    Discover the nearest `oneg.toml` (or `.oneg.toml`), inherit parent configs with `extend`, configure `[per-file-ignores]` and `[[boundaries]]`, and validate against `oneg.schema.json`.
-
--   **Pure & parallel**
+-   **Project configuration**
 
     ---
 
-    Fan out per-file lexing, parsing, fingerprinting, and rule checks across CPU cores with `std.tasks.par_map_dynamic`, then merge and sort findings deterministically.
+    Set thresholds, rule selectors, `[per-file-ignores]`, and `[[boundaries]]` in `oneg.toml`. Share settings across packages in a workspace with `extend`.
+
+-   **Fast and deterministic**
+
+    ---
+
+    Analyzes `.blood` files in parallel across CPU cores and pairs cleanly with `blood lint`, printing diagnostics in a consistent order for local checks, CI, and JSON tooling.
 
 </div>
 
-For example, checking a repository with an overly complex function in `src/parser.blood`:
+For example, checking `src/cache.blood` where `reload_cache` reads a file while holding a mutex lock:
 
 ```console
 $ oneg check .
-src/parser.blood:42:1: warn[ON101] cognitive_complexity: `parse_stmt` has cognitive complexity 26 (max 20)
-  hint: flatten nested branches with `let ... else` guard clauses or extract the `match` branch at line 58 into a helper
+src/cache.blood:5:22: warn[ON601] blocking_in_lock: blocking call `std.sys.Fs.read_text` inside mutex lock in `reload_cache`
+  hint: release the lock before performing blocking I/O, sleep, or channel waits
 ```
 
 ## Documentation
@@ -73,7 +74,7 @@ src/parser.blood:42:1: warn[ON101] cognitive_complexity: `parse_stmt` has cognit
 
     ---
 
-    Select rules, suppress a finding with a reason, enforce module boundaries, or pair with `blood lint`.
+    Select rules, suppress a report with a reason, enforce module boundaries, or pair with `blood lint`.
 
     [How-to guides →](how-to/index.md)
 
@@ -83,13 +84,13 @@ src/parser.blood:42:1: warn[ON101] cognitive_complexity: `parse_stmt` has cognit
 
     Look up a rule, `oneg.toml` setting, CLI flag, or JSON report field.
 
-    [Rule reference →](rules.md)
+    [Rule reference →](rules/index.md)
 
 -   **Explanation**
 
     ---
 
-    Read how the parallel pipeline, cross-file duplicate indexing, and fail-closed type tracking work.
+    Read how parallel analysis, cross-file duplicate checks, and local type tracking work.
 
     [How it works →](explanation/how-it-works.md)
 

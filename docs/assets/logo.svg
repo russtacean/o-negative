@@ -2,8 +2,8 @@
   <title>o-negative</title>
   <defs>
     <linearGradient id="oneg-ring" x1="0" y1="0" x2="0.85" y2="1">
-      <stop offset="0%" stop-color="#f0545e"/>
-      <stop offset="100%" stop-color="#a61c28"/>
+      <stop offset="0%" stop-color="#f56870"/>
+      <stop offset="100%" stop-color="#dc3542"/>
     </linearGradient>
     <linearGradient id="oneg-minus" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#f56b73"/>

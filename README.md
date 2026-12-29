@@ -11,14 +11,14 @@
 [![Blood 0.0.25+](https://img.shields.io/badge/blood-0.0.25%2B-a61c28?style=flat-square)](package.blood)
 
 o-negative (`oneg`) is a companion linter for `blood lint`, written in Blood. It checks Blood codebases for patterns
-that `blood lint` leaves out, such as [overly complex functions](docs/rules/ON101.md),
-[hardcoded `/tmp` paths in host-FS tests](docs/rules/ON204.md),
-[unannotated `str` slices that silently allocate](docs/rules/ON301.md), and
-[violations of architectural `[[boundaries]]`](docs/rules/ON501.md).
+that the compiler's own linter leaves out — including [complex functions](docs/rules/ON101.md),
+[unannotated `str` slices](docs/rules/ON301.md), [overly broad capabilities](docs/rules/ON401.md),
+[module boundary violations](docs/rules/ON501.md), and [blocking calls inside a lock](docs/rules/ON601.md).
 
-Configure thresholds, rule selectors, per-file ignores, and module boundaries in `oneg.toml`. Run `oneg` over the whole
-repository, including tests, so cross-file duplicate detection ([`ON103`](docs/rules/ON103.md)) sees every function even
-when `--diff` filters reported findings to changed files.
+`oneg` prints diagnostics with actionable hints and never modifies source files. Run it over the whole repository,
+including tests, so cross-file duplicate detection ([`ON103`](docs/rules/ON103.md)) sees every function even when
+`--diff` limits output to changed files. Choose rules, thresholds, per-file ignores, and module boundaries in
+`oneg.toml`.
 
 ## Install
 
@@ -40,7 +40,7 @@ oneg check .
 
 - [Getting started](docs/tutorial/getting-started.md)
 - [How-to guides](docs/how-to/index.md)
-- [Rule reference](docs/rules.md)
+- [Rule reference](docs/rules/index.md)
 - [Configuration](docs/configuration.md)
 - [CLI reference](docs/cli.md)
 - [Changelog](CHANGELOG.md)

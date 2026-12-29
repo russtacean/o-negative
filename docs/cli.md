@@ -20,17 +20,27 @@ Checks one or more `.blood` files or directories. Defaults to `.` when no `PATH`
 | `--strict` | none | off | Exit `1` (and set JSON `"ok": false`) on `advice` findings as well as `warn` |
 | `--config` | `<PATH>` | auto | Load an explicit `oneg.toml`, bypassing upward discovery and user fallback |
 | `--max-complexity` | `<N>` | config | Override `thresholds.cognitive_complexity` for [`ON101`](rules/ON101.md) |
-| `--allow` | `<SPEC>` | none | Silence a rule code, slug, or group (`ON1xx`–`ON5xx`); repeatable |
-| `--deny` | `<SPEC>` | none | Promote a rule code, slug, or group to `warn`; repeatable; overrides config `allow`, `[per-file-ignores]`, and CLI `--allow` |
+| `--allow` | `<SPEC>` | none | Silence a rule code, slug, or group (`ON1xx`–`ON6xx`); repeatable |
+| `--deny` | `<SPEC>` | none | Promote a rule code, slug, or group (`ON1xx`–`ON6xx`) to `warn`; repeatable; overrides config `allow`, `[per-file-ignores]`, and CLI `--allow` |
 
 Value-taking flags accept both `--flag value` and `--flag=value`. Boolean flags (`--json`, `--strict`) reject `=true` or `=false` with exit code `2`.
 
 ### `oneg rules [--json]`
 
-Lists all 21 built-in rules (`ON101`–`ON503`) in canonical code order.
+Lists all 21 built-in rules (`ON101`–`ON602`) in canonical code order.
 
 - Default text output prints fixed-width columns: `code`, `default_severity`, `slug`, and `summary`.
 - `--json` emits a `schema_version: 1` JSON catalog; see [JSON output](#json-output).
+
+```console
+$ oneg rules
+ON101  warn    cognitive_complexity        Function or test exceeds the cognitive complexity threshold
+ON102  warn    deep_nesting                Control-flow nesting depth exceeds the configured threshold
+...
+ON501  warn    boundary_violation          File references a symbol forbidden by an architectural boundary rule
+ON601  warn    blocking_in_lock            Blocking sleep, channel, or I/O call inside a mutex lock
+ON602  warn    blocking_in_defer           Blocking channel or network call inside `defer` or `errdefer`
+```
 
 ### `oneg explain <CODE|SLUG>`
 
@@ -64,9 +74,9 @@ git -C <repo_root> -c core.quotepath=false ls-files --full-name --others --exclu
 
 Any non-zero git exit fails the run with exit code `2`.
 
-## Environment and piping
+## Parallelism and piping
 
-`oneg check` analyzes files concurrently on Blood's `PoolTasks` runtime, defaulting to available CPU cores. Output order and error reporting match single-threaded runs identically, always reporting the first file-read or UTF-8 error in sorted path order. Set `BLOOD_THREADS` to control worker count:
+`oneg check` analyzes files in parallel across available CPU cores. Output order and error reporting are deterministic and match single-threaded runs identically, always reporting the first file-read or UTF-8 error in sorted path order. Set `BLOOD_THREADS` to control worker count:
 
 ```sh
 BLOOD_THREADS=1 oneg check .
@@ -94,6 +104,8 @@ When zero findings remain, stdout is empty. Otherwise, each finding prints one d
 $ oneg check .
 src/parser.blood:142:1: warn[ON101] cognitive_complexity: `parse_expr` has cognitive complexity 24 (max 20)
   hint: flatten nested branches with `let ... else` guard clauses or extract the `match` branch at line 158 into a helper
+src/worker.blood:64:9: warn[ON601] blocking_in_lock: blocking call `std.tasks.sleep` inside mutex lock in `flush_batch`
+  hint: release the lock before performing blocking I/O, sleep, or channel waits
 ```
 
 When `--max-findings <N>` omits findings (`truncated > 0`), `oneg` appends a footer line:
@@ -162,7 +174,7 @@ Top-level fields:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `code` | `string` | Rule code (such as `"ON101"`) |
+| `code` | `string` | Rule code (`"ON101"`–`"ON602"`) |
 | `slug` | `string` | Rule slug (such as `"cognitive_complexity"`) |
 | `severity` | `string` | `"warn"` or `"advice"` |
 | `file` | `string` | Normalized source file path |
@@ -186,12 +198,19 @@ Top-level fields:
       "group": "ON1xx",
       "default_severity": "warn",
       "summary": "Function or test exceeds the cognitive complexity threshold"
+    },
+    {
+      "code": "ON601",
+      "slug": "blocking_in_lock",
+      "group": "ON6xx",
+      "default_severity": "warn",
+      "summary": "Blocking sleep, channel, or I/O call inside a mutex lock"
     }
   ]
 }
 ```
 
-Each entry in `rules` contains `code`, `slug`, `group` (`"ON1xx"`–`"ON5xx"`), `default_severity` (`"warn"` or `"advice"`), and `summary`.
+Each entry in `rules` contains `code`, `slug`, `group` (`"ON1xx"`–`"ON6xx"`), `default_severity` (`"warn"` or `"advice"`), and `summary`.
 
 ## Exit codes
 

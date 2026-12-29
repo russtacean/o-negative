@@ -1,6 +1,6 @@
 # Pair with blood lint
 
-`oneg` checks structural, architectural, and test-hygiene rules that sit alongside the Blood compiler's own checks. See [oneg and blood lint](../explanation/oneg-and-blood-lint.md) for how responsibilities divide between the tools.
+`oneg` complements the Blood compiler's own checks with rules covering structure, tests, ownership, capabilities, module boundaries, and concurrency. See [oneg and blood lint](../explanation/oneg-and-blood-lint.md) for how responsibilities divide between the tools.
 
 ## Recommended command order
 
@@ -14,9 +14,9 @@ oneg check .
 
 1. `blood check` catches syntax, type, ownership, and effect errors.
 2. `blood lint --dead --entry myapp.main` runs type- and ownership-aware lints plus dead-code analysis (reading `blood-lint.json` when present).
-3. `oneg check .` checks structural complexity, duplication, architectural boundaries, suppression hygiene, zero-RC patterns, and concurrency safety.
+3. `oneg check .` checks structure and control flow, suppressions and tests, ownership and visibility, effects and capabilities, module boundaries, and concurrency.
 
-Use the package's entry point from `package.blood` for `--entry`. On `oneg` itself, the command is `blood lint --dead --entry oneg.main`.
+Replace `myapp.main` with your package's entry point from `package.blood`.
 
 ## CI and pull request gating
 
@@ -46,7 +46,7 @@ Findings are sorted with `warn` before `advice` before `--max-findings` truncate
 
 ## Tuning concurrency
 
-`oneg check` analyzes files in parallel across available CPU cores using Blood's `PoolTasks` runtime. Output order and error reporting are deterministic regardless of thread count.
+`oneg check` analyzes files in parallel across available CPU cores. Output order and error reporting are deterministic regardless of thread count.
 
 Set `BLOOD_THREADS` to cap worker concurrency on shared CI runners or force single-threaded execution:
 

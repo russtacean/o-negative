@@ -1,4 +1,4 @@
-// Interactive rule-table filters for docs/rules.md with URL query sync and "/" keyboard shortcut.
+// Interactive rule-table filters for docs/rules/index.md with URL query sync and "/" keyboard shortcut.
 // Compatible with Material for MkDocs navigation.instant (document$) and standard full-page loads.
 
 const RULE_FILTERS = ["q", "group", "severity", "scope"];
@@ -71,6 +71,32 @@ function setupRulesTable(table) {
   for (const control of [search, group, severity, scope]) {
     control.addEventListener("input", apply);
     control.addEventListener("change", apply);
+  }
+
+  const tbody = table.tBodies[0];
+  if (tbody) {
+    tbody.addEventListener("click", (event) => {
+      if (event.defaultPrevented || event.button !== 0 || event.shiftKey || event.altKey) {
+        return;
+      }
+      const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+      if (!target || target.closest("a")) {
+        return;
+      }
+      const row = target.closest("tr.rule-row");
+      if (!row || window.getSelection()?.toString()) {
+        return;
+      }
+      const link = row.querySelector("td.rule-code a");
+      if (!link) {
+        return;
+      }
+      if (event.metaKey || event.ctrlKey) {
+        window.open(link.href, "_blank", "noopener");
+        return;
+      }
+      link.click();
+    });
   }
 
   if (search.value || group.value || severity.value || scope.value) {

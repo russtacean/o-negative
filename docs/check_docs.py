@@ -46,6 +46,10 @@ _LAZY_STUB_RE: Final[re.Pattern[str]] = re.compile(r"^\s*\.\.\.\s*$", re.MULTILI
 _CASE_TAG_START_RE: Final[re.Pattern[str]] = re.compile(r"^[ \t]*<(details|div)\b", re.IGNORECASE)
 _SUMMARY_RE: Final[re.Pattern[str]] = re.compile(r"<summary\b[^>]*>(.*?)</summary>", re.IGNORECASE | re.DOTALL)
 _HTML_TAG_RE: Final[re.Pattern[str]] = re.compile(r"<[^>]+>")
+_RULES_TABLE_BLOCK_RE: Final[re.Pattern[str]] = re.compile(
+    r"<!-- RULES_TABLE_START -->\n?(.*?)\n?<!-- RULES_TABLE_END -->",
+    re.DOTALL,
+)
 
 
 @dataclass(frozen=True)
@@ -225,6 +229,43 @@ def _check_rule_pages(rules: list[RuleEntry]) -> list[str]:
     if not errors:
         print(f"ok: rule pages ({len(rules)} files verified)")
     return errors
+
+
+def _expected_static_rules_table(rules: list[RuleEntry]) -> str:
+    rows = [
+        "| Code | Name | Group | Checks | Default | Cross-file |",
+        "| --- | --- | --- | --- | --- | :---: |",
+    ]
+    for rule in rules:
+        summary = rule["summary"].replace("|", r"\|")
+        scope = "✓" if rule["cross_file"] else "—"
+        rows.append(
+            f"| [{rule['code']}]({rule['code']}.md) | `{rule['slug']}` | `{rule['group']}` "
+            f"| {summary} | {rule['default_severity']} | {scope} |"
+        )
+    return "\n".join(rows)
+
+
+def _check_rules_index(rules: list[RuleEntry]) -> list[str]:
+    index_path = DOCS_DIR / "rules" / "index.md"
+    if not index_path.is_file():
+        return ["missing rules index page: docs/rules/index.md"]
+
+    text = index_path.read_text(encoding="utf-8")
+    match = _RULES_TABLE_BLOCK_RE.search(text)
+    if match is None:
+        return ["docs/rules/index.md: missing <!-- RULES_TABLE_START -->...<!-- RULES_TABLE_END --> block"]
+
+    actual = match.group(1).strip()
+    expected = _expected_static_rules_table(rules).strip()
+    if actual != expected:
+        return [
+            "docs/rules/index.md: static rules table between <!-- RULES_TABLE_START --> and "
+            "<!-- RULES_TABLE_END --> is out of sync with src/diagnostic.blood"
+        ]
+
+    print(f"ok: rules index (docs/rules/index.md static table matches {len(rules)} rules)")
+    return []
 
 
 def _check_single_rule_page(path: Path) -> list[str]:
@@ -880,6 +921,7 @@ def main() -> int:
     errors: list[str] = []
     errors.extend(_check_binary_parity(rules, binary, required=args.binary is not None))
     errors.extend(_check_rule_pages(rules))
+    errors.extend(_check_rules_index(rules))
     validator, schema_errors = _load_and_check_schema(rules)
     errors.extend(schema_errors)
     if validator is not None:

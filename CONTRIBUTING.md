@@ -10,10 +10,10 @@ o-negative (`oneg`) is a standalone Blood binary declared in [package.blood](pac
   - `src/config/` — `oneg.toml` discovery, `extend` inheritance, strict validation, and glob matching.
   - `src/engine/` — directory discovery (`walk.blood`), parallel pipeline (`pipeline.blood`), inline suppressions (`suppress.blood`), and text/JSON reporting (`report.blood`).
   - `src/rules/` — rule implementations grouped by concern (`complexity`, `duplicates`, `matchable_if`, `matchable_or`, `tmp_paths`, `verify_calls`, `ownership`, `effects`, `boundaries`, `concurrency`).
-  - `src/diagnostic.blood` — canonical rule registry (`RuleId`, `RuleGroup`, `RuleMeta`, summaries, rationales, and examples).
+  - `src/diagnostic.blood` — canonical rule registry (`RuleId` `ON101`–`ON602`, `RuleGroup` `ON1xx`–`ON6xx`, `RuleMeta`, summaries, rationales, and examples).
   - `src/main.blood` — CLI argument parsing (`@derive(cli.Command)`), parallel execution, and exit-code dispatch.
 - `docs/` and [mkdocs.yml](mkdocs.yml) hold the [Material for MkDocs](https://squidfunk.github.io/mkdocs-material/) documentation site structured around Diátaxis (`tutorial/`, `how-to/`, `explanation/`, reference pages, and per-rule Markdown pages in `docs/rules/`).
-- `oneg.schema.json` is the Draft-07 JSON Schema for `oneg.toml`.
+- `oneg.schema.json` is the Draft-07 JSON Schema for `oneg.toml` (6 rule groups and 48 `RuleSelector` values: 6 groups, 21 codes, and 21 slugs).
 
 ## How a run works
 
@@ -84,8 +84,8 @@ blood build --release -o ./oneg
 2. Implement the check in the matching module under `src/rules/` (or add a new file in `src/rules/`). Keep rule modules pure and I/O-free so `oneg.toml`'s `[[boundaries]]` stay green.
 3. Wire the rule entry point into `run_file_rules()` in [src/engine/pipeline.blood](src/engine/pipeline.blood) (or into `finalize_analyzed_files()` if the rule is cross-file).
 4. Add positive, negative, and edge-case tests in the rule's sibling `*_tests.blood` file, and update [src/diagnostic_tests.blood](src/diagnostic_tests.blood) if rule counts or lookup assertions change.
-5. Add a rule reference page at `docs/rules/<CODE>.md` containing `## Why is this bad?`, `## Example` (with a standalone `Use instead:` divider), and `## What it does`, and add it to `nav` in [mkdocs.yml](mkdocs.yml).
-6. Add the new rule code and slug to `definitions.RuleSelector.enum` in [oneg.schema.json](oneg.schema.json).
+5. Add a rule reference page at `docs/rules/<CODE>.md` containing `## Why is this bad?`, `## Example` (with a standalone `Use instead:` divider), and `## What it does`, and add it under the matching rule group (`ON1xx`–`ON6xx`: Structure & control flow, Suppressions & tests, Ownership & visibility, Effects & capabilities, Boundaries, Concurrency) in [mkdocs.yml](mkdocs.yml).
+6. Add the new rule code and slug (and group if new) to `definitions.RuleSelector.enum` in [oneg.schema.json](oneg.schema.json) (currently 48 values: 6 groups, 21 codes, and 21 slugs).
 7. Record the new rule in [CHANGELOG.md](CHANGELOG.md).
 
 ## Tests
@@ -98,7 +98,7 @@ Most of the suite runs purely in memory without touching the host filesystem or 
 
 ## Documentation & schema
 
-[docs/rules_data.py](docs/rules_data.py) parses [src/diagnostic.blood](src/diagnostic.blood) directly so MkDocs can build the site without compiling Blood. [docs/hooks.py](docs/hooks.py) registers a custom Pygments `BloodLexer`, renders the interactive rules table on `docs/rules.md`, enriches `docs/rules/ON*.md` in memory with pill badges and Flagged/Preferred cards, includes `CHANGELOG.md`, and emits `site/llms.txt`.
+[docs/rules_data.py](docs/rules_data.py) parses [src/diagnostic.blood](src/diagnostic.blood) directly so MkDocs can build the site without compiling Blood. [docs/hooks.py](docs/hooks.py) registers a custom Pygments `BloodLexer`, renders the interactive rules table on `docs/rules/index.md`, enriches `docs/rules/ON*.md` in memory with pill badges and Flagged/Preferred cards, includes `CHANGELOG.md`, and emits `site/llms.txt`.
 
 Build the static site in strict mode or preview it locally with live reload:
 

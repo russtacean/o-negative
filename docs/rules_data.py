@@ -11,11 +11,12 @@ from typing import Final, TypedDict
 _ROOT: Final[Path] = Path(__file__).resolve().parents[1]
 
 GROUPS: Final[dict[str, tuple[str, str]]] = {
-    "ON1xx": ("Structural rot", "Structural rot"),
-    "ON2xx": ("Anti-gaming & test integrity", "Anti-gaming & tests"),
-    "ON3xx": ("Zero-RC & visibility traps", "Zero-RC & visibility"),
-    "ON4xx": ("Effect & capability hygiene", "Effects & capabilities"),
-    "ON5xx": ("Boundaries & concurrency", "Boundaries & concurrency"),
+    "ON1xx": ("Structure & control flow", "Structure & control flow"),
+    "ON2xx": ("Suppressions & tests", "Suppressions & tests"),
+    "ON3xx": ("Ownership & visibility", "Ownership & visibility"),
+    "ON4xx": ("Effects & capabilities", "Effects & capabilities"),
+    "ON5xx": ("Boundaries", "Boundaries"),
+    "ON6xx": ("Concurrency", "Concurrency"),
 }
 
 _CROSS_FILE_RULES: Final[frozenset[str]] = frozenset({"ON103"})

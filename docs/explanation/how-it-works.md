@@ -1,173 +1,164 @@
 # How oneg works
 
-`oneg` runs a parallel streaming pipeline over `.blood` files, keeps only compact per-file summaries in memory across the project, and merges cross-file results deterministically at the end.
+Most `oneg` rules inspect a single `.blood` file on its own, while duplicate-body detection compares functions across every file in the run. Understanding how files are discovered, analyzed, and matched explains why findings appear where they do—and why `oneg` stays quiet when a type cannot be established locally.
 
-## Parallel streaming pipeline
+## How a run works
 
 ```mermaid
 flowchart LR
-    walk["walk.Walk<br/>(sorted .blood paths)"] --> fan["par_map_dynamic on PoolTasks<br/>(chunk 4 if >= 256 files, else 1)"]
-    fan --> worker["Per file: read UTF-8,<br/>lex + parse FileAst,<br/>ON103 fingerprints + rules"]
-    worker --> drop["Drop FileAst immediately;<br/>keep compact AnalyzedFile"]
-    drop --> merge["Sequential unwrap,<br/>ON103 cross-file merge,<br/>policy + suppressions + sort"]
-    merge --> out["Text or JSON report"]
+    discover["Discover files"] --> analyze["Analyze files<br/>in parallel"]
+    analyze --> dups["Match cross-file<br/>duplicates"]
+    dups --> policy["Apply config &<br/>suppressions"]
+    policy --> report["Sort & report"]
     classDef blue fill:#9cc0e3,stroke:#1f4f7d,color:#062d59
     classDef yellow fill:#f2d27a,stroke:#6b5410,color:#062d59
     classDef teal fill:#8ccbc3,stroke:#145c55,color:#072b28
     classDef green fill:#93cfa9,stroke:#1d5e3a,color:#0b2e1a
-    class walk blue
-    class fan yellow
-    class worker,drop teal
-    class merge,out green
+    class discover blue
+    class analyze yellow
+    class dups teal
+    class policy,report green
 ```
 
-Each run executes four stages:
+Each `oneg check` run executes five stages:
 
-1. File discovery walks the target paths, prunes ignored subtrees, filters against `[files].exclude`, and sorts the normalized `.blood` paths.
-2. When `--diff <REF>` is set, `oneg` resolves the set of changed and untracked files via git before analysis begins.
-3. `std.tasks.par_map_dynamic` fans file analysis across Blood's `PoolTasks` worker pool with chunk length `4` for runs of 256 or more files and `1` for smaller runs. Each worker reads a file, builds `FileAst`, extracts [`ON103`](../rules/ON103.md) fingerprints, runs suppression parsing and all per-file rule packs (skipped for unchanged files under `--diff`), and immediately drops `FileAst` before returning a small `AnalyzedFile`.
-4. The main thread unwraps results in sorted path order, merges `ON103` fingerprints across all files, applies configuration policy, evaluates inline suppressions, applies post-suppression policy to [`ON203`](../rules/ON203.md), and sorts all remaining findings into a total order before formatting.
+1. **Discover files.** `oneg` walks the target paths, skips ignored and excluded directories, filters `.blood` files against `[files].exclude`, and sorts the normalized paths. When `--diff <REF>` is set, it also queries git for modified and untracked files.
+2. **Analyze files in parallel.** Workers read and parse `.blood` files concurrently across available CPU cores (or the thread count set in `BLOOD_THREADS`). Each file is checked against single-file rules and indexed for cross-file duplicate detection, then its syntax tree is released immediately so memory stays bounded on large repositories.
+3. **Match cross-file duplicates.** Per-file function fingerprints are combined in sorted path order to find duplicated logic across the run ([`ON103`](../rules/ON103.md)).
+4. **Apply config and suppressions.** Policy from `oneg.toml` and CLI flags (`--allow`, `--deny`) filters or promotes findings before inline `// oneg: allow` and `// oneg: allow-file` directives are matched. Unmatched inline directives produce [`ON203`](../rules/ON203.md), which is then filtered through the same config policy.
+5. **Sort and report.** Remaining findings are sorted into a total order (warnings before advice, then by file path, span, rule code, and message) and formatted as text or JSON.
 
-Because `par_map_dynamic` preserves input slot order and every cross-file merge and error check happens sequentially on that ordered slice, output and error reporting are identical under `PoolTasks`, `BLOOD_THREADS=1`, and `Tasks.Deterministic`. Dropping each `FileAst` inside the worker bounds peak memory to the active workers plus the retained `AnalyzedFile` summaries.
+Because cross-file matching and error checks always consume per-file results in sorted path order, output and error reporting are deterministic regardless of CPU core count or `BLOOD_THREADS`.
 
 ## Cross-file rules
 
-[`ON103`](../rules/ON103.md) (`duplicate_function_body`) is `oneg`'s cross-file rule. Every eligible function body in the run is normalized into a token fingerprint, grouped across files in deterministic order, and reported whenever two or more functions share the same key.
+[`ON103`](../rules/ON103.md) (`duplicate_function_body`) is `oneg`'s cross-file rule. Editing a function in one file can create or resolve a finding in another, so checking the full repository gives the complete picture.
 
-### Eligibility
+### Which functions are compared
 
-A function body is indexed only if it passes four filters:
+A function body is indexed for duplicate detection only when it clears four size and signal filters:
 
-- Raw body token count is at least `thresholds.duplicate_tokens` (default `40`).
-- Body spans at least `5` lines (or `6` lines for `@export` and `@c_fn` functions).
-- Body is not a pure struct literal without logic operators or control-flow keywords (filtering out constant tables and palettes).
-- Body contains at least `20` semantic tokens (excluding punctuation, literals, and struct literal field names) making up at least `50%` of its non-punctuation tokens.
+- Its raw body has at least `thresholds.duplicate_tokens` tokens (default `40`).
+- Its body spans at least `5` lines (or `6` lines for `@export` and `@c_fn` functions).
+- It is not a single plain struct literal with no operators or control flow, which excludes constant tables and configuration palettes.
+- At least `20` tokens are structural code (excluding punctuation, literals, and struct field names), making up at least half of its non-punctuation tokens.
 
-### Normalization
+### What matches and what stays distinct
 
-Normalization alpha-renames local identifiers and non-pattern literals while keeping structure and calls intact:
+Before comparing two functions, `oneg` normalizes away local naming differences and expression constants while keeping control flow, calls, and types intact:
 
-| Token category | Treatment |
+| Category | How `ON103` treats it |
 | --- | --- |
-| Local variables and parameters | Alpha-renamed in order of first appearance (`$$id0`, `$$id1`, …) |
-| Literals outside `match` patterns and array repeat lengths | Replaced by `$$INT`, `$$FLT`, `$$STR`, or `$$CHR` |
-| Expression keywords (`if`, `match`, `for`, `let`, `try`, `defer`, `provide`, …) | Preserved verbatim |
-| Primitive types (`u8`–`u64`, `i8`–`i64`, `f32`, `f64`, `bool`, `str`, `view`) | Preserved verbatim |
-| Uppercase-initial names (types, variants, constants, services) | Preserved verbatim |
-| Dotted member or method names (preceded by `.`) | Preserved verbatim |
-| Free-function call targets (`f(...)`, `f<...>(...)`) | Preserved verbatim |
-| Struct literal field names (`field:` inside `{ ... }`) | Preserved verbatim |
-| Literals inside `match` patterns and array repeat lengths (`[0; N]`) | Preserved verbatim |
-| Operators and punctuation | Preserved verbatim |
+| Local variables and parameters | Matched structurally by position of first appearance, regardless of spelling |
+| Literals in ordinary expressions | Matched by literal kind (integer, float, string, or char), regardless of value |
+| Parameter count and `simd<...>` types | Kept distinct so functions with different arities or SIMD lane widths never collide |
+| Free-function calls and dotted methods or fields | Kept distinct verbatim (`clamp(...)` does not match `scale(...)`) |
+| Types, variants, constants, and services | Kept distinct verbatim: primitive types and Uppercase-initial names (types, variants, constants, services) |
+| Keywords, operators, and punctuation | Kept distinct verbatim |
+| Struct literal field names (`field: value`) | Kept distinct verbatim |
+| Literals in `match` patterns and array repeat lengths (`[0; N]`) | Kept distinct verbatim |
 
-For example, these two functions live in different modules with renamed parameters, renamed locals, and different numeric constants:
+For example, these two functions live in different modules, rename every parameter and local variable, and use different numeric constants:
 
-```blood title="src/billing/tax.blood"
-namespace billing.tax
+```blood title="src/http/retry.blood"
+namespace http.retry
 
-pub fn compute_tax(amount: u64, tier: u64) -> u64 {
-    let base: u64 = clamp(amount, 10, 500)
-    if base == 0 {
+pub fn retry_delay_ms(attempt: u64, priority: u64) -> u64 {
+    let bounded: u64 = clamp(attempt, 1, 8)
+    if bounded == 0 {
         return 0
     }
-    let scaled: u64 = base + 5
+    let wait_ms: u64 = bounded * 100
+    match priority {
+        0 => wait_ms
+        1 => wait_ms + 250
+        other => wait_ms + other
+    }
+}
+```
+
+```blood title="src/jobs/backoff.blood"
+namespace jobs.backoff
+
+pub fn backoff_delay_ms(retries: u64, tier: u64) -> u64 {
+    let capped: u64 = clamp(retries, 1, 12)
+    if capped == 0 {
+        return 0
+    }
+    let delay: u64 = capped * 250
     match tier {
-        0 => scaled
-        1 => scaled + 25
-        other => scaled + other
+        0 => delay
+        1 => delay + 500
+        level => delay + level
     }
 }
 ```
 
-```blood title="src/shipping/fee.blood"
-namespace shipping.fee
+`ON103` reports both functions as duplicates: they have the same arity, call the same `clamp` helper, preserve the same `u64` types and `match` arm patterns (`0` and `1`), and follow the exact same control flow. Changing `clamp` to another function, changing the `1` match arm to `2`, or adding a third parameter makes them distinct.
 
-pub fn compute_fee(weight: u64, zone: u64) -> u64 {
-    let raw: u64 = clamp(weight, 1, 999)
-    if raw == 0 {
-        return 0
-    }
-    let adjusted: u64 = raw + 9
-    match zone {
-        0 => adjusted
-        1 => adjusted + 75
-        extra => adjusted + extra
-    }
-}
-```
+### Test scoping and `--diff` mode
 
-Both produce the exact same fingerprint key:
+Functions in `*_tests.blood` files are scoped to their containing directory. Duplicated helpers in the same test directory are still reported, while test files in separate packages never collide with each other or with production code.
 
-```text
-params=2|let $$id0 : u64 = clamp ( $$id1 , $$INT , $$INT ) if $$id0 == $$INT { return $$INT } let $$id2 : u64 = $$id0 + $$INT match $$id3 { 0 => $$id2 1 => $$id2 + $$INT $$id4 => $$id2 + $$id4 }
-```
+Under `oneg check --diff <REF>`, unchanged files skip single-file rules but are still indexed for `ON103`. Adding or editing a function that duplicates an unchanged function elsewhere in the repository is still caught, while findings on unchanged files are omitted.
 
-Notice what the normalizer keeps vs. canonicalizes:
-
-- `clamp` (free-function call target), `u64` (primitive type), keywords (`let`, `if`, `return`, `match`), and the `0` and `1` literals inside `match` patterns stay verbatim.
-- Local and parameter names (`base`/`raw` -> `$$id0`, `amount`/`weight` -> `$$id1`, `scaled`/`adjusted` -> `$$id2`, `tier`/`zone` -> `$$id3`, `other`/`extra` -> `$$id4`) and expression literals (`10`/`1`, `500`/`999`, `0`, `5`/`9`, `25`/`75` -> `$$INT`) collapse to canonical placeholders.
-
-### Scoping and `--diff`
-
-The full lookup key combines the normalized body with the parameter count (`params=N`) and any `simd<...>` parameter or return type annotations so distinct SIMD lane specializations do not collide.
-
-Files whose path ends in `_tests.blood` prepend `testdir=<parent_dir>|` to their key. Test helpers in separate packages or directories do not collide with each other or with production functions, while duplicated helpers in the same test directory still report.
-
-Under `--diff <REF>`, unchanged files are marked `include: false`: workers skip per-file rule packs on them but still run `extract_file_fingerprints`. A new or edited function that copies an unchanged function elsewhere in the repository is still caught by `ON103`, while findings on unchanged files are omitted.
+!!! note
+    `ON103` only compares files included in the current run. Run `oneg check .` across the repository rather than on a single subdirectory when checking for cross-package duplicates.
 
 ## Local type tracking
 
-`collect_local_types` builds an intra-function map from local variable names to one of seven `KnownType` values:
+Because `oneg` runs before type checking, rules that depend on a variable's type infer a small set of types locally inside each function or test body: `str`, `view str`, `Bytes`, `Vec`, `Map` (including `OrderedMap` and `SecureMap`), and `Set`.
 
-`Str`, `ViewStr`, `Bytes`, `Vec`, `Map`, `Set`, and `Unknown`.
+`oneg` learns these types from four local sources:
 
-Types come from four local sources inside a function or test body:
+1. **Parameter annotations** such as `raw: str`, `slice: view str`, `buf: std.bytes.Bytes`, `items: Vec<str>`, `index: Map<str, u64>`, or `seen: Set<str>`.
+2. **Explicit `let` annotations** matching the same types (for example, `let out: Bytes = ...`).
+3. **String literals** (`"..."`, raw strings, and multiline strings infer `str`; byte literals `b"..."` remain unknown).
+4. **Recognized constructors and string-returning calls**: `Bytes.{new,with_capacity,zeroed}`, `Vec.{new,with_capacity}`, `Map.new`, `OrderedMap.new`, `SecureMap.new`, and `Set.new` (with optional `std.` prefixes and trailing `?`), plus method chains ending in `.read_text(...)` or zero-argument `.to_str()` / `.trim()` (with optional `?`, excluding chains starting with `try` or containing arithmetic, comparison, boolean, or `is` operators).
 
-1. Parameter type annotations (`str`, `view str`, `Bytes` / `std.bytes.Bytes`, `Vec<...>` / `std.Vec<...>`, `Map` / `OrderedMap` / `SecureMap` and `std.*` forms, `Set<...>` / `std.Set<...>`).
-2. Explicit `let name: Type = ...` annotations matching the same types.
-3. Unannotated non-byte string literals (`"..."`, raw strings, multiline strings -> `Str`; `b"..."` stays `Unknown`).
-4. Recognized constructors (`Bytes.{new,with_capacity,zeroed}`, `Vec.{new,with_capacity}`, `Map.new`, `OrderedMap.new`, `SecureMap.new`, `Set.new` and `std.*` forms, with optional `?`) and string-returning method chains ending in `.read_text(...)` or zero-argument `.to_str()` / `.trim()` (with optional `?`, excluding chains starting with `try` or containing binary/comparison/`is` operators).
+### Staying conservative on uncertain bindings
 
-Shadowing and opaque bindings fail closed by poisoning the variable name to `Unknown`:
+Whenever a variable's type cannot be established unambiguously inside the enclosing body, `oneg` treats it as unknown and lets type-sensitive rules skip it rather than risk a false positive. A local becomes unknown when:
 
-- Rebinding the same name with a different `KnownType` sets it to `Unknown`.
-- Destructuring `let` patterns (`let (a, b) = ...`, `let Foo { x, .. } = ...`) poison bound identifiers to `Unknown`.
-- `for x in ...` loop variables, `loop (x = ...)` binders, `is Variant(x)` pattern captures, and closure parameters (`{ x => ... }`) poison those names to `Unknown`.
+- It is rebound later in the same body with a different type.
+- It comes from a destructuring `let` pattern (`let (a, b) = ...`, `let Entry { key, .. } = ...`).
+- It is bound by a `for` loop, `loop (...)` initializer, `is Variant(x)` pattern capture, or closure parameter (`{ x => ... }`).
+- It holds the unannotated result of an ordinary function or method call.
 
-In the function below, the first four locals retain precise `KnownType` entries while the shadowed, destructured, and loop-bound names fail closed to `Unknown`:
+In the example below, the first three bindings have locally tracked types, while the shadowed, destructured, and loop-bound names stay unknown:
 
-```blood title="src/inspect.blood"
-namespace demo.inspect
+```blood title="src/headers.blood"
+namespace http.headers
 
-priv fn inspect(header: str, pair: (str, u64), items: Vec<str>) {
-    let prefix = "X-"           // Str (string literal)
-    let trimmed = header.trim() // Str (zero-arg .trim() chain)
-    let buf = Bytes.new()       // Bytes (recognized constructor)
+priv fn parse_header(raw: str, entry: (str, u64), values: Vec<str>) {
+    let prefix = "X-"                   // tracked as str (string literal)
+    let trimmed = raw.trim()            // tracked as str (zero-arg .trim())
+    let out = std.bytes.Bytes.new()     // tracked as Bytes (constructor)
 
     let tag = "v1"
-    let tag = 42                // Unknown (rebound with conflicting type)
-    let (first, _) = pair       // Unknown (destructuring let pattern)
-    for item in items {         // Unknown (for-loop binder)
-        let _ = item
+    let tag: u64 = 42                   // unknown: rebound with a different type
+    let (name, _) = entry               // unknown: destructuring pattern
+    for val in values {                 // unknown: loop variable
+        let _ = val
     }
 }
 ```
 
-Four rules consult `LocalTypes`:
+Four rules consult local type tracking:
 
-| Rule | How it uses `LocalTypes` |
+| Rule | How it uses local types |
 | --- | --- |
-| [`ON301`](../rules/ON301.md) | Fires on `let x = base[a..b]` only when `base` is `Str` or `ViewStr` |
-| [`ON302`](../rules/ON302.md) | Skips `.contains(...)`, `.remove(...)`, etc. when receiver is `Str`, `ViewStr`, `Bytes`, or (`Vec` for `.remove`) |
-| [`ON303`](../rules/ON303.md) | Fires on `x.clear()` only when `x` is `Str` (always fires on explicit `std.text.clear(...)`) |
-| [`ON501`](../rules/ON501.md) | Ignores dotted chains whose root name is present in the enclosing body's `LocalTypes` map (even if `Unknown`) |
+| [`ON301`](../rules/ON301.md) | Reports an unannotated `let x = s[a..b]` slice only when `s` is known to be `str` or `view str` |
+| [`ON302`](../rules/ON302.md) | Skips key-borrowing checks on receivers known to be `str`, `view str`, or `Bytes`, and skips `.remove(...)` on `Vec` |
+| [`ON303`](../rules/ON303.md) | Reports `s.clear()` only when `s` is known to be `str` (always reports explicit `std.text.clear(...)`) |
+| [`ON501`](../rules/ON501.md) | Ignores dotted chains whose leading name is a bound local or parameter in the enclosing body |
 
-## Safe walker subtree pruning
+## Excluded directories
 
-Directory discovery uses Blood's `walk` package with `enter_git = false` and always appends `.git/` and `.blood/` to `walk.Options.excludes`. Relative path segment checks only inspect segments beneath the walked root, so a repository checked out inside an ancestor `.blood/` directory is still scanned normally.
+During file discovery, `oneg` always skips `.git/` and `.blood/` directories beneath the scanned root without descending into them. Only path segments inside the walked root are checked, so checking out a repository inside an ancestor `.blood/` directory still scans normally.
 
-To avoid descending into excluded trees such as `vendor/` or generated output directories, `push_safe_walk_excludes` promotes safe directory-only globs from `[files].exclude` directly into `walk.Options.excludes`:
+Directory-only patterns in `[files].exclude` skip matching subtrees directly during traversal rather than visiting every file inside them:
 
-- Unanchored subtree globs of the form `**/dir/**` (where `dir` is a single literal segment containing no glob metacharacters `/ * ? [ ] { } ! \` and is not `.` or `..`) become `dir/`, pruning matching directories at any depth.
-- Anchored subtree globs of the form `prefix/**` or `./prefix/**` (literal slash-separated segments ending in `/**`) become `/prefix/`, but only when `oneg check` walks a single directory root that matches `oneg.toml`'s directory (resolved via `PWD` when relative), or `.` when no project config is loaded. Walking a subdirectory or multiple roots disables anchored pruning so nested directories with the same name are never over-pruned.
-- All other patterns (such as `*.gen.blood`, `**/a/b/**`, or `foo/*/bar/**`) remain per-file filters checked on each discovered `.blood` file.
+- **Unanchored subtree globs** of the form `**/dir/**` (where `dir` is a single literal directory name such as `**/vendor/**`) skip `dir/` at any depth.
+- **Root-relative subtree globs** of the form `dir/**` or `a/b/**` (such as `gen/**` or `third_party/generated/**`) skip that subtree when `oneg check` walks the single root directory matching `oneg.toml` (or `.` when no project config is loaded). When you check a subdirectory or pass multiple roots, `oneg` falls back to per-file glob matching so identically named nested directories are never skipped accidentally.
+- **All other patterns** (such as `*_gen.blood` or `pkg/*/generated/**`) are checked individually against each discovered `.blood` file.

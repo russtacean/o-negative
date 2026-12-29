@@ -2,11 +2,11 @@
 
 `oneg` reads its settings from `oneg.toml` (or `.oneg.toml`). See [Design principles](explanation/design-principles.md) for why settings live outside `package.blood` and `workspace.blood`.
 
-For task-oriented setup, see [Select rules](how-to/select-rules.md), [Suppress a report](how-to/suppress-a-report.md), and [Architectural boundaries](how-to/boundaries.md).
+For task-oriented recipes, see [Select rules](how-to/select-rules.md), [Suppress a report](how-to/suppress-a-report.md), and [Enforce boundaries](how-to/boundaries.md).
 
 ## Discovery and precedence
 
-When `oneg check` starts, it resolves one effective configuration for the run and then applies command-line overrides on top:
+When `oneg check` starts, it resolves one effective configuration for the run and applies command-line overrides on top:
 
 ```mermaid
 flowchart TD
@@ -15,7 +15,7 @@ flowchart TD
     cfg -->|no| walk{"Walk up for oneg.toml<br/>or .oneg.toml?<br/>(stop after workspace.blood / .git)"}
     walk -->|found| project["Load file and<br/>extend chain (max depth 8)"]
     walk -->|none| home{"~/.config/oneg/oneg.toml<br/>exists?"}
-    home -->|yes| user["Load user file and<br/>extend chain (no root_dir)"]
+    home -->|yes| user["Load user file and<br/>extend chain"]
     home -->|no| defaults["Built-in defaults"]
     explicit --> cli["Apply CLI overrides<br/>(--max-complexity, --allow, --deny)"]
     project --> cli
@@ -31,12 +31,12 @@ flowchart TD
 
 Details of each step:
 
-- Starting directory: with no positional paths, discovery starts at `.`. If the first path is a file, discovery starts at its parent directory; if it is a directory, discovery starts at that directory. Relative starting directories are resolved against `PWD` before walking upward.
-- Upward search: in each directory, `oneg` checks `oneg.toml` first and `.oneg.toml` second (`oneg.toml` wins if both exist). Search stops after checking a directory that contains `workspace.blood` or `.git`, or at the filesystem root. A workspace-root config is therefore loaded, while configs outside the repository boundary are ignored.
-- Explicit `--config <PATH>`: bypasses upward search and the user fallback, loading `<PATH>` directly and resolving any `extend` chain declared inside it. Path globs in `[files]`, `[per-file-ignores]`, and `[[boundaries]]` match relative to `<PATH>`'s parent directory.
-- User fallback: when upward search finds no project config and `HOME` is set and non-empty, `oneg` loads `$HOME/.config/oneg/oneg.toml` if it exists (including any `extend` chain). When loaded as a fallback, `root_dir` stays unset so relative globs match against the linted file paths directly rather than against `~/.config/oneg`.
-- Built-in defaults: `cognitive_complexity = 20`, `nesting_depth = 5`, `duplicate_tokens = 40`, and empty rule, exclude, per-file-ignore, and boundary lists.
-- CLI overrides: `--max-complexity` overrides `thresholds.cognitive_complexity`, `--allow` appends to `allow`, and `--deny` appends to a separate CLI-deny list that overrides all allow lists.
+- **Starting directory:** with no positional paths, discovery starts at `.`. If the first path is a file, discovery starts at its parent directory; if it is a directory, discovery starts there. Relative starting directories are resolved against the current working directory (`PWD`) before walking upward.
+- **Upward search:** in each directory, `oneg` checks `oneg.toml` first and `.oneg.toml` second (`oneg.toml` wins if both exist). Search stops after checking a directory that contains `workspace.blood` or `.git`, or at the filesystem root. A workspace-root config is therefore loaded, while configs outside the repository boundary are ignored.
+- **Explicit `--config <PATH>`:** bypasses upward search and the user fallback, loading `<PATH>` directly and resolving any `extend` chain inside it. Path globs in `[files]`, `[per-file-ignores]`, and `[[boundaries]]` match relative to `<PATH>`'s parent directory.
+- **User fallback:** when upward search finds no project config and `HOME` is set and non-empty, `oneg` loads `$HOME/.config/oneg/oneg.toml` if it exists (including any `extend` chain). When loaded as a fallback, relative globs match against the linted file paths directly rather than relative to `~/.config/oneg`.
+- **Built-in defaults:** `cognitive_complexity = 20`, `nesting_depth = 5`, `duplicate_tokens = 40`, and empty rule, exclude, per-file-ignore, and boundary lists.
+- **CLI overrides:** `--max-complexity` overrides `thresholds.cognitive_complexity`, `--allow` appends to `allow`, and `--deny` overrides all allow lists and `[per-file-ignores]`.
 
 ## Full example
 
@@ -60,7 +60,7 @@ extend_exclude = []
 
 [per-file-ignores]
 "*_tests.blood" = ["ON304"]
-"pkg/generated/*.blood" = ["ON1xx"]
+"src/generated/*.blood" = ["ON1xx"]
 
 [[boundaries]]
 from = "src/domain/*.blood"
@@ -74,7 +74,8 @@ reason = "domain layer must stay pure and I/O-free"
 
 - Relative paths resolve against the directory containing the extending `oneg.toml`; absolute paths are normalized and used directly.
 - Chains apply parent-first onto built-in defaults, then merge each child layer in order.
-- Cycles and chains deeper than `8` hops fail closed with exit code `2`.
+- Relative path globs in `[files]`, `[per-file-ignores]`, and `[[boundaries]]`—including entries inherited from a parent config—match relative to the loaded child `oneg.toml`'s directory.
+- Cycles and chains deeper than `8` hops stop with exit code `2`.
 
 ## Thresholds
 
@@ -94,9 +95,9 @@ The `[rules]` table controls which rules are silenced (`allow`, `extend_allow`) 
 
 Every list accepts case-sensitive selectors in three forms:
 
-- Rule code: `"ON101"`, `"ON304"`, `"ON501"`
-- Rule slug: `"cognitive_complexity"`, `"str_clear_in_pure"`, `"bare_item_visibility"`
-- Rule group: `"ON1xx"`, `"ON2xx"`, `"ON3xx"`, `"ON4xx"`, `"ON5xx"`
+- **Rule code:** `"ON101"`–`"ON602"` (for example, `"ON101"`, `"ON501"`, `"ON601"`)
+- **Rule slug:** `"cognitive_complexity"`, `"str_clear_in_pure"`, `"blocking_in_lock"`
+- **Rule group:** `"ON1xx"`, `"ON2xx"`, `"ON3xx"`, `"ON4xx"`, `"ON5xx"`, `"ON6xx"`
 
 `allow` and `deny` replace the inherited parent list; `extend_allow` and `extend_deny` append to it. When both a replace key and its `extend_*` counterpart appear in the same file, the replace key applies first and the `extend_*` entries append after it.
 
@@ -122,11 +123,11 @@ Glob syntax used across `[files]`, `[per-file-ignores]`, and `[[boundaries]]`:
 - `?` matches any single character except `/`.
 - Leading `./` is stripped from both patterns and paths before matching.
 - Patterns without `/` match either the relative path or the file basename (for example, `"*_gen.blood"` matches `"src/schema_gen.blood"`).
-- Patterns containing `/` match against the file path relativized to the directory containing `oneg.toml`.
+- Patterns containing `/` match against the file path relative to the directory containing `oneg.toml`.
 
 Explicit `.blood` file paths passed on the command line are still checked against `[files].exclude`. Non-`.blood` files are skipped.
 
-`.git/` and `.blood/` directories inside the walked root are always skipped, and safe directory-only patterns in `[files].exclude` (`**/dir/**` and root-matched `prefix/**`) are promoted directly into walker subtree prunes. See [How oneg works](explanation/how-it-works.md#safe-walker-subtree-pruning).
+`.git/` and `.blood/` directories inside the scanned root are always skipped, and directory-only patterns in `[files].exclude` (such as `**/vendor/**` or root-relative `gen/**`) skip matching directories without descending into them. See [Excluded directories](explanation/how-it-works.md#excluded-directories).
 
 ## Per-file ignores
 
@@ -138,7 +139,7 @@ The `[per-file-ignores]` table maps non-empty glob patterns to lists of rule sel
 "src/generated/*.blood" = ["ON1xx"]
 ```
 
-Paths inside `oneg.toml`'s directory are relativized to that directory before glob matching. Child `[per-file-ignores]` entries append to inherited parent entries. CLI `--deny` overrides `[per-file-ignores]`.
+Relative path globs (including entries inherited via `extend`) match relative to the loaded child `oneg.toml`'s directory. Child `[per-file-ignores]` entries append to inherited parent entries. CLI `--deny` overrides `[per-file-ignores]`.
 
 ## Boundaries
 
@@ -146,13 +147,27 @@ Paths inside `oneg.toml`'s directory are relativized to that directory before gl
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `from` | non-empty `string` | Glob pattern selecting files to check (relativized to `oneg.toml`'s directory) |
+| `from` | non-empty `string` | Glob pattern selecting files to check (relative to `oneg.toml`'s directory) |
 | `forbid` | non-empty `string[]` | Qualified dotted symbol paths or `.*` wildcard prefixes forbidden in matching files |
 | `reason` | non-empty `string` | Explanation printed on the finding's `hint:` line |
 
+For example, keeping domain models I/O-free while preventing billing code from spawning processes or importing admin internals:
+
+```toml
+[[boundaries]]
+from = "src/domain/*.blood"
+forbid = ["std.sys.Fs", "std.sys.Net", "sql.*", "http.*"]
+reason = "domain layer must stay pure and I/O-free"
+
+[[boundaries]]
+from = "src/billing/*.blood"
+forbid = ["std.sys.Process", "admin.*"]
+reason = "billing modules must not spawn processes or depend on admin internals"
+```
+
 An entry ending in `.*` (such as `"sql.*"`) matches any descendant under that prefix (`sql.query`, `sql.pool.open`). An exact entry (such as `"std.sys.Fs"`) matches both `std.sys.Fs` and any member beneath it (`std.sys.Fs.read_text`). `namespace` declarations and dotted chains rooted at bound local variables or parameters are ignored.
 
-Child `[[boundaries]]` entries append to inherited parent entries. See [Architectural boundaries](how-to/boundaries.md) for examples.
+Child `[[boundaries]]` entries append to inherited parent entries, and relative `from` globs—including inherited ones—match relative to the loaded child `oneg.toml`'s directory. See [Enforce boundaries](how-to/boundaries.md) for layering recipes.
 
 ## Merge semantics
 
@@ -168,7 +183,7 @@ Child `[[boundaries]]` entries append to inherited parent entries. See [Architec
 
 ## Strict validation
 
-`oneg.toml` fails closed with exit code `2` and an `error: config error in '<path>': ...` message on `stderr` for:
+`oneg` validates `oneg.toml` strictly and stops with exit code `2` and an `error: config error in '<path>': ...` message on `stderr` for:
 
 - Unreadable config files, invalid UTF-8, or TOML syntax errors (reported with `line:col`).
 - Unknown top-level keys or tables, or unknown keys inside `[thresholds]`, `[rules]`, `[files]`, or `[[boundaries]]`.
@@ -180,4 +195,10 @@ Child `[[boundaries]]` entries append to inherited parent entries. See [Architec
 
 ## Editor support
 
-The repository's `oneg.schema.json` describes the `oneg.toml` schema for editors that support JSON Schema validation for TOML (such as Taplo or Even Better TOML), flagging unknown keys, bad value types, and invalid rule selectors while editing.
+The repository's [oneg.schema.json](https://github.com/russtacean/o-negative/blob/main/oneg.schema.json) describes the `oneg.toml` schema for editors that support JSON Schema validation for TOML (such as Taplo or Even Better TOML), flagging unknown keys, bad value types, and invalid rule selectors while editing.
+
+Add this directive to the top of your `oneg.toml`:
+
+```toml title="oneg.toml"
+#:schema https://raw.githubusercontent.com/russtacean/o-negative/main/oneg.schema.json
+```

@@ -33,6 +33,10 @@ from rules_data import GROUPS, RuleEntry, rule_entries
 
 _CODE_SPAN_RE: Final[re.Pattern[str]] = re.compile(r"`([^`]+)`")
 _RULE_SRC_RE: Final[re.Pattern[str]] = re.compile(r"^rules/(ON\d{3})\.md$")
+_RULES_TABLE_BLOCK_RE: Final[re.Pattern[str]] = re.compile(
+    r"<!-- RULES_TABLE_START -->.*?<!-- RULES_TABLE_END -->",
+    re.DOTALL,
+)
 _FENCE_LINE_RE: Final[re.Pattern[str]] = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 _LINENUMS_ATTR_RE: Final[re.Pattern[str]] = re.compile(r"(?:^|\s)linenums=")
 _COLLAPSIBLE_CASE_RE: Final[re.Pattern[str]] = re.compile(
@@ -292,6 +296,8 @@ def _render_rules_table(rules: list[RuleEntry], page: Any, files: Any) -> str:
                 quote=True,
             )
             summary = _CODE_SPAN_RE.sub(r"<code>\1</code>", html.escape(rule["summary"]))
+            slug_plain = html.escape(rule["slug"])
+            slug_wrapped = slug_plain.replace("_", "_<wbr>")
             scope = "cross-file" if rule["cross_file"] else "single-file"
             scope_mark = "✓" if rule["cross_file"] else "—"
             rows.append(
@@ -299,8 +305,9 @@ def _render_rules_table(rules: list[RuleEntry], page: Any, files: Any) -> str:
                 f' data-severity="{sev}" data-scope="{scope}" data-text="{searchable}">'
                 f'<td class="rule-code" id="{rule["code"]}">'
                 f'<a href="{html.escape(rule_href, quote=True)}">{rule["code"]}</a></td>'
-                f'<td class="rule-name">{rule["slug"]}</td>'
-                f'<td class="rule-summary">{summary}</td>'
+                f'<td class="rule-name">{slug_wrapped}</td>'
+                f'<td class="rule-summary">{summary}'
+                f'<span class="rule-name-mobile">{slug_plain}</span></td>'
                 f'<td class="rule-severity">{sev_badge}</td>'
                 f'<td class="rule-scope">{scope_mark}</td></tr>'
             )
@@ -341,7 +348,7 @@ def _rule_badges_html(
 ) -> str:
     sev = rule["default_severity"]
     sev_label = "Warn" if sev == "warn" else "Advice"
-    all_rules_href = _page_href(files, "rules.md", page.url)
+    all_rules_href = _page_href(files, "rules/index.md", page.url)
     cross_file = ""
     if rule["cross_file"]:
         cf_href = _page_href(files, "explanation/how-it-works.md", page.url, "cross-file-rules")
@@ -588,8 +595,12 @@ def on_page_markdown(markdown: str, *, page: Any, config: Any, files: Any) -> st
     del config
     src_path = page.file.src_path.replace("\\", "/")
 
-    if src_path == "rules.md" and "<!-- RULES_TABLE -->" in markdown:
-        return markdown.replace("<!-- RULES_TABLE -->", _render_rules_table(_get_rules(), page, files))
+    if src_path == "rules/index.md" and _RULES_TABLE_BLOCK_RE.search(markdown):
+        return _RULES_TABLE_BLOCK_RE.sub(
+            lambda _: _render_rules_table(_get_rules(), page, files),
+            markdown,
+            count=1,
+        )
 
     if src_path == "changelog.md" and "<!-- CHANGELOG -->" in markdown:
         changelog_text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8").strip()
@@ -603,6 +614,21 @@ def on_page_markdown(markdown: str, *, page: Any, config: Any, files: Any) -> st
             return _enrich_rule_markdown(markdown, by_code[code], page, files)
 
     return markdown
+
+
+def on_page_context(
+    context: dict[str, Any],
+    *,
+    page: Any,
+    config: Any,
+    nav: Any,
+) -> dict[str, Any]:
+    del nav
+    src_path = page.file.src_path.replace("\\", "/")
+    if src_path == "changelog.md":
+        repo_url = str(config.get("repo_url") or "https://github.com/russtacean/o-negative").rstrip("/")
+        page.edit_url = f"{repo_url}/edit/main/CHANGELOG.md"
+    return context
 
 
 def _llms_url(base: str, src_path: str, *, use_directory_urls: bool) -> str:
@@ -633,8 +659,8 @@ def on_post_build(*, config: Any) -> None:
         "# o-negative",
         "",
         "> Companion static analysis linter (`oneg`) for Blood 0.0.25+, written in Blood.",
-        "> 21 rules across five families covering structural rot, test integrity, zero-RC traps,",
-        "> effect and capability hygiene, and architectural boundaries.",
+        "> 21 rules across six groups: structure & control flow, suppressions & tests,",
+        "> ownership & visibility, effects & capabilities, boundaries, and concurrency.",
         "",
         "## Getting started",
         "",
@@ -651,14 +677,14 @@ def on_post_build(*, config: Any) -> None:
         "",
         "## Reference",
         "",
-        f"- [Rules]({link('rules.md')}): Filterable index of all {len(rules)} rules.",
+        f"- [Rules]({link('rules/index.md')}): Filterable index of all {len(rules)} rules.",
         f"- [Configuration]({link('configuration.md')}): `oneg.toml` discovery, `extend` inheritance, schema, and merge semantics.",
         f"- [CLI reference]({link('cli.md')}): Subcommands, flags, exit codes, and `schema_version: 1` JSON output.",
         f"- [Changelog]({link('changelog.md')}): Release history.",
         "",
         "## Explanation",
         "",
-        f"- [Design principles]({link('explanation/design-principles.md')}): Scope boundaries, fail-closed analysis, and determinism.",
+        f"- [Design principles]({link('explanation/design-principles.md')}): Scope boundaries, conservative type tracking, and determinism.",
         f"- [How it works]({link('explanation/how-it-works.md')}): Parallel streaming pipeline, cross-file `ON103`, and local type tracking.",
         f"- [o-negative and blood lint]({link('explanation/oneg-and-blood-lint.md')}): Division of responsibility between `oneg` and the compiler's `blood lint`.",
         "",

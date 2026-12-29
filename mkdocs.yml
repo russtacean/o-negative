@@ -33,6 +33,7 @@ theme:
     - navigation.top
     - navigation.indexes
     - navigation.instant
+    - navigation.footer
     - search.suggest
     - search.highlight
     - content.code.copy
@@ -77,6 +78,7 @@ exclude_docs: |
   requirements.txt
   README*
   __pycache__/*
+  assets/wordmark-*.svg
 
 nav:
   - Home: index.md
@@ -89,21 +91,21 @@ nav:
       - Pair with blood lint: how-to/pair-with-blood-lint.md
   - Reference:
       - Rules:
-          - rules.md
-          - "ON1xx · Structural rot":
+          - rules/index.md
+          - "ON1xx · Structure & control flow":
               - "ON101 · cognitive_complexity": rules/ON101.md
               - "ON102 · deep_nesting": rules/ON102.md
               - "ON103 · duplicate_function_body": rules/ON103.md
               - "ON104 · matchable_if_chain": rules/ON104.md
               - "ON105 · matchable_or_chain": rules/ON105.md
-          - "ON2xx · Anti-gaming & tests":
+          - "ON2xx · Suppressions & tests":
               - "ON201 · suppression_without_reason": rules/ON201.md
               - "ON202 · blanket_suppression": rules/ON202.md
               - "ON203 · unused_suppression": rules/ON203.md
               - "ON204 · hardcoded_tmp_path": rules/ON204.md
               - "ON205 · unasserted_verify_call": rules/ON205.md
               - "ON206 · wall_clock_sleep_in_test": rules/ON206.md
-          - "ON3xx · Zero-RC & visibility":
+          - "ON3xx · Ownership & visibility":
               - "ON301 · unannotated_str_slice": rules/ON301.md
               - "ON302 · clone_on_borrowed_key": rules/ON302.md
               - "ON303 · str_clear_in_pure": rules/ON303.md
@@ -112,10 +114,11 @@ nav:
               - "ON401 · broad_host_effect": rules/ON401.md
               - "ON402 · raw_libc_effect": rules/ON402.md
               - "ON403 · live_layer_in_test": rules/ON403.md
-          - "ON5xx · Boundaries & concurrency":
+          - "ON5xx · Boundaries":
               - "ON501 · boundary_violation": rules/ON501.md
-              - "ON502 · blocking_in_lock": rules/ON502.md
-              - "ON503 · blocking_in_defer": rules/ON503.md
+          - "ON6xx · Concurrency":
+              - "ON601 · blocking_in_lock": rules/ON601.md
+              - "ON602 · blocking_in_defer": rules/ON602.md
       - Configuration: configuration.md
       - CLI reference: cli.md
       - Changelog: changelog.md
