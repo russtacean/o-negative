@@ -60,6 +60,53 @@ Normalization alpha-renames local identifiers and non-pattern literals while kee
 | Literals inside `match` patterns and array repeat lengths (`[0; N]`) | Preserved verbatim |
 | Operators and punctuation | Preserved verbatim |
 
+For example, these two functions live in different modules with renamed parameters, renamed locals, and different numeric constants:
+
+```blood title="src/billing/tax.blood"
+namespace billing.tax
+
+pub fn compute_tax(amount: u64, tier: u64) -> u64 {
+    let base: u64 = clamp(amount, 10, 500)
+    if base == 0 {
+        return 0
+    }
+    let scaled: u64 = base + 5
+    match tier {
+        0 => scaled
+        1 => scaled + 25
+        other => scaled + other
+    }
+}
+```
+
+```blood title="src/shipping/fee.blood"
+namespace shipping.fee
+
+pub fn compute_fee(weight: u64, zone: u64) -> u64 {
+    let raw: u64 = clamp(weight, 1, 999)
+    if raw == 0 {
+        return 0
+    }
+    let adjusted: u64 = raw + 9
+    match zone {
+        0 => adjusted
+        1 => adjusted + 75
+        extra => adjusted + extra
+    }
+}
+```
+
+Both produce the exact same fingerprint key:
+
+```text
+params=2|let $$id0 : u64 = clamp ( $$id1 , $$INT , $$INT ) if $$id0 == $$INT { return $$INT } let $$id2 : u64 = $$id0 + $$INT match $$id3 { 0 => $$id2 1 => $$id2 + $$INT $$id4 => $$id2 + $$id4 }
+```
+
+Notice what the normalizer keeps vs. canonicalizes:
+
+- `clamp` (free-function call target), `u64` (primitive type), keywords (`let`, `if`, `return`, `match`), and the `0` and `1` literals inside `match` patterns stay verbatim.
+- Local and parameter names (`base`/`raw` -> `$$id0`, `amount`/`weight` -> `$$id1`, `scaled`/`adjusted` -> `$$id2`, `tier`/`zone` -> `$$id3`, `other`/`extra` -> `$$id4`) and expression literals (`10`/`1`, `500`/`999`, `0`, `5`/`9`, `25`/`75` -> `$$INT`) collapse to canonical placeholders.
+
 ### Scoping and `--diff`
 
 The full lookup key combines the normalized body with the parameter count (`params=N`) and any `simd<...>` parameter or return type annotations so distinct SIMD lane specializations do not collide.
@@ -86,6 +133,25 @@ Shadowing and opaque bindings fail closed by poisoning the variable name to `Unk
 - Rebinding the same name with a different `KnownType` sets it to `Unknown`.
 - Destructuring `let` patterns (`let (a, b) = ...`, `let Foo { x, .. } = ...`) poison bound identifiers to `Unknown`.
 - `for x in ...` loop variables, `loop (x = ...)` binders, `is Variant(x)` pattern captures, and closure parameters (`{ x => ... }`) poison those names to `Unknown`.
+
+In the function below, the first four locals retain precise `KnownType` entries while the shadowed, destructured, and loop-bound names fail closed to `Unknown`:
+
+```blood title="src/inspect.blood"
+namespace demo.inspect
+
+priv fn inspect(header: str, pair: (str, u64), items: Vec<str>) {
+    let prefix = "X-"           // Str (string literal)
+    let trimmed = header.trim() // Str (zero-arg .trim() chain)
+    let buf = Bytes.new()       // Bytes (recognized constructor)
+
+    let tag = "v1"
+    let tag = 42                // Unknown (rebound with conflicting type)
+    let (first, _) = pair       // Unknown (destructuring let pattern)
+    for item in items {         // Unknown (for-loop binder)
+        let _ = item
+    }
+}
+```
 
 Four rules consult `LocalTypes`:
 

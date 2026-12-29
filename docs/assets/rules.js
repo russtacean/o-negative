@@ -88,6 +88,43 @@ function initRulesPage() {
   }
 }
 
+function setupExampleSwitch() {
+  const button = document.querySelector(".example-switch");
+  if (!button || button.dataset.onegBound === "1") {
+    return;
+  }
+  const cases = [...document.querySelectorAll("details.oneg-case")];
+  if (cases.length === 0) {
+    return;
+  }
+  button.dataset.onegBound = "1";
+
+  const sync = () => {
+    const allOpen = cases.every((item) => item.open);
+    button.textContent = allOpen ? "Collapse all examples" : "Expand all examples";
+    button.setAttribute("aria-expanded", String(allOpen));
+  };
+
+  button.addEventListener("click", () => {
+    const shouldOpen = !cases.every((item) => item.open);
+    for (const item of cases) {
+      item.open = shouldOpen;
+    }
+    sync();
+  });
+
+  for (const item of cases) {
+    item.addEventListener("toggle", sync);
+  }
+
+  sync();
+}
+
+function initPage() {
+  initRulesPage();
+  setupExampleSwitch();
+}
+
 // Single document-level "/" shortcut that only acts when the rules filter exists on the active page.
 const _TYPING_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 document.addEventListener("keydown", (event) => {
@@ -108,9 +145,9 @@ document.addEventListener("keydown", (event) => {
 }, true);
 
 if (typeof document$ !== "undefined" && typeof document$.subscribe === "function") {
-  document$.subscribe(initRulesPage);
+  document$.subscribe(initPage);
 } else if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", initRulesPage);
+  document.addEventListener("DOMContentLoaded", initPage);
 } else {
-  initRulesPage();
+  initPage();
 }

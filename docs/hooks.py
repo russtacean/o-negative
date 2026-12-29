@@ -33,6 +33,12 @@ from rules_data import GROUPS, RuleEntry, rule_entries
 
 _CODE_SPAN_RE: Final[re.Pattern[str]] = re.compile(r"`([^`]+)`")
 _RULE_SRC_RE: Final[re.Pattern[str]] = re.compile(r"^rules/(ON\d{3})\.md$")
+_FENCE_LINE_RE: Final[re.Pattern[str]] = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
+_LINENUMS_ATTR_RE: Final[re.Pattern[str]] = re.compile(r"(?:^|\s)linenums=")
+_COLLAPSIBLE_CASE_RE: Final[re.Pattern[str]] = re.compile(
+    r'<details\b[^>]*\bclass=["\'][^"\']*\boneg-case\b',
+    re.IGNORECASE,
+)
 
 _RULES_CACHE: list[RuleEntry] | None = None
 
@@ -326,7 +332,13 @@ def _render_rules_table(rules: list[RuleEntry], page: Any, files: Any) -> str:
     )
 
 
-def _rule_badges_html(rule: RuleEntry, page: Any, files: Any) -> str:
+def _rule_badges_html(
+    rule: RuleEntry,
+    page: Any,
+    files: Any,
+    *,
+    has_collapsible_examples: bool = False,
+) -> str:
     sev = rule["default_severity"]
     sev_label = "Warn" if sev == "warn" else "Advice"
     all_rules_href = _page_href(files, "rules.md", page.url)
@@ -337,6 +349,12 @@ def _rule_badges_html(rule: RuleEntry, page: Any, files: Any) -> str:
             f'<a class="oneg-badge cross-file" href="{html.escape(cf_href, quote=True)}"'
             ' title="Other files of the run can change what this rule reports">Cross-file</a>'
         )
+    switch = ""
+    if has_collapsible_examples:
+        switch = (
+            '<button type="button" class="oneg-badge example-switch" aria-expanded="false">'
+            "Expand all examples</button>"
+        )
     return (
         f'<div class="oneg-badges">'
         f'<span class="oneg-badge code">{rule["code"]}</span>'
@@ -344,39 +362,71 @@ def _rule_badges_html(rule: RuleEntry, page: Any, files: Any) -> str:
         f'<span class="oneg-badge">{html.escape(rule["group_title"])}</span>'
         f"{cross_file}"
         f'<a class="oneg-badge" href="{html.escape(all_rules_href, quote=True)}">All rules</a>'
+        f"{switch}"
         f"</div>"
     )
 
 
-def _fence_delimiter(line: str) -> tuple[str, int] | None:
-    stripped = line.lstrip()
-    if stripped.startswith("```"):
-        return "`", len(stripped) - len(stripped.lstrip("`"))
-    if stripped.startswith("~~~"):
-        return "~", len(stripped) - len(stripped.lstrip("~"))
-    return None
+def _update_fence_state(
+    line: str,
+    in_fence: tuple[str, int] | None,
+) -> tuple[tuple[str, int] | None, bool]:
+    match = _FENCE_LINE_RE.match(line)
+    if match is None:
+        return in_fence, False
+    delim = match.group(2)
+    rest = match.group(3)
+    if in_fence is None:
+        return (delim[0], len(delim)), True
+    if delim[0] == in_fence[0] and len(delim) >= in_fence[1] and not rest.strip():
+        return None, True
+    return in_fence, False
+
+
+def _has_collapsible_examples(lines: list[str]) -> bool:
+    in_fence: tuple[str, int] | None = None
+    non_fence_lines: list[str] = []
+    for line in lines:
+        in_fence, toggled = _update_fence_state(line, in_fence)
+        if toggled or in_fence is not None:
+            continue
+        non_fence_lines.append(line)
+    return _COLLAPSIBLE_CASE_RE.search("\n".join(non_fence_lines)) is not None
+
+
+def _add_blood_linenums(lines: list[str]) -> list[str]:
+    result: list[str] = []
+    in_fence: tuple[str, int] | None = None
+    for line in lines:
+        match = _FENCE_LINE_RE.match(line)
+        if match is not None:
+            indent, delim, rest = match.groups()
+            if in_fence is None:
+                in_fence = (delim[0], len(delim))
+                info = rest.strip()
+                tokens = info.split()
+                if tokens and tokens[0].lower() == "blood" and not _LINENUMS_ATTR_RE.search(info):
+                    line = f'{indent}{delim}{info} linenums="1"'
+            elif delim[0] == in_fence[0] and len(delim) >= in_fence[1] and not rest.strip():
+                in_fence = None
+        result.append(line)
+    return result
 
 
 def _wrap_example_cards(lines: list[str]) -> list[str]:
     in_fence: tuple[str, int] | None = None
     example_start: int | None = None
-    example_end = len(lines)
+    section_end = len(lines)
 
     for idx, line in enumerate(lines):
-        fence = _fence_delimiter(line)
-        if fence is not None:
-            if in_fence is None:
-                in_fence = fence
-            elif fence[0] == in_fence[0] and fence[1] >= in_fence[1]:
-                in_fence = None
-            continue
-        if in_fence is not None:
+        in_fence, toggled = _update_fence_state(line, in_fence)
+        if toggled or in_fence is not None:
             continue
         if line.startswith("## "):
             if example_start is None and line.strip() == "## Example":
                 example_start = idx
             elif example_start is not None:
-                example_end = idx
+                section_end = idx
                 break
 
     if example_start is None:
@@ -384,24 +434,31 @@ def _wrap_example_cards(lines: list[str]) -> list[str]:
 
     marker: int | None = None
     in_fence = None
-    for idx in range(example_start + 1, example_end):
+    for idx in range(example_start + 1, section_end):
         line = lines[idx]
-        fence = _fence_delimiter(line)
-        if fence is not None:
-            if in_fence is None:
-                in_fence = fence
-            elif fence[0] == in_fence[0] and fence[1] >= in_fence[1]:
-                in_fence = None
+        in_fence, toggled = _update_fence_state(line, in_fence)
+        if toggled or in_fence is not None:
             continue
-        if in_fence is None and line.strip() == "Use instead:":
+        if line.strip() == "Use instead:":
             marker = idx
             break
 
     if marker is None:
         return lines
 
-    flagged = "\n".join(lines[example_start + 1 : marker]).strip()
-    preferred = "\n".join(lines[marker + 1 : example_end]).strip()
+    preferred_end = section_end
+    in_fence = None
+    for idx in range(marker + 1, section_end):
+        line = lines[idx]
+        in_fence, toggled = _update_fence_state(line, in_fence)
+        if toggled or in_fence is not None:
+            continue
+        if line.startswith("## ") or line.startswith("### "):
+            preferred_end = idx
+            break
+
+    flagged = "\n".join(_add_blood_linenums(lines[example_start + 1 : marker])).strip()
+    preferred = "\n".join(_add_blood_linenums(lines[marker + 1 : preferred_end])).strip()
     if not flagged or not preferred:
         return lines
 
@@ -423,7 +480,85 @@ def _wrap_example_cards(lines: list[str]) -> list[str]:
         "</div>",
         "",
     ]
-    return [*lines[: example_start + 1], *cards, *lines[example_end:]]
+    return [*lines[: example_start + 1], *cards, *lines[preferred_end:]]
+
+
+_DETAILS_OPEN_RE: Final[re.Pattern[str]] = re.compile(
+    r'^([ \t]*)<details\b[^>]*\bclass="([^"]*\boneg-case\b[^"]*)"[^>]*>\s*$'
+)
+_DETAILS_CLOSE_RE: Final[re.Pattern[str]] = re.compile(r"^[ \t]*</details>\s*$")
+_SUMMARY_RE: Final[re.Pattern[str]] = re.compile(r"^[ \t]*<summary>(.*?)</summary>\s*$")
+
+
+def _convert_collapsible_cases(lines: list[str]) -> list[str]:
+    """Convert GitHub-friendly `<details class="oneg-case ...">` blocks to `pymdownx.details`."""
+    out: list[str] = []
+    in_fence: tuple[str, int] | None = None
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        in_fence, toggled = _update_fence_state(line, in_fence)
+        if toggled or in_fence is not None:
+            out.append(line)
+            idx += 1
+            continue
+
+        open_match = _DETAILS_OPEN_RE.match(line)
+        if open_match is None:
+            out.append(line)
+            idx += 1
+            continue
+
+        base_indent = len(open_match.group(1).expandtabs(4))
+        classes = " ".join(open_match.group(2).split())
+        idx += 1
+
+        raw_inner: list[str] = []
+        inner_fence: tuple[str, int] | None = None
+        closed = False
+        while idx < len(lines):
+            inner_line = lines[idx]
+            inner_fence, inner_toggled = _update_fence_state(inner_line, inner_fence)
+            if not inner_toggled and inner_fence is None and _DETAILS_CLOSE_RE.match(inner_line):
+                idx += 1
+                closed = True
+                break
+            raw_inner.append(inner_line)
+            idx += 1
+
+        if not closed:
+            out.append(line)
+            out.extend(raw_inner)
+            continue
+
+        title = "Example"
+        body_start = 0
+        for j, inner_line in enumerate(raw_inner):
+            if not inner_line.strip():
+                continue
+            sum_match = _SUMMARY_RE.match(inner_line)
+            if sum_match is not None:
+                title = sum_match.group(1).strip()
+                body_start = j + 1
+            break
+
+        # Nest inside the enclosing Markdown list item when originally indented.
+        block_indent = "    " if base_indent > 0 else ""
+        content_indent = block_indent + "    "
+        escaped_title = title.replace("\\", "\\\\").replace('"', '\\"')
+        out.append(f'{block_indent}??? {classes} "{escaped_title}"')
+        out.append("")
+        for raw in raw_inner[body_start:]:
+            if not raw.strip():
+                out.append("")
+                continue
+            expanded = raw.expandtabs(4)
+            lead = len(expanded) - len(expanded.lstrip(" "))
+            dedented = expanded[min(base_indent, lead) :]
+            out.append(f"{content_indent}{dedented}")
+        out.append("")
+
+    return out
 
 
 def _enrich_rule_markdown(markdown: str, rule: RuleEntry, page: Any, files: Any) -> str:
@@ -431,8 +566,14 @@ def _enrich_rule_markdown(markdown: str, rule: RuleEntry, page: Any, files: Any)
     title_idx = next((idx for idx, line in enumerate(lines) if line.startswith("# ")), None)
     if title_idx is None:
         return markdown
-    badges = _rule_badges_html(rule, page, files)
-    rest = _wrap_example_cards(lines[title_idx + 1 :])
+    body_lines = lines[title_idx + 1 :]
+    badges = _rule_badges_html(
+        rule,
+        page,
+        files,
+        has_collapsible_examples=_has_collapsible_examples(body_lines),
+    )
+    rest = _convert_collapsible_cases(_wrap_example_cards(body_lines))
     return "\n".join([*lines[: title_idx + 1], "", badges, *rest]) + "\n"
 
 

@@ -19,13 +19,31 @@ Three `oneg` rules cover territory adjacent to compiler lints or language rules 
 
 ### `ON302` (`clone_on_borrowed_key`) and `needless_clone`
 
-`blood lint`'s `needless_clone` uses full ownership analysis to flag clones of `Copy` types or values whose original binding is never used again. If a function uses `key` both in `seen.contains(key.clone())` and on a later line, `key` is still live, so `needless_clone` does not flag the clone.
+`blood lint`'s `needless_clone` uses full ownership analysis to flag clones of `Copy` types or values whose original binding is never used again. If a function uses `key` both in `seen.contains(key.clone())` and on a later line, `key` is still live, so `needless_clone` does not flag the clone:
 
-[`ON302`](../rules/ON302.md) catches that exact pattern: `.clone()` passed as the argument to key-borrowing collection methods (`contains`, `contains_str`, `remove`, `shift_remove`, `get`, `lookup`, `get_view`, `get_cloned`), where the method borrows its key and the clone is always unnecessary even when `key` stays live afterward.
+```blood title="src/dedup.blood"
+priv fn record_unique(mut seen: Set<str>, mut log: Vec<str>, key: str) {
+    if !seen.contains(key.clone()) { // ON302 fires; needless_clone stays quiet
+        seen.insert(key.clone())
+        log.push(key)                // `key` stays live after `.contains(...)`
+    }
+}
+```
+
+[`ON302`](../rules/ON302.md) catches that exact pattern: `.clone()` passed as the argument to key-borrowing collection methods (`contains`, `contains_str`, `remove`, `shift_remove`, `get`, `lookup`, `get_view`, `get_cloned`), where the method borrows its key and the clone is always unnecessary even when `key` stays live afterward (while leaving the owning `seen.insert(key.clone())` call alone).
 
 ### `ON205` (`unasserted_verify_call`) and `assertless_test`
 
-`blood lint`'s `assertless_test` checks whether a `test` block contains at least one `assert`. A test that asserts on setup state or another value passes `assertless_test` even if it silently drops the result of `verify.simulate(...)`, `verify.campaign(...)`, or `.try_explore()` / `.try_liveness()` / `.try_conform()` / `.try_linearizable()`.
+`blood lint`'s `assertless_test` checks whether a `test` block contains at least one `assert`. A test that asserts on setup state passes `assertless_test` even if it silently drops the result of `verify.simulate(...)`, `verify.campaign(...)`, or `.try_explore()` / `.try_liveness()` / `.try_conform()` / `.try_linearizable()`:
+
+```blood title="src/queue_tests.blood"
+test "queue invariants hold under fault injection" {
+    let cfg = make_fault_config()
+    assert cfg.max_steps > 0      // satisfies blood lint's assertless_test
+    assert cfg.workers >= 2
+    let _ = verify.simulate(cfg)  // ON205 fires: verdict is discarded
+}
+```
 
 [`ON205`](../rules/ON205.md) inspects each `pkg/verify` call individually and requires its verdict to be asserted or consumed (via `.assert_ok()`, `.assert_proved()`, `.assert_violated()`, `.assert_caught()`, `assert`, `match`, `if ... is`, `let assert`, or a consuming verify helper).
 
