@@ -122,7 +122,7 @@ test "push_safe_walk_excludes prunes safe unanchored and root-matched globs only
         "/vendor/**"
     ]
 
-    let root_opts = walk.Options.new(["/repo"])
+    let root_opts = walk.Options.from_strs(["/repo"])
     push_safe_walk_excludes(cfg, ["/repo"], .None, mut root_opts)
     assert root_opts.excludes.len() == 5
     assert root_opts.excludes[0].pattern == ".git" && root_opts.excludes[0].dir_only && !root_opts.excludes[0].anchored
@@ -132,7 +132,7 @@ test "push_safe_walk_excludes prunes safe unanchored and root-matched globs only
     assert root_opts.excludes[4].pattern == "third_party/gen" && root_opts.excludes[4].dir_only && root_opts.excludes[4].anchored
 
     // Walking a subdirectory under a different config root only keeps unanchored subtree prunes
-    let sub_opts = walk.Options.new(["/repo/sub"])
+    let sub_opts = walk.Options.from_strs(["/repo/sub"])
     push_safe_walk_excludes(cfg, ["/repo/sub"], .None, mut sub_opts)
     assert sub_opts.excludes.len() == 3
     assert sub_opts.excludes[2].pattern == "gen" && sub_opts.excludes[2].dir_only && !sub_opts.excludes[2].anchored
@@ -140,12 +140,12 @@ test "push_safe_walk_excludes prunes safe unanchored and root-matched globs only
     // No config root allows anchored pruning only when walking "."
     let no_root_cfg = default_config()
     no_root_cfg.exclude = ["vendor/**"]
-    let dot_opts = walk.Options.new(["."])
+    let dot_opts = walk.Options.from_strs(["."])
     push_safe_walk_excludes(no_root_cfg, ["."], .None, mut dot_opts)
     assert dot_opts.excludes.len() == 3
     assert dot_opts.excludes[2].pattern == "vendor" && dot_opts.excludes[2].anchored
 
-    let rel_opts = walk.Options.new(["ws"])
+    let rel_opts = walk.Options.from_strs(["ws"])
     push_safe_walk_excludes(no_root_cfg, ["ws"], .None, mut rel_opts)
     assert rel_opts.excludes.len() == 2
 }
@@ -161,7 +161,7 @@ test "push_safe_walk_excludes matches relative dir_roots against absolute config
         "./vendor/**"
     ]
 
-    let dot_at_root = walk.Options.new(["."])
+    let dot_at_root = walk.Options.from_strs(["."])
     push_safe_walk_excludes(cfg, ["."], .Some("/repo"), mut dot_at_root)
     assert dot_at_root.excludes.len() == 7
     assert dot_at_root.excludes[2].pattern == "gen" && dot_at_root.excludes[2].dir_only && !dot_at_root.excludes[2].anchored
@@ -171,34 +171,34 @@ test "push_safe_walk_excludes matches relative dir_roots against absolute config
     assert dot_at_root.excludes[6].pattern == "vendor" && dot_at_root.excludes[6].dir_only && dot_at_root.excludes[6].anchored
 
     // Relative "." from a subdirectory does not match /repo
-    let dot_in_sub = walk.Options.new(["."])
+    let dot_in_sub = walk.Options.from_strs(["."])
     push_safe_walk_excludes(cfg, ["."], .Some("/repo/sub"), mut dot_in_sub)
     assert dot_in_sub.excludes.len() == 3
 
     // Parent ".." from /repo/sub resolves back to /repo
-    let parent_from_sub = walk.Options.new([".."])
+    let parent_from_sub = walk.Options.from_strs([".."])
     push_safe_walk_excludes(cfg, [".."], .Some("/repo/sub"), mut parent_from_sub)
     assert parent_from_sub.excludes.len() == 7
 
     // Unknown cwd stays conservative for relative roots against absolute config root
-    let dot_no_cwd = walk.Options.new(["."])
+    let dot_no_cwd = walk.Options.from_strs(["."])
     push_safe_walk_excludes(cfg, ["."], .None, mut dot_no_cwd)
     assert dot_no_cwd.excludes.len() == 3
 
     // Multi-root dir_roots disables anchored pruning to avoid over-pruning other roots
-    let multi_opts = walk.Options.new(["/repo", "/repo/sub"])
+    let multi_opts = walk.Options.from_strs(["/repo", "/repo/sub"])
     push_safe_walk_excludes(cfg, ["/repo", "/repo/sub"], .Some("/repo"), mut multi_opts)
     assert multi_opts.excludes.len() == 3
 
     // No config root still allows anchored pruning for "." even when cwd is provided, but not for absolute roots
     let no_root_cfg = default_config()
     no_root_cfg.exclude = ["vendor/**"]
-    let no_root_dot = walk.Options.new(["."])
+    let no_root_dot = walk.Options.from_strs(["."])
     push_safe_walk_excludes(no_root_cfg, ["."], .Some("/repo"), mut no_root_dot)
     assert no_root_dot.excludes.len() == 3
     assert no_root_dot.excludes[2].pattern == "vendor" && no_root_dot.excludes[2].anchored
 
-    let no_root_abs = walk.Options.new(["/repo"])
+    let no_root_abs = walk.Options.from_strs(["/repo"])
     push_safe_walk_excludes(no_root_cfg, ["/repo"], .Some("/repo"), mut no_root_abs)
     assert no_root_abs.excludes.len() == 2
 }
