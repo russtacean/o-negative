@@ -1,0 +1,46 @@
+name: "Bug"
+description: Report a wrong diagnostic, false negative, crash, or config bug
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Describe what went wrong and how to reproduce it.
+      placeholder: What command did you run, and what happened?
+    validations:
+      required: true
+  - type: textarea
+    id: input
+    attributes:
+      label: Input
+      description: Include the smallest `.blood` file that reproduces the issue and any relevant `oneg.toml` settings.
+      placeholder: Paste Blood code and oneg.toml here
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: Show the diagnostics or exit status you expected.
+      render: text
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: Show the diagnostics or error `oneg` produced.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Paste the output of `oneg --version` and `blood --version`.
+      placeholder: "oneg 0.1.0 / blood 0.0.25"
+    validations:
+      required: true
+  - type: textarea
+    id: additional
+    attributes:
+      label: Environment
+      description: Include the operating system and how you built or installed `oneg`.

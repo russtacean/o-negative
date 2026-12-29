@@ -1,0 +1,36 @@
+# oneg and blood lint
+
+Blood's toolchain and `oneg` split static analysis along the compiler boundary: checks that require full type, ownership, or control-flow resolution live in `blood check` and `blood lint`, mechanical source migrations live in `blood rewrite`, and structural, architectural, and test-hygiene checks live in `oneg`.
+
+## Division of responsibility
+
+| Tool | Scope |
+| --- | --- |
+| `blood check` | Syntax errors, type checking, borrow and ownership verification, effect and `fails` checking |
+| `blood lint` | Compiler-integrated semantic lints: `needless_clone`, `unused_fails`, `unmarked_copy`, `bool_param_flag`, `silent_catch`, `assertless_test`, `unwired_export`, `remove_front_in_loop`, `--dead`, and `lexicon` (configured via `blood-lint.json`) |
+| `blood rewrite` | Mechanical syntax migrations and automatic source edits |
+| `oneg` | Pre-typecheck code-health checks: cognitive complexity and nesting (`ON101`–`ON102`), cross-file duplication (`ON103`), matchable `if`/`\|\|` chains (`ON104`–`ON105`), suppression hygiene (`ON201`–`ON203`), test hygiene (`ON204`–`ON206`), zero-RC and visibility traps (`ON301`–`ON304`), capability scope (`ON401`–`ON403`), declarative `[[boundaries]]` (`ON501`), and blocking calls in locks or `defer` (`ON502`–`ON503`) |
+
+See [Pair with blood lint](../how-to/pair-with-blood-lint.md) for how to run these tools together locally and in CI.
+
+## Where they sit side by side
+
+Three `oneg` rules cover territory adjacent to compiler lints or language rules without duplicating them.
+
+### `ON302` (`clone_on_borrowed_key`) and `needless_clone`
+
+`blood lint`'s `needless_clone` uses full ownership analysis to flag clones of `Copy` types or values whose original binding is never used again. If a function uses `key` both in `seen.contains(key.clone())` and on a later line, `key` is still live, so `needless_clone` does not flag the clone.
+
+[`ON302`](../rules/ON302.md) catches that exact pattern: `.clone()` passed as the argument to key-borrowing collection methods (`contains`, `contains_str`, `remove`, `shift_remove`, `get`, `lookup`, `get_view`, `get_cloned`), where the method borrows its key and the clone is always unnecessary even when `key` stays live afterward.
+
+### `ON205` (`unasserted_verify_call`) and `assertless_test`
+
+`blood lint`'s `assertless_test` checks whether a `test` block contains at least one `assert`. A test that asserts on setup state or another value passes `assertless_test` even if it silently drops the result of `verify.simulate(...)`, `verify.campaign(...)`, or `.try_explore()` / `.try_liveness()` / `.try_conform()` / `.try_linearizable()`.
+
+[`ON205`](../rules/ON205.md) inspects each `pkg/verify` call individually and requires its verdict to be asserted or consumed (via `.assert_ok()`, `.assert_proved()`, `.assert_violated()`, `.assert_caught()`, `assert`, `match`, `if ... is`, `let assert`, or a consuming verify helper).
+
+### `ON304` (`bare_item_visibility`) and future visibility defaults
+
+In Blood `0.0.25`, a top-level declaration without `pub` or `priv` is currently public, and future language visibility rules are set to flip bare defaults. `blood check` and `blood lint` accept bare top-level items today.
+
+[`ON304`](../rules/ON304.md) enforces explicit `pub` or `priv` on top-level `fn`, `struct`, `enum`, `const`, `type`, `trait`, `service`, and `bundle` declarations now, while leaving `impl`, `layer`, `extern service`, and member functions alone.

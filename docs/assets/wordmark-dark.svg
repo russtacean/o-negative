@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 100" width="440" height="100" role="img" aria-label="o-negative">
+  <title>o-negative</title>
+  <defs>
+    <linearGradient id="oneg-wm-dark" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#f6757d"/>
+      <stop offset="100%" stop-color="#d42c3b"/>
+    </linearGradient>
+  </defs>
+  <circle cx="46" cy="54" r="28" fill="none" stroke="url(#oneg-wm-dark)" stroke-width="11"/>
+  <rect x="70" y="19" width="24" height="9" rx="4.5" fill="url(#oneg-wm-dark)"/>
+  <text x="112" y="69" fill="#eef2f7" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="52" font-weight="800" letter-spacing="-1.6">o<tspan fill="#f0656d">-</tspan>negative</text>
+</svg>

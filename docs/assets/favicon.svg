@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="o-negative favicon">
+  <title>o-negative</title>
+  <defs>
+    <linearGradient id="oneg-fav-ring" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#f46b73"/>
+      <stop offset="100%" stop-color="#c82331"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#151a22"/>
+  <circle cx="28" cy="36" r="16" fill="none" stroke="url(#oneg-fav-ring)" stroke-width="7"/>
+  <rect x="42" y="13" width="15" height="6" rx="3" fill="#ffffff"/>
+</svg>

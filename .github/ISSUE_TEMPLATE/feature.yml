@@ -1,0 +1,31 @@
+name: "Feature"
+description: Suggest a new rule or an enhancement to an existing check
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Proposal
+      description: Describe the requested rule or behavior.
+      placeholder: What should `oneg` report or check?
+    validations:
+      required: true
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case
+      description: Explain the problem and who encounters it in Blood codebases.
+      placeholder: Include a concrete file or workflow.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example
+      description: Show flagged and preferred Blood code when possible.
+      render: text
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: List current workarounds, `blood lint` checks you tried, or other designs you considered.

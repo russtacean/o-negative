@@ -1,0 +1,459 @@
+/* o-negative theme overrides for Material for MkDocs */
+
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #181c22;
+  --md-primary-fg-color--light: #2b313c;
+  --md-primary-fg-color--dark: #0e1116;
+  --md-primary-bg-color: #ffffff;
+  --md-accent-fg-color: #a61c28;
+  --md-typeset-a-color: #a61c28;
+
+  --oneg-accent: #a61c28;
+  --oneg-accent-soft: rgba(166, 28, 40, 0.1);
+  --oneg-accent-contrast: #ffffff;
+  /* badge and card text colors meet WCAG AA (4.5:1) on their soft tint */
+  --oneg-good: #0b6447;
+  --oneg-good-soft: rgba(18, 128, 92, 0.08);
+  --oneg-bad: #991b1b;
+  --oneg-bad-soft: rgba(185, 28, 28, 0.08);
+  --oneg-warn: #92400e;
+  --oneg-warn-soft: rgba(180, 83, 9, 0.11);
+  --oneg-advice: #1e4d7b;
+  --oneg-advice-soft: rgba(30, 77, 123, 0.1);
+  --oneg-surface: #f5f6f8;
+  --oneg-surface-hover: #ebedf1;
+  --oneg-border: #dce1e8;
+  --oneg-muted: #4e5663;
+  --oneg-radius: 0.6rem;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #151a22;
+  --md-primary-fg-color--light: #1e2633;
+  --md-primary-fg-color--dark: #0e1116;
+  --md-primary-bg-color: #eef2f7;
+  --md-accent-fg-color: #f0656d;
+  --md-typeset-a-color: #f0656d;
+  --md-default-bg-color: #0e1116;
+  --md-code-bg-color: #151a22;
+
+  --oneg-accent: #f0656d;
+  --oneg-accent-soft: rgba(240, 101, 109, 0.14);
+  --oneg-accent-contrast: #120608;
+  --oneg-good: #7fd3a1;
+  --oneg-good-soft: rgba(127, 211, 161, 0.1);
+  --oneg-bad: #f48c8c;
+  --oneg-bad-soft: rgba(244, 140, 140, 0.11);
+  --oneg-warn: #f4b767;
+  --oneg-warn-soft: rgba(244, 183, 103, 0.13);
+  --oneg-advice: #8cc2f2;
+  --oneg-advice-soft: rgba(140, 194, 242, 0.12);
+  --oneg-surface: #151a22;
+  --oneg-surface-hover: #1c232e;
+  --oneg-border: #283140;
+  --oneg-muted: #8f9bad;
+  --oneg-radius: 0.6rem;
+}
+
+/* Header logo sizing */
+.md-header__button.md-logo img,
+.md-header__button.md-logo svg {
+  height: 1.5rem;
+  width: auto;
+}
+
+/* Landing page hero */
+.oneg-hero {
+  margin: 0.4rem 0 2rem;
+  padding: 2.2rem 2rem;
+  border-radius: calc(var(--oneg-radius) * 1.8);
+  background:
+    radial-gradient(circle at 100% 0%, rgba(166, 28, 40, 0.16), transparent 55%),
+    radial-gradient(circle at 0% 100%, rgba(71, 85, 105, 0.12), transparent 50%),
+    var(--oneg-surface);
+  border: 1px solid var(--oneg-border);
+  overflow: hidden;
+}
+
+[data-md-color-scheme="slate"] .oneg-hero {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(240, 101, 109, 0.16), transparent 55%),
+    radial-gradient(circle at 0% 100%, rgba(100, 116, 139, 0.14), transparent 50%),
+    var(--oneg-surface);
+}
+
+.oneg-hero-logo {
+  float: right;
+  width: clamp(4.5rem, 13vw, 8rem);
+  height: auto;
+  margin: 0 0 0.5rem 1.4rem;
+}
+
+.oneg-hero-title {
+  margin: 0 !important;
+  font-size: clamp(1.75rem, 4.2vw, 2.6rem);
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+}
+
+.oneg-hero-title span {
+  color: var(--oneg-accent);
+}
+
+.oneg-hero-tagline {
+  margin: 0.85rem 0 1.4rem !important;
+  max-width: 40em;
+  font-size: 1rem;
+  color: var(--oneg-muted);
+}
+
+.oneg-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.oneg-hero-actions p {
+  display: contents;
+}
+
+.oneg-hero-actions .md-button {
+  border-radius: 999px;
+  padding: 0.45rem 1.05rem;
+  font-weight: 600;
+  border-color: var(--oneg-accent);
+  color: var(--oneg-accent);
+}
+
+.oneg-hero-actions .md-button--primary {
+  background-color: var(--oneg-accent);
+  border-color: var(--oneg-accent);
+  color: var(--oneg-accent-contrast);
+}
+
+.oneg-hero-actions .md-button:hover {
+  background-color: var(--oneg-accent-soft);
+  border-color: var(--oneg-accent);
+  color: var(--oneg-accent);
+}
+
+.oneg-hero-actions .md-button--primary:hover {
+  background-color: var(--oneg-accent);
+  color: var(--oneg-accent-contrast);
+  filter: brightness(1.08);
+}
+
+/* Rule page pill badges */
+.oneg-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: -0.6rem 0 1.35rem;
+}
+
+.oneg-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.14rem 0.62rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.55;
+  white-space: nowrap;
+  text-decoration: none !important;
+  border: 1px solid var(--oneg-border);
+  color: var(--oneg-muted);
+  background: var(--oneg-surface);
+}
+
+a.oneg-badge:hover {
+  border-color: var(--oneg-accent);
+  color: var(--oneg-accent);
+}
+
+.oneg-badge.code {
+  font-family: var(--md-code-font-family);
+  color: var(--oneg-accent);
+  background: var(--oneg-accent-soft);
+  border-color: currentColor;
+}
+
+.oneg-badge.severity-warn {
+  color: var(--oneg-warn);
+  background: var(--oneg-warn-soft);
+  border-color: currentColor;
+}
+
+.oneg-badge.severity-advice {
+  color: var(--oneg-advice);
+  background: var(--oneg-advice-soft);
+  border-color: currentColor;
+}
+
+.oneg-badge.cross-file {
+  color: var(--oneg-accent);
+  background: var(--oneg-accent-soft);
+  border-color: currentColor;
+}
+
+/* Rule page Flagged / Preferred cards */
+.oneg-example-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.9rem;
+  margin: 0.9rem 0 1.4rem;
+}
+
+.oneg-example-card {
+  border-radius: var(--oneg-radius);
+  border: 1px solid var(--oneg-border);
+  padding: 0.75rem 0.9rem 0.85rem;
+  min-width: 0;
+}
+
+.oneg-example-card.bad {
+  border-color: var(--oneg-bad);
+  background: var(--oneg-bad-soft);
+}
+
+.oneg-example-card.good {
+  border-color: var(--oneg-good);
+  background: var(--oneg-good-soft);
+}
+
+.oneg-example-label {
+  margin: 0 0 0.45rem !important;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.oneg-example-card.bad .oneg-example-label {
+  color: var(--oneg-bad);
+}
+
+.oneg-example-card.good .oneg-example-label {
+  color: var(--oneg-good);
+}
+
+.oneg-example-card > :last-child,
+.oneg-example-card .highlight:last-child,
+.oneg-example-card .highlight pre {
+  margin-bottom: 0;
+}
+
+/* Rules index filter bar */
+.rule-filter {
+  position: sticky;
+  top: 2.4rem;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 1rem 0;
+  padding: 0.75rem;
+  border-radius: var(--oneg-radius);
+  border: 1px solid var(--oneg-border);
+  background: var(--md-default-bg-color);
+  box-shadow: 0 6px 18px -14px rgba(0, 0, 0, 0.45);
+}
+
+.rule-filter input,
+.rule-filter select {
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.42rem 0.65rem;
+  border-radius: calc(var(--oneg-radius) * 0.7);
+  border: 1px solid var(--oneg-border);
+  background: var(--oneg-surface);
+  color: var(--md-default-fg-color);
+  max-width: 100%;
+}
+
+.rule-filter input:focus-visible,
+.rule-filter select:focus-visible {
+  outline: 2px solid var(--oneg-accent);
+  outline-offset: 1px;
+}
+
+.rule-filter input {
+  box-sizing: border-box;
+  width: calc(var(--rule-search-chars, 26) * 1ch + 2rem);
+}
+
+.rule-count {
+  flex-basis: 100%;
+  font-size: 0.76rem;
+  color: var(--oneg-muted);
+}
+
+.rules-filtering table.oneg-rules tbody {
+  display: none;
+}
+
+/* Rules index table */
+.oneg-rules-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+table.oneg-rules {
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.8rem;
+  margin: 0;
+}
+
+table.oneg-rules th {
+  text-align: left;
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--oneg-muted);
+  padding: 0.5rem 0.55rem;
+  border-bottom: 1px solid var(--oneg-border);
+}
+
+table.oneg-rules th.rule-code {
+  width: 4.8em;
+}
+
+table.oneg-rules th.rule-name {
+  width: 28%;
+}
+
+table.oneg-rules th.rule-severity {
+  width: 5.5em;
+}
+
+table.oneg-rules th.rule-scope {
+  width: 6.2em;
+  text-align: center;
+}
+
+table.oneg-rules th.rule-scope a {
+  color: inherit;
+  text-decoration: underline dotted;
+}
+
+table.oneg-rules td {
+  padding: 0.6rem 0.55rem;
+  vertical-align: top;
+  border-bottom: 1px solid var(--oneg-border);
+}
+
+table.oneg-rules tr.rule-row {
+  position: relative;
+}
+
+table.oneg-rules tr.rule-row:hover td {
+  background: var(--oneg-surface-hover);
+}
+
+table.oneg-rules td.rule-code a {
+  font-family: var(--md-code-font-family);
+  font-weight: 700;
+  color: var(--oneg-accent);
+  text-decoration: none;
+}
+
+table.oneg-rules td.rule-code a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+table.oneg-rules td.rule-name {
+  font-family: var(--md-code-font-family);
+  font-size: 0.74rem;
+  overflow-wrap: anywhere;
+}
+
+table.oneg-rules td.rule-severity {
+  white-space: nowrap;
+}
+
+table.oneg-rules td.rule-scope {
+  text-align: center;
+  color: var(--oneg-muted);
+}
+
+table.oneg-rules tr[data-scope="cross-file"] td.rule-scope {
+  font-weight: 700;
+  color: var(--oneg-accent);
+}
+
+table.oneg-rules tr.group-row td {
+  padding-top: 1.35rem;
+  padding-bottom: 0.45rem;
+  font-weight: 700;
+  color: var(--md-default-fg-color);
+  border-bottom: 2px solid var(--oneg-accent);
+}
+
+.rule-empty {
+  padding: 1.4rem;
+  text-align: center;
+  color: var(--oneg-muted);
+}
+
+/* Material grid cards subtle hover */
+.md-typeset .grid.cards > ul > li,
+.md-typeset .grid.cards > ol > li {
+  border-radius: var(--oneg-radius);
+  border-color: var(--oneg-border);
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.md-typeset .grid.cards > ul > li:hover,
+.md-typeset .grid.cards > ol > li:hover {
+  transform: translateY(-2px);
+  border-color: var(--oneg-accent);
+}
+
+/* Mermaid diagrams */
+.md-typeset .mermaid {
+  margin: 1.1rem 0;
+  padding: 0.9rem;
+  border-radius: var(--oneg-radius);
+  border: 1px solid var(--oneg-border);
+  background: var(--oneg-surface);
+  text-align: center;
+}
+
+@media (max-width: 46em) {
+  .rule-filter {
+    position: static;
+  }
+
+  table.oneg-rules td.rule-name,
+  table.oneg-rules th.rule-name {
+    width: 0;
+    padding: 0;
+    font-size: 0;
+    line-height: 0;
+    overflow: hidden;
+  }
+
+  table.oneg-rules th.rule-scope {
+    width: 4em;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .oneg-hero {
+    padding: 1.5rem 1.25rem;
+  }
+
+  .oneg-hero-logo {
+    float: none;
+    display: block;
+    margin: 0 0 1rem;
+  }
+}

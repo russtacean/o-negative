@@ -1,0 +1,125 @@
+site_name: o-negative
+site_description: Companion linter for Blood
+repo_name: russtacean/o-negative
+repo_url: https://github.com/russtacean/o-negative
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  logo: assets/logo.svg
+  favicon: assets/favicon.svg
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to system preference
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - navigation.instant
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+    - content.action.view
+
+extra_css:
+  - assets/oneg.css
+
+extra_javascript:
+  - assets/rules.js
+
+hooks:
+  - docs/hooks.py
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+exclude_docs: |
+  rules_data.py
+  hooks.py
+  check_docs.py
+  requirements.txt
+  README*
+  __pycache__/*
+
+nav:
+  - Home: index.md
+  - Getting started: tutorial/getting-started.md
+  - How-to guides:
+      - how-to/index.md
+      - Select rules: how-to/select-rules.md
+      - Suppress a report: how-to/suppress-a-report.md
+      - Enforce boundaries: how-to/boundaries.md
+      - Pair with blood lint: how-to/pair-with-blood-lint.md
+  - Reference:
+      - Rules:
+          - rules.md
+          - "ON1xx · Structural rot":
+              - "ON101 · cognitive_complexity": rules/ON101.md
+              - "ON102 · deep_nesting": rules/ON102.md
+              - "ON103 · duplicate_function_body": rules/ON103.md
+              - "ON104 · matchable_if_chain": rules/ON104.md
+              - "ON105 · matchable_or_chain": rules/ON105.md
+          - "ON2xx · Anti-gaming & tests":
+              - "ON201 · suppression_without_reason": rules/ON201.md
+              - "ON202 · blanket_suppression": rules/ON202.md
+              - "ON203 · unused_suppression": rules/ON203.md
+              - "ON204 · hardcoded_tmp_path": rules/ON204.md
+              - "ON205 · unasserted_verify_call": rules/ON205.md
+              - "ON206 · wall_clock_sleep_in_test": rules/ON206.md
+          - "ON3xx · Zero-RC & visibility":
+              - "ON301 · unannotated_str_slice": rules/ON301.md
+              - "ON302 · clone_on_borrowed_key": rules/ON302.md
+              - "ON303 · str_clear_in_pure": rules/ON303.md
+              - "ON304 · bare_item_visibility": rules/ON304.md
+          - "ON4xx · Effects & capabilities":
+              - "ON401 · broad_host_effect": rules/ON401.md
+              - "ON402 · raw_libc_effect": rules/ON402.md
+              - "ON403 · live_layer_in_test": rules/ON403.md
+          - "ON5xx · Boundaries & concurrency":
+              - "ON501 · boundary_violation": rules/ON501.md
+              - "ON502 · blocking_in_lock": rules/ON502.md
+              - "ON503 · blocking_in_defer": rules/ON503.md
+      - Configuration: configuration.md
+      - CLI reference: cli.md
+      - Changelog: changelog.md
+  - Explanation:
+      - Design principles: explanation/design-principles.md
+      - How it works: explanation/how-it-works.md
+      - o-negative and blood lint: explanation/oneg-and-blood-lint.md

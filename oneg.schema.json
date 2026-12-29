@@ -1,0 +1,216 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/russtacean/o-negative/main/oneg.schema.json",
+  "title": "o-negative configuration",
+  "description": "Configuration schema for o-negative (oneg.toml / .oneg.toml).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "extend": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path to a parent oneg.toml file (relative to this file or absolute). Evaluated parent-first with cycle detection and a maximum depth of 8."
+    },
+    "thresholds": {
+      "$ref": "#/definitions/Thresholds"
+    },
+    "rules": {
+      "$ref": "#/definitions/Rules"
+    },
+    "files": {
+      "$ref": "#/definitions/Files"
+    },
+    "per-file-ignores": {
+      "type": "object",
+      "description": "Map file glob patterns to rule codes, slugs, or groups silenced for matching files. Child configs append to inherited entries.",
+      "propertyNames": {
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/RuleSelector"
+        }
+      }
+    },
+    "boundaries": {
+      "type": "array",
+      "description": "Architectural boundary rules enforced by ON501 (boundary_violation). Child configs append to inherited boundaries.",
+      "items": {
+        "$ref": "#/definitions/BoundaryRule"
+      }
+    }
+  },
+  "x-taplo": {
+    "links": {
+      "key": "https://o-negative.readthedocs.io/en/latest/configuration.html"
+    }
+  },
+  "definitions": {
+    "Thresholds": {
+      "type": "object",
+      "description": "Numeric thresholds for structural complexity and duplication rules in ON1xx.",
+      "additionalProperties": false,
+      "properties": {
+        "cognitive_complexity": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 20,
+          "description": "Maximum allowed cognitive complexity for ON101 (cognitive_complexity). Fires when a function or test exceeds this value."
+        },
+        "nesting_depth": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 5,
+          "description": "Maximum allowed control-flow nesting depth for ON102 (deep_nesting). Fires when a function or test exceeds this value."
+        },
+        "duplicate_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 40,
+          "description": "Minimum raw body token count required for ON103 (duplicate_function_body) to index a function."
+        }
+      }
+    },
+    "Rules": {
+      "type": "object",
+      "description": "Global rule allow and deny lists. allow and deny replace parent lists; extend_allow and extend_deny append.",
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "type": "array",
+          "description": "Silence matching rules globally, replacing any inherited allow list.",
+          "items": {
+            "$ref": "#/definitions/RuleSelector"
+          }
+        },
+        "extend_allow": {
+          "type": "array",
+          "description": "Append matching rules to the effective allow list.",
+          "items": {
+            "$ref": "#/definitions/RuleSelector"
+          }
+        },
+        "deny": {
+          "type": "array",
+          "description": "Promote matching advice rules to warn, replacing any inherited deny list.",
+          "items": {
+            "$ref": "#/definitions/RuleSelector"
+          }
+        },
+        "extend_deny": {
+          "type": "array",
+          "description": "Append matching rules to the effective deny list.",
+          "items": {
+            "$ref": "#/definitions/RuleSelector"
+          }
+        }
+      }
+    },
+    "Files": {
+      "type": "object",
+      "description": "File discovery exclusions. exclude replaces inherited patterns; extend_exclude appends.",
+      "additionalProperties": false,
+      "properties": {
+        "exclude": {
+          "type": "array",
+          "description": "Glob patterns of .blood files or subtrees to exclude, replacing any inherited exclude list.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "extend_exclude": {
+          "type": "array",
+          "description": "Append glob patterns to the effective exclude list.",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "BoundaryRule": {
+      "type": "object",
+      "description": "Single [[boundaries]] rule forbidding qualified symbol references in matching files.",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "forbid",
+        "reason"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Glob pattern selecting source files constrained by this boundary."
+        },
+        "forbid": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Qualified dotted symbol paths or wildcard prefixes (ending in .*) forbidden in matching files.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human-readable rationale emitted as the ON501 diagnostic hint."
+        }
+      }
+    },
+    "RuleSelector": {
+      "type": "string",
+      "description": "Case-sensitive rule group prefix (ON1xx..ON5xx), rule code (ON101..ON503), or rule slug.",
+      "enum": [
+        "ON1xx",
+        "ON2xx",
+        "ON3xx",
+        "ON4xx",
+        "ON5xx",
+        "ON101",
+        "ON102",
+        "ON103",
+        "ON104",
+        "ON105",
+        "ON201",
+        "ON202",
+        "ON203",
+        "ON204",
+        "ON205",
+        "ON206",
+        "ON301",
+        "ON302",
+        "ON303",
+        "ON304",
+        "ON401",
+        "ON402",
+        "ON403",
+        "ON501",
+        "ON502",
+        "ON503",
+        "cognitive_complexity",
+        "deep_nesting",
+        "duplicate_function_body",
+        "matchable_if_chain",
+        "matchable_or_chain",
+        "suppression_without_reason",
+        "blanket_suppression",
+        "unused_suppression",
+        "hardcoded_tmp_path",
+        "unasserted_verify_call",
+        "wall_clock_sleep_in_test",
+        "unannotated_str_slice",
+        "clone_on_borrowed_key",
+        "str_clear_in_pure",
+        "bare_item_visibility",
+        "broad_host_effect",
+        "raw_libc_effect",
+        "live_layer_in_test",
+        "boundary_violation",
+        "blocking_in_lock",
+        "blocking_in_defer"
+      ]
+    }
+  }
+}

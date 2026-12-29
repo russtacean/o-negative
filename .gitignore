@@ -3,5 +3,10 @@
 *.k2
 /oneg
 
+# Documentation build and tooling
+site/
+docs/__pycache__/
+docs/.venv/
+
 # OS / editor
 .DS_Store
