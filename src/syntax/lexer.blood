@@ -623,7 +623,7 @@ priv fn lex_next_token(src: str, mut sc: Scanner) -> Token {
     lex_operator(src, mut sc)
 }
 
-/// Lexes Blood 0.0.26+ source text into tokens, comments, and line count.
+/// Lexes Blood 0.0.28+ source text into tokens, comments, and line count.
 priv fn lex(src: str) -> LexResult {
     let sc = Scanner { pos: 0, line: 1, col: 1 }
     let tokens: Vec<Token> = []

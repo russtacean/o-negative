@@ -1,7 +1,7 @@
 # Contributing to o-negative
 
 o-negative (`oneg`) is a standalone Blood binary declared in [package.blood](package.blood) targeting toolchain
-`0.0.26`, with Blood dependencies `toml` and `walk` and test dependency `verify`.
+`0.0.28`, with Blood dependencies `toml` and `walk` and test dependency `verify`.
 
 ## Repository layout
 

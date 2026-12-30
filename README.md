@@ -10,7 +10,7 @@
 [![CI](https://github.com/russtacean/o-negative/actions/workflows/ci.yml/badge.svg)](https://github.com/russtacean/o-negative/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-o--negative-a61c28?style=flat-square)](https://russtacean.github.io/o-negative/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-a61c28?style=flat-square)](LICENSE)
-[![Blood 0.0.26+](https://img.shields.io/badge/blood-0.0.26%2B-a61c28?style=flat-square)](package.blood)
+[![Blood 0.0.28+](https://img.shields.io/badge/blood-0.0.28%2B-a61c28?style=flat-square)](package.blood)
 
 o-negative (`oneg`) is a companion linter for `blood lint`, written in Blood. It checks Blood codebases for patterns
 that the compiler's own linter leaves out — including [complex functions](docs/rules/ON101.md),
@@ -25,7 +25,7 @@ boundaries in `oneg.toml`.
 
 ## Install
 
-Requires Blood `0.0.26` or later. Build and install the standalone binary from this repository:
+Requires Blood `0.0.28` or later. Build and install the standalone binary from this repository:
 
 ```bash
 blood build --release -o ~/.local/bin/oneg

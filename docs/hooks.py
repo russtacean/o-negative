@@ -48,7 +48,7 @@ _RULES_CACHE: list[RuleEntry] | None = None
 
 
 class BloodLexer(RegexLexer):
-    """Pygments lexer for Blood 0.0.26+ source code."""
+    """Pygments lexer for Blood 0.0.28+ source code."""
 
     name = "Blood"
     aliases = ["blood"]
@@ -658,7 +658,7 @@ def on_post_build(*, config: Any) -> None:
     lines: list[str] = [
         "# o-negative",
         "",
-        "> Companion static analysis linter (`oneg`) for Blood 0.0.26+, written in Blood.",
+        "> Companion static analysis linter (`oneg`) for Blood 0.0.28+, written in Blood.",
         "> 21 rules across six groups: structure & control flow, suppressions & tests,",
         "> ownership & visibility, effects & capabilities, boundaries, and concurrency.",
         "",
