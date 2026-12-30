@@ -13,7 +13,7 @@
 - **`ON3xx` — Ownership & visibility** (`ON301`–`ON304`): borrowed string slices, borrowed collection keys, pure-safe string clearing, and explicit item visibility.
 - **`ON4xx` — Effects & capabilities** (`ON401`–`ON407`): narrow service requirements, mockable test layers, `provide` scoping hygiene, effect-row size, and ambient `dbg` calls.
 - **`ON5xx` — Boundaries** (`ON501`): declarative `[[boundaries]]` architectural constraints.
-- **`ON6xx` — Concurrency** (`ON601`–`ON602`): blocking calls inside mutex locks or `defer`/`errdefer`.
+- **`ON6xx` — Concurrency** (`ON601`–`ON605`): blocking calls inside mutex locks or `defer`/`errdefer`, nested mutex locks, split atomic RMW sequences, and busy-wait sleep loops.
 
 See [oneg and blood lint](oneg-and-blood-lint.md) for the exact division of responsibility.
 
@@ -60,4 +60,4 @@ The test-reliability checks ([`ON204`](../rules/ON204.md)–[`ON206`](../rules/O
 
 ### Architectural boundaries and structured concurrency
 
-Declarative layering constraints ([`ON501`](../rules/ON501.md)) follow static architecture checkers such as Python's `import-linter` and `tach`, Go's `depguard`, and the JVM's ArchUnit. The concurrency checks follow Rust Clippy's `await_holding_lock`—holding a mutex across blocking I/O, sleep, or channel waits risks deadlock and lock contention ([`ON601`](../rules/ON601.md))—and structured-concurrency cancellation rules from Trio, Kotlin coroutines, and Swift concurrency, where cleanup handlers like `defer` and `errdefer` must complete without blocking on channels or sockets ([`ON602`](../rules/ON602.md)).
+Declarative layering constraints ([`ON501`](../rules/ON501.md)) follow static architecture checkers such as Python's `import-linter` and `tach`, Go's `depguard`, and the JVM's ArchUnit. The concurrency checks follow Rust Clippy's `await_holding_lock`—holding a mutex across blocking I/O, sleep, or channel waits risks deadlock and lock contention ([`ON601`](../rules/ON601.md))—structured-concurrency cancellation rules from Trio, Kotlin coroutines, and Swift concurrency where cleanup handlers like `defer` and `errdefer` must complete without blocking on channels or sockets ([`ON602`](../rules/ON602.md)), lock-order detectors like ThreadSanitizer and Linux lockdep ([`ON603`](../rules/ON603.md)), race detectors warning on non-atomic load-modify-store sequences ([`ON604`](../rules/ON604.md)), and condition-variable guidance against sleep-polling loops ([`ON605`](../rules/ON605.md)).

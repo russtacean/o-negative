@@ -97,7 +97,7 @@ The `[rules]` table controls which rules are silenced (`allow`, `extend_allow`) 
 
 Every list accepts case-sensitive selectors in three forms:
 
-- **Rule code:** `"ON101"`–`"ON602"` (for example, `"ON101"`, `"ON501"`, `"ON601"`)
+- **Rule code:** `"ON101"`–`"ON605"` (for example, `"ON101"`, `"ON501"`, `"ON601"`)
 - **Rule slug:** `"cognitive_complexity"`, `"str_clear_in_pure"`, `"blocking_in_lock"`
 - **Rule group:** `"ON1xx"`, `"ON2xx"`, `"ON3xx"`, `"ON4xx"`, `"ON5xx"`, `"ON6xx"`
 

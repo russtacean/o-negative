@@ -310,22 +310,53 @@ priv fn closure_after_wildcard(s: str, xs: Vec<(u64, u64)>) {
     assert !lt.types.contains("_")
 }
 
-test "infer_type_text classifies Mutex and view Mutex while keeping Shared Unknown" {
+test "collect_local_types tracks KnownType.Atomic and poisons conflicting rebinding" {
+    assert infer_type_text("Atomic<u64>") == KnownType.Atomic
+    assert infer_type_text("std.sync.Atomic<bool>") == KnownType.Atomic
+
+    let src = """
+namespace sample
+
+priv fn atomics(a_param: Atomic<u64>, b_param: std.sync.Atomic<bool>, conflict: Atomic<u64>) {
+    let a_let: Atomic<u64> = make_atomic()
+    let b_let: std.sync.Atomic<bool> = make_flag()
+    let a_ctor = Atomic.new(0)
+    let b_ctor = std.sync.Atomic.new(false)
+    let conflict = 42
+    let rebind = Atomic.new(1)
+    let rebind = "nope"
+}
+"""
+    let lt = parse_first_fn_types(src)
+    assert lookup_local_type(lt, "a_param") == KnownType.Atomic
+    assert lookup_local_type(lt, "b_param") == KnownType.Atomic
+    assert lookup_local_type(lt, "a_let") == KnownType.Atomic
+    assert lookup_local_type(lt, "b_let") == KnownType.Atomic
+    assert lookup_local_type(lt, "a_ctor") == KnownType.Atomic
+    assert lookup_local_type(lt, "b_ctor") == KnownType.Atomic
+    assert lookup_local_type(lt, "conflict") == KnownType.Unknown
+    assert lookup_local_type(lt, "rebind") == KnownType.Unknown
+}
+
+test "infer_type_text classifies Mutex and view Atomic/Mutex while keeping Shared Unknown" {
     assert infer_type_text("Mutex<u64>") == KnownType.Mutex
     assert infer_type_text("std.sync.Mutex<State>") == KnownType.Mutex
     assert infer_type_text("view Mutex<u64>") == KnownType.Mutex
     assert infer_type_text("view std.sync.Mutex<u64>") == KnownType.Mutex
+    assert infer_type_text("view Atomic<u64>") == KnownType.Atomic
+    assert infer_type_text("view std.sync.Atomic<bool>") == KnownType.Atomic
 
     assert infer_type_text("Shared<Mutex<u64>>") == KnownType.Unknown
     assert infer_type_text("std.sync.Shared<u64>") == KnownType.Unknown
 }
 
-test "collect_local_types tracks Mutex and view Mutex params and poisons shadowing" {
+test "collect_local_types tracks Mutex and view sync params and poisons shadowing" {
     let src = """
 namespace sample
 
-priv fn mutex_locals(
+priv fn sync_locals(
     m_param: view std.sync.Mutex<u64>
+    a_param: view Atomic<u64>
     shadow_param: Mutex<u64>
 ) {
     let m = Mutex.new(0)
@@ -338,6 +369,7 @@ priv fn mutex_locals(
 """
     let lt = parse_first_fn_types(src)
     assert lookup_local_type(lt, "m_param") == KnownType.Mutex
+    assert lookup_local_type(lt, "a_param") == KnownType.Atomic
     assert lookup_local_type(lt, "m") == KnownType.Mutex
     assert lookup_local_type(lt, "m2") == KnownType.Mutex
     assert lookup_local_type(lt, "m_ann") == KnownType.Mutex

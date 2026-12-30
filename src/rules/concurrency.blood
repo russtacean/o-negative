@@ -315,6 +315,13 @@ priv fn scan_range_for_blocking(
     }
 }
 
+/// Parsed mutex lock call site with its closure body range, diagnostic span, and optional receiver path.
+priv struct LockSite {
+    scan: TokenRange
+    span: Span
+    receiver: Option<str>
+}
+
 /// Extracts a simple local or dotted receiver path immediately preceding `.` at `dot_idx`.
 priv fn extract_dot_receiver(tokens: Vec<Token>, dot_idx: u64, min_idx: u64) -> Option<str> {
     if dot_idx <= min_idx
@@ -340,19 +347,46 @@ priv fn extract_dot_receiver(tokens: Vec<Token>, dot_idx: u64, min_idx: u64) -> 
     .Some(parse_dotted_path_in(tokens, mut p, dot_idx))
 }
 
-/// Locates a `Mutex.with` or `<mutex>.with` lock closure range at `.` token index `i`.
-priv fn find_with_lock_range(
+/// Extracts the first argument path of a qualified call (`Mutex.with(m, ...)` / `Shared.with_mutex(s, ...)`).
+priv fn extract_first_arg_path(tokens: Vec<Token>, after_name: u64, limit: u64) -> Option<str> {
+    let pos = skip_generics_in(tokens, after_name, limit)
+    if pos >= limit || tokens[pos].kind != TokenKind.LParen {
+        return .None
+    }
+    let close_p = find_matching_paren_in(tokens, pos, limit)
+    let arg = pos + 1
+    if arg < close_p && (is_tok_kw(tokens, arg, .Mut) || is_tok_kw(tokens, arg, .Move)) {
+        arg += 1
+    }
+    if arg >= close_p || tokens[arg].kind != TokenKind.Ident || tokens[arg].kw != Keyword.None {
+        return .None
+    }
+    let p = arg
+    let path = parse_dotted_path_in(tokens, mut p, close_p)
+    if p == close_p || tokens[p].kind == TokenKind.Comma {
+        return .Some(path)
+    }
+    .None
+}
+
+/// Locates a `Mutex.with` or `<mutex>.with` lock closure site at `.` token index `i`.
+priv fn find_with_lock_site(
     tokens: Vec<Token>
     i: u64
     range_start: u64
     limit: u64
     lt: LocalTypes
-) -> Option<TokenRange> {
+) -> Option<LockSite> {
     if i > range_start && is_ident_text(tokens, i - 1, "Shared") {
         return .None
     }
     if i > range_start && is_ident_text(tokens, i - 1, "Mutex") {
-        return find_call_closure_range(tokens, i + 2, limit, false)
+        let .Some(scan) = find_call_closure_range(tokens, i + 2, limit, false) else {
+            return .None
+        }
+        let recv = extract_first_arg_path(tokens, i + 2, limit)
+        let span = merge_span(tokens[i - 1].span, tokens[i + 1].span)
+        return .Some(LockSite { scan: scan, span: span, receiver: recv })
     }
     let .Some(recv) = extract_dot_receiver(tokens, i, range_start) else {
         return .None
@@ -360,36 +394,110 @@ priv fn find_with_lock_range(
     if lookup_local_type(lt, recv) != KnownType.Mutex {
         return .None
     }
-    find_call_closure_range(tokens, i + 2, limit, true)
+    let .Some(scan) = find_call_closure_range(tokens, i + 2, limit, true) else {
+        return .None
+    }
+    let span = merge_span(tokens[i].span, tokens[i + 1].span)
+    .Some(LockSite { scan: scan, span: span, receiver: .Some(recv) })
 }
 
-/// Locates the scan range of a mutex lock closure at token index `i`, if any.
-priv fn find_lock_closure_range(
+/// Locates a mutex lock closure site at token index `i` within `[range_start, limit)`.
+priv fn find_lock_site(
     tokens: Vec<Token>
     i: u64
     range_start: u64
     limit: u64
     lt: LocalTypes
-) -> Option<TokenRange> {
+) -> Option<LockSite> {
     if tokens[i].kind != TokenKind.Dot || i + 1 >= limit {
         return .None
     }
     if is_ident_text(tokens, i + 1, "with_mutex") {
-        return find_call_closure_range(tokens, i + 2, limit, false)
+        let .Some(scan) = find_call_closure_range(tokens, i + 2, limit, false) else {
+            return .None
+        }
+        if i > range_start && is_ident_text(tokens, i - 1, "Shared") {
+            let recv = extract_first_arg_path(tokens, i + 2, limit)
+            let span = merge_span(tokens[i - 1].span, tokens[i + 1].span)
+            return .Some(LockSite { scan: scan, span: span, receiver: recv })
+        }
+        let recv = extract_dot_receiver(tokens, i, range_start)
+        let span = merge_span(tokens[i].span, tokens[i + 1].span)
+        return .Some(LockSite { scan: scan, span: span, receiver: recv })
     }
     if is_ident_text(tokens, i + 1, "with") {
-        return find_with_lock_range(tokens, i, range_start, limit, lt)
+        return find_with_lock_site(tokens, i, range_start, limit, lt)
     }
     .None
 }
 
-/// Checks a single function or test body for `ON601` (`blocking_in_lock`).
-priv fn check_on601_body(mut ctx: FileContext, item_name: str, body: TokenRange, lt: LocalTypes) {
+/// Returns a new receiver list with `recv` appended when present.
+priv fn extend_held_receivers(held: Vec<str>, recv: Option<str>) -> Vec<str> {
+    let out: Vec<str> = [r.clone() for r in held]
+    if recv is .Some(r) {
+        out.push(r.clone())
+    }
+    out
+}
+
+/// Emits an `ON603` finding for an inner mutex lock acquired while holding `held`.
+priv fn emit_nested_lock_finding(
+    mut ctx: FileContext
+    item_name: str
+    inner: LockSite
+    held: Vec<str>
+) {
+    if inner.receiver is .Some(recv) && held.contains(recv) {
+        emit(
+            mut ctx
+            .ON603
+            inner.span
+            item_name
+            "re-entrant mutex lock on `$recv` inside existing lock in `$item_name` will deadlock"
+            "Blood mutexes are non-reentrant; release the outer lock before locking `$recv` again"
+        )
+        return
+    }
+    emit(
+        mut ctx
+        .ON603
+        inner.span
+        item_name
+        "nested mutex lock inside another mutex lock in `$item_name` risks AB-BA deadlock"
+        "keep critical sections independent, release the first lock before acquiring the second, or combine coupled state under one mutex"
+    )
+}
+
+/// Recursively scans `outer_scan` for nested mutex locks (`ON603`).
+priv fn check_nested_locks(
+    mut ctx: FileContext
+    item_name: str
+    outer_scan: TokenRange
+    held: Vec<str>
+    lt: LocalTypes
+) {
+    let j = outer_scan.start
+    while j < outer_scan.end {
+        if find_lock_site(ctx.ast.tokens, j, outer_scan.start, outer_scan.end, lt) is .Some(inner) {
+            emit_nested_lock_finding(mut ctx, item_name, inner, held)
+            let next_held = extend_held_receivers(held, inner.receiver)
+            check_nested_locks(mut ctx, item_name, inner.scan, next_held, lt)
+            j = if inner.scan.end < outer_scan.end { inner.scan.end + 1 } else { outer_scan.end }
+            continue
+        }
+        j += 1
+    }
+}
+
+/// Checks a single function or test body for `ON601` (`blocking_in_lock`) and `ON603` (`nested_mutex_lock`).
+priv fn check_lock_body(mut ctx: FileContext, item_name: str, body: TokenRange, lt: LocalTypes) {
     let i = body.start
     while i < body.end {
-        if find_lock_closure_range(ctx.ast.tokens, i, body.start, body.end, lt) is .Some(scan) {
-            scan_range_for_blocking(mut ctx, item_name, .Lock, scan)
-            i = if scan.end < body.end { scan.end + 1 } else { body.end }
+        if find_lock_site(ctx.ast.tokens, i, body.start, body.end, lt) is .Some(outer) {
+            scan_range_for_blocking(mut ctx, item_name, .Lock, outer.scan)
+            let held = extend_held_receivers([], outer.receiver)
+            check_nested_locks(mut ctx, item_name, outer.scan, held, lt)
+            i = if outer.scan.end < body.end { outer.scan.end + 1 } else { body.end }
             continue
         }
         i += 1
@@ -472,6 +580,1137 @@ priv fn check_on602_body(
     }
 }
 
+/// Parsed `Atomic.store` call site with receiver name, value expression range, span, and next scan index.
+priv struct AtomicStoreSite {
+    atom: str
+    val_range: TokenRange
+    span: Span
+    next_pos: u64
+}
+
+/// Splits top-level comma-separated arguments inside `(open_p..close_p)`.
+priv fn split_top_level_args(tokens: Vec<Token>, open_p: u64, close_p: u64) -> Vec<TokenRange> {
+    let args: Vec<TokenRange> = []
+    if open_p + 1 >= close_p {
+        return args
+    }
+    let d = DelimDepth {}
+    let arg_start = open_p + 1
+    let j = open_p + 1
+    while j < close_p {
+        let k = tokens[j].kind
+        if delim_depth_is_zero(d) && k == TokenKind.Comma {
+            if j > arg_start {
+                args.push(TokenRange { start: arg_start, end: j })
+            }
+            arg_start = j + 1
+        } else {
+            step_delim_depth(k, mut d)
+        }
+        j += 1
+    }
+    if close_p > arg_start {
+        args.push(TokenRange { start: arg_start, end: close_p })
+    }
+    args
+}
+
+/// Extracts a bare local identifier from a single call argument range (allowing leading `mut`/`move`).
+priv fn bare_arg_ident(tokens: Vec<Token>, arg: TokenRange) -> Option<str> {
+    let pos = arg.start
+    if pos < arg.end && (is_tok_kw(tokens, pos, .Mut) || is_tok_kw(tokens, pos, .Move)) {
+        pos += 1
+    }
+    if pos + 1 == arg.end
+        && tokens[pos].kind == TokenKind.Ident
+        && tokens[pos].kw == Keyword.None {
+        return .Some(tokens[pos].text.clone())
+    }
+    .None
+}
+
+/// Matches `<atom>.load(...)` or `[std.sync.]Atomic.load(<atom>, ...)` at `j` for a known `KnownType.Atomic`.
+priv fn match_atomic_load_at(
+    tokens: Vec<Token>
+    j: u64
+    start: u64
+    end: u64
+    lt: LocalTypes
+) -> Option<str> {
+    if !is_prev_dot(tokens, j, start)
+        && tokens[j].kind == TokenKind.Ident
+        && tokens[j].kw == Keyword.None
+        && j + 2 < end
+        && tokens[j + 1].kind == TokenKind.Dot
+        && is_ident_text(tokens, j + 2, "load") {
+        let lp = skip_generics_in(tokens, j + 3, end)
+        if lp < end
+            && tokens[lp].kind == TokenKind.LParen
+            && lookup_local_type(lt, tokens[j].text) == KnownType.Atomic {
+            return .Some(tokens[j].text.clone())
+        }
+    }
+    if !is_dotted_chain_at(tokens, j, start, end) {
+        return .None
+    }
+    let p = j
+    let path = parse_dotted_path_in(tokens, mut p, end)
+    if path != "Atomic.load" && path != "std.sync.Atomic.load" {
+        return .None
+    }
+    let lp = skip_generics_in(tokens, p, end)
+    if lp >= end || tokens[lp].kind != TokenKind.LParen {
+        return .None
+    }
+    let rp = find_matching_paren_in(tokens, lp, end)
+    let args = split_top_level_args(tokens, lp, rp)
+    if !args.is_empty() && bare_arg_ident(tokens, args[0]) is .Some(atom) {
+        if lookup_local_type(lt, atom) == KnownType.Atomic {
+            return .Some(atom)
+        }
+    }
+    .None
+}
+
+/// Returns the first known `Atomic` variable loaded anywhere within `range`.
+priv fn find_loaded_atomic_in(tokens: Vec<Token>, range: TokenRange, lt: LocalTypes) -> Option<str> {
+    let j = range.start
+    while j < range.end {
+        if match_atomic_load_at(tokens, j, range.start, range.end, lt) is .Some(atom) {
+            return .Some(atom)
+        }
+        j += 1
+    }
+    .None
+}
+
+/// Returns true if `range` contains a `.load(...)` or `Atomic.load(...)` on `target`.
+priv fn range_loads_atomic(
+    tokens: Vec<Token>
+    range: TokenRange
+    target: str
+    lt: LocalTypes
+) -> bool {
+    let j = range.start
+    while j < range.end {
+        if match_atomic_load_at(tokens, j, range.start, range.end, lt) is .Some(atom) {
+            if atom == target {
+                return true
+            }
+        }
+        j += 1
+    }
+    false
+}
+
+/// Returns true if `range` references any local variable mapped to `target` in `loaded`.
+priv fn range_uses_loaded_var(
+    tokens: Vec<Token>
+    range: TokenRange
+    target: str
+    loaded: Map<str, str>
+) -> bool {
+    let j = range.start
+    while j < range.end {
+        if tokens[j].kind == TokenKind.Ident
+            && tokens[j].kw == Keyword.None
+            && !is_prev_dot(tokens, j, range.start) {
+            let is_field_label = j + 1 < range.end && tokens[j + 1].kind == TokenKind.Colon
+            if !is_field_label && loaded.lookup(tokens[j].text) is .Some(src) && src == target {
+                return true
+            }
+        }
+        j += 1
+    }
+    false
+}
+
+/// Returns the atomic source name if `range` references a variable tracked in `loaded`.
+priv fn find_derived_atomic_in(
+    tokens: Vec<Token>
+    range: TokenRange
+    loaded: Map<str, str>
+) -> Option<str> {
+    let j = range.start
+    while j < range.end {
+        if tokens[j].kind == TokenKind.Ident
+            && tokens[j].kw == Keyword.None
+            && !is_prev_dot(tokens, j, range.start) {
+            let is_field_label = j + 1 < range.end && tokens[j + 1].kind == TokenKind.Colon
+            if !is_field_label && loaded.lookup(tokens[j].text) is .Some(src) {
+                return .Some(src)
+            }
+        }
+        j += 1
+    }
+    .None
+}
+
+/// Matches `<atom>.store(val, order)` at `i` for a known `KnownType.Atomic`.
+priv fn match_method_atomic_store(
+    tokens: Vec<Token>
+    i: u64
+    block_start: u64
+    block_end: u64
+    lt: LocalTypes
+) -> Option<AtomicStoreSite> {
+    if is_prev_dot(tokens, i, block_start)
+        || tokens[i].kind != TokenKind.Ident
+        || tokens[i].kw != Keyword.None
+        || i + 2 >= block_end
+        || tokens[i + 1].kind != TokenKind.Dot
+        || !is_ident_text(tokens, i + 2, "store")
+        || lookup_local_type(lt, tokens[i].text) != KnownType.Atomic {
+        return .None
+    }
+    let lp = skip_generics_in(tokens, i + 3, block_end)
+    if lp >= block_end || tokens[lp].kind != TokenKind.LParen {
+        return .None
+    }
+    let rp = find_matching_paren_in(tokens, lp, block_end)
+    let args = split_top_level_args(tokens, lp, rp)
+    if args.is_empty() {
+        return .None
+    }
+    let span = merge_span(tokens[i].span, tokens[i + 2].span)
+    let next_pos = if rp < block_end { rp + 1 } else { block_end }
+    .Some(AtomicStoreSite {
+        atom: tokens[i].text.clone()
+        val_range: args[0]
+        span: span
+        next_pos: next_pos
+    })
+}
+
+/// Matches `[std.sync.]Atomic.store(<atom>, val, order)` at `i` for a known `KnownType.Atomic`.
+priv fn match_qualified_atomic_store(
+    tokens: Vec<Token>
+    i: u64
+    block_start: u64
+    block_end: u64
+    lt: LocalTypes
+) -> Option<AtomicStoreSite> {
+    if !is_dotted_chain_at(tokens, i, block_start, block_end) {
+        return .None
+    }
+    let p = i
+    let path = parse_dotted_path_in(tokens, mut p, block_end)
+    if path != "Atomic.store" && path != "std.sync.Atomic.store" {
+        return .None
+    }
+    let lp = skip_generics_in(tokens, p, block_end)
+    if lp >= block_end || tokens[lp].kind != TokenKind.LParen {
+        return .None
+    }
+    let rp = find_matching_paren_in(tokens, lp, block_end)
+    let args = split_top_level_args(tokens, lp, rp)
+    if args.len() < 2 {
+        return .None
+    }
+    let .Some(atom) = bare_arg_ident(tokens, args[0]) else {
+        return .None
+    }
+    if lookup_local_type(lt, atom) != KnownType.Atomic {
+        return .None
+    }
+    let span = merge_span(tokens[i].span, tokens[p - 1].span)
+    let next_pos = if rp < block_end { rp + 1 } else { block_end }
+    .Some(AtomicStoreSite {
+        atom: atom
+        val_range: args[1]
+        span: span
+        next_pos: next_pos
+    })
+}
+
+/// Matches `<atom>.store(val, order)` or `[std.sync.]Atomic.store(<atom>, val, order)` at `i`.
+priv fn match_atomic_store_at(
+    tokens: Vec<Token>
+    i: u64
+    block_start: u64
+    block_end: u64
+    lt: LocalTypes
+) -> Option<AtomicStoreSite> {
+    if match_method_atomic_store(tokens, i, block_start, block_end, lt) is .Some(site) {
+        return .Some(site)
+    }
+    match_qualified_atomic_store(tokens, i, block_start, block_end, lt)
+}
+
+/// Updates `loaded` for a binding or reassignment `name = rhs`.
+priv fn update_loaded_binding(
+    tokens: Vec<Token>
+    name: str
+    rhs: TokenRange
+    lt: LocalTypes
+    mut loaded: Map<str, str>
+) {
+    if name == "_" {
+        return
+    }
+    if find_loaded_atomic_in(tokens, rhs, lt) is .Some(atom) {
+        loaded.insert(name.clone(), move atom)
+        return
+    }
+    if find_derived_atomic_in(tokens, rhs, loaded) is .Some(atom) {
+        loaded.insert(name.clone(), move atom)
+        return
+    }
+    let _ = loaded.remove(name)
+}
+
+/// Returns true if `lt` contains at least one local variable of `target` type.
+priv fn has_known_type(lt: LocalTypes, target: KnownType) -> bool {
+    for k in lt.types.keys_view() {
+        if lt.types.lookup(k) is .Some(ty) && ty == target {
+            return true
+        }
+    }
+    false
+}
+
+/// Clears pattern binders in a destructuring `let` from `loaded`, returning the index after `=` (or stop pos).
+priv fn remove_destructuring_let_binders(
+    tokens: Vec<Token>
+    start: u64
+    limit: u64
+    mut loaded: Map<str, str>
+) -> u64 {
+    let pos = start
+    let d = DelimDepth {}
+    while pos < limit {
+        let k = tokens[pos].kind
+        if k == TokenKind.Eof {
+            break
+        }
+        if delim_depth_is_zero(d) && is_let_pattern_end(tokens, start, pos, k) {
+            return if k == TokenKind.Eq { pos + 1 } else { pos }
+        }
+        if is_pattern_binder_ident(tokens, pos, start, limit) {
+            let _ = loaded.remove(tokens[pos].text)
+        }
+        step_delim_depth(k, mut d)
+        pos += 1
+    }
+    pos
+}
+
+/// Processes a `let` statement for `ON604` load tracking, returning the next scan index.
+priv fn handle_on604_let(
+    tokens: Vec<Token>
+    i: u64
+    limit: u64
+    lt: LocalTypes
+    mut loaded: Map<str, str>
+) -> u64 {
+    let is_plain_let = i + 2 < limit
+        && tokens[i + 1].kind == TokenKind.Ident
+        && tokens[i + 1].kw == Keyword.None
+        && (tokens[i + 2].kind == TokenKind.Colon || tokens[i + 2].kind == TokenKind.Eq)
+    if !is_plain_let {
+        return remove_destructuring_let_binders(tokens, i + 1, limit, mut loaded)
+    }
+    let name = tokens[i + 1].text
+    let eq_pos = if tokens[i + 2].kind == TokenKind.Colon {
+        find_let_type_end(tokens, i + 3, limit)
+    } else {
+        i + 2
+    }
+    if eq_pos >= limit || tokens[eq_pos].kind != TokenKind.Eq {
+        return i + 1
+    }
+    let rhs_start = eq_pos + 1
+    let rhs_end = find_rhs_end(tokens, rhs_start, limit)
+    update_loaded_binding(tokens, name, TokenRange { start: rhs_start, end: rhs_end }, lt, mut loaded)
+    rhs_start
+}
+
+/// Removes all pattern binder identifiers in `[start, end)` from `loaded`.
+priv fn remove_pattern_binders(
+    tokens: Vec<Token>
+    start: u64
+    end: u64
+    mut loaded: Map<str, str>
+) {
+    let p = start
+    while p < end {
+        if is_pattern_binder_ident(tokens, p, start, end) {
+            let _ = loaded.remove(tokens[p].text)
+        }
+        p += 1
+    }
+}
+
+/// Clears `for <pat> in` pattern binders from `loaded`, returning the index after `in`.
+priv fn handle_on604_for(
+    tokens: Vec<Token>
+    i: u64
+    limit: u64
+    mut loaded: Map<str, str>
+) -> u64 {
+    let pos = i + 1
+    let d = DelimDepth {}
+    let in_pos = limit
+    while pos < limit {
+        let k = tokens[pos].kind
+        if delim_depth_is_zero(d) {
+            if tokens[pos].kw == Keyword.In {
+                in_pos = pos
+                break
+            }
+            if k == TokenKind.LBrace || k == TokenKind.Semi || k == TokenKind.RBrace || k == TokenKind.Eof {
+                return i + 1
+            }
+        }
+        step_delim_depth(k, mut d)
+        pos += 1
+    }
+    if in_pos >= limit {
+        return i + 1
+    }
+    remove_pattern_binders(tokens, i + 1, in_pos, mut loaded)
+    in_pos + 1
+}
+
+/// Clears pattern binders in `is .Variant(x, ...)` from `loaded`, returning the next scan index.
+priv fn handle_on604_is(
+    tokens: Vec<Token>
+    is_idx: u64
+    limit: u64
+    mut loaded: Map<str, str>
+) -> u64 {
+    let pos = is_idx + 1
+    if pos < limit && tokens[pos].kind == TokenKind.Dot {
+        pos += 1
+    }
+    let _ = parse_dotted_path_in(tokens, mut pos, limit)
+    if pos >= limit || tokens[pos].kind != TokenKind.LParen {
+        return is_idx + 1
+    }
+    let close = find_matching_paren_in(tokens, pos, limit)
+    remove_pattern_binders(tokens, pos + 1, close, mut loaded)
+    if close < limit { close + 1 } else { limit }
+}
+
+/// Shallow-clones a `Map<str, str>` for lexical block scoping.
+priv fn clone_str_map(m: Map<str, str>) -> Map<str, str> {
+    if m.is_empty() {
+        return Map.new()
+    }
+    let out: Map<str, str> = Map.new()
+    for k in m.keys_view() {
+        if m.lookup(k) is .Some(v) {
+            out.insert(k.clone(), move v)
+        }
+    }
+    out
+}
+
+/// Finds the end of an unbraced pipe closure expression or match arm expression.
+priv fn find_scoped_expr_end(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
+    let pos = start
+    let d = DelimDepth {}
+    while pos < limit {
+        let k = tokens[pos].kind
+        if k == TokenKind.Eof {
+            break
+        }
+        if delim_depth_is_zero(d) {
+            if k == TokenKind.Comma
+                || k == TokenKind.RParen
+                || k == TokenKind.RBracket
+                || is_rhs_terminator(tokens, start, pos, k) {
+                break
+            }
+        }
+        step_delim_depth(k, mut d)
+        pos += 1
+    }
+    pos
+}
+
+/// Removes closure parameter names from `loaded` so shadowed parameters are not confused with outer atomic loads.
+priv fn remove_closure_params(
+    tokens: Vec<Token>
+    start: u64
+    arrow_idx: u64
+    mut loaded: Map<str, str>
+) {
+    let pos = start
+    while pos < arrow_idx {
+        if is_tok_kw(tokens, pos, .Mut) || is_tok_kw(tokens, pos, .Move) {
+            pos += 1
+        }
+        if pos < arrow_idx && tokens[pos].kind == TokenKind.Ident {
+            let _ = loaded.remove(tokens[pos].text)
+            pos += 1
+        }
+        if pos < arrow_idx && tokens[pos].kind == TokenKind.Colon {
+            pos = skip_closure_param_type(tokens, pos + 1, arrow_idx + 1) ?? arrow_idx
+        }
+        if pos < arrow_idx && tokens[pos].kind == TokenKind.Comma {
+            pos += 1
+        } else {
+            break
+        }
+    }
+}
+
+/// Steps into a nested braced block or closure for `ON604`, returning the next scan index.
+priv fn scan_on604_nested_brace(
+    mut ctx: FileContext
+    item_name: str
+    lt: LocalTypes
+    open_b: u64
+    limit: u64
+    loaded: Map<str, str>
+) -> u64 {
+    let close_b = find_matching_brace_in(ctx.ast.tokens, open_b, limit)
+    let inner_loaded = clone_str_map(loaded)
+    let inner_start = open_b + 1
+    if find_closure_arrow(ctx.ast.tokens, open_b + 1, close_b) is .Some(arrow_idx) {
+        remove_closure_params(ctx.ast.tokens, open_b + 1, arrow_idx, mut inner_loaded)
+        inner_start = arrow_idx + 1
+    }
+    scan_on604_block(
+        mut ctx
+        item_name
+        lt
+        TokenRange { start: inner_start, end: close_b }
+        mut inner_loaded
+    )
+    if close_b < limit { close_b + 1 } else { limit }
+}
+
+/// Steps into a pipe closure `|...| ...` for `ON604`, returning the next scan index if matched.
+priv fn scan_on604_pipe_closure(
+    mut ctx: FileContext
+    item_name: str
+    lt: LocalTypes
+    open_pipe: u64
+    limit: u64
+    loaded: Map<str, str>
+) -> Option<u64> {
+    let .Some(close_pipe) = find_pipe_closure_end(ctx.ast.tokens, open_pipe, limit) else {
+        return .None
+    }
+    let body_start = close_pipe + 1
+    if body_start >= limit {
+        return .None
+    }
+    let pipe_loaded = clone_str_map(loaded)
+    remove_closure_params(ctx.ast.tokens, open_pipe + 1, close_pipe, mut pipe_loaded)
+    let is_braced = ctx.ast.tokens[body_start].kind == TokenKind.LBrace
+        || ctx.ast.tokens[body_start].kind == TokenKind.Arrow
+    if is_braced {
+        let .Some(body_range) = pipe_closure_body_range(ctx.ast.tokens, close_pipe, limit) else {
+            return .None
+        }
+        scan_on604_block(mut ctx, item_name, lt, body_range, mut pipe_loaded)
+        return .Some(if body_range.end < limit { body_range.end + 1 } else { limit })
+    }
+    let expr_end = find_scoped_expr_end(ctx.ast.tokens, body_start, limit)
+    scan_on604_block(
+        mut ctx
+        item_name
+        lt
+        TokenRange { start: body_start, end: expr_end }
+        mut pipe_loaded
+    )
+    .Some(expr_end)
+}
+
+/// Finds the top-level `=>` and optional `if` guard index for a match arm starting at `start`.
+@derive(Copy)
+priv struct MatchArmHeader {
+    pat_end: u64
+    arrow: u64
+}
+
+priv fn find_match_arm_header(tokens: Vec<Token>, start: u64, end: u64) -> Option<MatchArmHeader> {
+    let pos = start
+    let d = DelimDepth {}
+    let guard_pos: Option<u64> = .None
+    while pos < end {
+        let k = tokens[pos].kind
+        if delim_depth_is_zero(d) {
+            if k == TokenKind.FatArrow {
+                return .Some(MatchArmHeader { pat_end: guard_pos ?? pos, arrow: pos })
+            }
+            if guard_pos.is_none() && tokens[pos].kw == Keyword.If {
+                guard_pos = .Some(pos)
+            }
+        }
+        step_delim_depth(k, mut d)
+        pos += 1
+    }
+    .None
+}
+
+/// Scans a single `match` arm body starting at `body_start` and returns the next arm index.
+priv fn scan_on604_match_arm_body(
+    mut ctx: FileContext
+    item_name: str
+    lt: LocalTypes
+    body_start: u64
+    end: u64
+    mut arm_loaded: Map<str, str>
+) -> u64 {
+    if body_start >= end {
+        return end
+    }
+    if ctx.ast.tokens[body_start].kind == TokenKind.LBrace {
+        let body_close = find_matching_brace_in(ctx.ast.tokens, body_start, end)
+        scan_on604_block(
+            mut ctx
+            item_name
+            lt
+            TokenRange { start: body_start + 1, end: body_close }
+            mut arm_loaded
+        )
+        return if body_close < end { body_close + 1 } else { end }
+    }
+    let expr_end = find_scoped_expr_end(ctx.ast.tokens, body_start, end)
+    scan_on604_block(
+        mut ctx
+        item_name
+        lt
+        TokenRange { start: body_start, end: expr_end }
+        mut arm_loaded
+    )
+    if expr_end < end && ctx.ast.tokens[expr_end].kind == TokenKind.Comma {
+        expr_end + 1
+    } else {
+        expr_end
+    }
+}
+
+/// Scans the arms inside a `match` body `(start..end)` for `ON604`, clearing arm pattern binders.
+priv fn scan_on604_match_body(
+    mut ctx: FileContext
+    item_name: str
+    lt: LocalTypes
+    start: u64
+    end: u64
+    loaded: Map<str, str>
+) {
+    let pos = start
+    while pos < end {
+        if ctx.ast.tokens[pos].kind == TokenKind.Comma {
+            pos += 1
+            continue
+        }
+        let .Some(hdr) = find_match_arm_header(ctx.ast.tokens, pos, end) else {
+            break
+        }
+        let arm_loaded = clone_str_map(loaded)
+        remove_pattern_binders(ctx.ast.tokens, pos, hdr.pat_end, mut arm_loaded)
+        if hdr.pat_end < hdr.arrow {
+            scan_on604_block(
+                mut ctx
+                item_name
+                lt
+                TokenRange { start: hdr.pat_end + 1, end: hdr.arrow }
+                mut arm_loaded
+            )
+        }
+        pos = scan_on604_match_arm_body(mut ctx, item_name, lt, hdr.arrow + 1, end, mut arm_loaded)
+    }
+}
+
+/// Locates the `{` opening a `match` body, skipping struct literals and parenthesized/bracketed subexpressions.
+priv fn find_match_body_brace(tokens: Vec<Token>, start: u64, limit: u64) -> Option<u64> {
+    let pos = start
+    let paren: u64 = 0
+    let bracket: u64 = 0
+    while pos < limit {
+        let k = tokens[pos].kind
+        if paren > 0 || bracket > 0 {
+            step_while_cond_depth(k, mut paren, mut bracket)
+            pos += 1
+            continue
+        }
+        match k {
+            .Semi | .RBrace | .Eof => return .None
+            .LBrace if is_struct_lit_brace(tokens, pos, limit) => {
+                pos = advance_past_delim(tokens, pos, limit, .LBrace, .RBrace)
+                continue
+            }
+            .LBrace => return .Some(pos)
+            _ => ()
+        }
+        step_while_cond_depth(k, mut paren, mut bracket)
+        pos += 1
+    }
+    .None
+}
+
+/// Scans a `match` expression at `i` for `ON604`, returning the next scan index if matched.
+priv fn scan_on604_match(
+    mut ctx: FileContext
+    item_name: str
+    lt: LocalTypes
+    i: u64
+    limit: u64
+    mut loaded: Map<str, str>
+) -> Option<u64> {
+    let .Some(match_open) = find_match_body_brace(ctx.ast.tokens, i + 1, limit) else {
+        return .None
+    }
+    scan_on604_block(
+        mut ctx
+        item_name
+        lt
+        TokenRange { start: i + 1, end: match_open }
+        mut loaded
+    )
+    let match_close = find_matching_brace_in(ctx.ast.tokens, match_open, limit)
+    scan_on604_match_body(mut ctx, item_name, lt, match_open + 1, match_close, loaded)
+    .Some(if match_close < limit { match_close + 1 } else { limit })
+}
+
+/// Handles keyword-led statements (`let`, `for`, `is`, `match`) for `ON604`.
+priv fn try_on604_keyword(
+    mut ctx: FileContext
+    item_name: str
+    lt: LocalTypes
+    i: u64
+    range: TokenRange
+    mut loaded: Map<str, str>
+) -> Option<u64> {
+    if is_prev_dot(ctx.ast.tokens, i, range.start) {
+        return .None
+    }
+    match tok_kw(ctx.ast.tokens, i) {
+        .Let => .Some(handle_on604_let(ctx.ast.tokens, i, range.end, lt, mut loaded))
+        .For => .Some(handle_on604_for(ctx.ast.tokens, i, range.end, mut loaded))
+        .Is => .Some(handle_on604_is(ctx.ast.tokens, i, range.end, mut loaded))
+        .Match => scan_on604_match(mut ctx, item_name, lt, i, range.end, mut loaded)
+        _ => .None
+    }
+}
+
+/// Processes a plain `name = rhs` reassignment for `ON604`, returning the next scan index if matched.
+priv fn try_on604_reassign(
+    tokens: Vec<Token>
+    i: u64
+    range: TokenRange
+    lt: LocalTypes
+    mut loaded: Map<str, str>
+) -> Option<u64> {
+    if is_prev_dot(tokens, i, range.start)
+        || tokens[i].kind != TokenKind.Ident
+        || tokens[i].kw != Keyword.None
+        || i + 1 >= range.end
+        || tokens[i + 1].kind != TokenKind.Eq {
+        return .None
+    }
+    let rhs_start = i + 2
+    let rhs_end = find_rhs_end(tokens, rhs_start, range.end)
+    update_loaded_binding(
+        tokens
+        tokens[i].text
+        TokenRange { start: rhs_start, end: rhs_end }
+        lt
+        mut loaded
+    )
+    .Some(rhs_start)
+}
+
+/// Scans a single brace-delimited block for `ON604` (`split_atomic_rmw`).
+priv fn scan_on604_block(
+    mut ctx: FileContext
+    item_name: str
+    lt: LocalTypes
+    range: TokenRange
+    mut loaded: Map<str, str>
+) {
+    let i = range.start
+    while i < range.end {
+        if ctx.ast.tokens[i].kind == TokenKind.LBrace {
+            i = scan_on604_nested_brace(mut ctx, item_name, lt, i, range.end, loaded)
+            continue
+        }
+        if ctx.ast.tokens[i].kind == TokenKind.Pipe {
+            if scan_on604_pipe_closure(mut ctx, item_name, lt, i, range.end, loaded) is .Some(next_i) {
+                i = next_i
+                continue
+            }
+        }
+        if try_on604_keyword(mut ctx, item_name, lt, i, range, mut loaded) is .Some(next_i) {
+            i = next_i
+            continue
+        }
+        if try_on604_reassign(ctx.ast.tokens, i, range, lt, mut loaded) is .Some(next_i) {
+            i = next_i
+            continue
+        }
+        if match_atomic_store_at(ctx.ast.tokens, i, range.start, range.end, lt) is .Some(site) {
+            let is_split = range_loads_atomic(ctx.ast.tokens, site.val_range, site.atom, lt)
+                || range_uses_loaded_var(ctx.ast.tokens, site.val_range, site.atom, loaded)
+            if is_split {
+                emit(
+                    mut ctx
+                    .ON604
+                    site.span
+                    item_name
+                    "non-atomic load-then-store on `${site.atom}` in `$item_name` risks lost updates under concurrency"
+                    "use an atomic read-modify-write such as `${site.atom}.fetch_add(...)`, `fetch_sub`, `fetch_or`, `fetch_and`, or `compare_exchange`"
+                )
+            }
+            i = site.next_pos
+            continue
+        }
+        i += 1
+    }
+}
+
+/// Checks a single function or test body for `ON604` (`split_atomic_rmw`).
+priv fn check_on604_body(
+    mut ctx: FileContext
+    item_name: str
+    lt: LocalTypes
+    range: TokenRange
+) {
+    if !has_known_type(lt, .Atomic) {
+        return
+    }
+    let loaded: Map<str, str> = Map.new()
+    scan_on604_block(mut ctx, item_name, lt, range, mut loaded)
+}
+
+/// Result of scanning a `while` condition or loop body for `ON605` (`busy_wait_sleep`).
+@derive(Copy)
+priv struct PollScanResult {
+    ok: bool
+    sleep_span: Option<Span>
+}
+
+/// Returns true if `seg` is a recognized read-only / polling method name for `ON605`.
+priv fn is_polling_method_name(seg: view str) -> bool {
+    match seg {
+        "is_set" | "is_empty" | "len" | "try_recv" | "with_mutex" | "with" => true
+        _ => false
+    }
+}
+
+/// Returns true if the call at `lp` has a single atomic load ordering argument.
+priv fn is_atomic_load_ordering_arg(tokens: Vec<Token>, lp: u64, limit: u64) -> bool {
+    if lp >= limit || tokens[lp].kind != TokenKind.LParen {
+        return false
+    }
+    let rp = find_matching_paren_in(tokens, lp, limit)
+    let args = split_top_level_args(tokens, lp, rp)
+    if args.len() != 1 {
+        return false
+    }
+    let arg = args[0]
+    if arg.start >= arg.end {
+        return false
+    }
+    if tokens[arg.start].kind == TokenKind.Dot {
+        if arg.start + 2 != arg.end || tokens[arg.start + 1].kind != TokenKind.Ident {
+            return false
+        }
+        return match tokens[arg.start + 1].text {
+            "Relaxed" | "Acquire" | "SeqCst" => true
+            _ => false
+        }
+    }
+    let p = arg.start
+    let path = parse_dotted_path_in(tokens, mut p, arg.end)
+    if p != arg.end {
+        return false
+    }
+    match path {
+        "Ordering.Relaxed" | "Ordering.Acquire" | "Ordering.SeqCst"
+            | "std.sync.Ordering.Relaxed" | "std.sync.Ordering.Acquire"
+            | "std.sync.Ordering.SeqCst" => true
+        _ => false
+    }
+}
+
+/// Returns true if `path` is a recognized qualified polling call for `ON605`.
+priv fn is_polling_qualified_path(path: str) -> bool {
+    match path {
+        "Mutex.with" | "std.sync.Mutex.with"
+            | "Shared.with_mutex" | "std.sync.Shared.with_mutex"
+            | "Atomic.load" | "std.sync.Atomic.load"
+            | "WaitFlag.is_set" | "std.sync.WaitFlag.is_set"
+            | "Clock.now" | "std.sys.Clock.now" => true
+        _ => false
+    }
+}
+
+/// Returns true if `tokens[pos]` opens a call (`(...)` or parameterized trailing closure `{ x => ... }`).
+priv fn is_call_opener_at(tokens: Vec<Token>, pos: u64, limit: u64) -> bool {
+    pos < limit && (tokens[pos].kind == TokenKind.LParen || is_param_closure_brace(tokens, pos, limit))
+}
+
+/// Returns true if a dotted call path is an allowed read-only polling call for `ON605`.
+priv fn is_polling_dotted_call(
+    tokens: Vec<Token>
+    path: str
+    chain_start: u64
+    chain_end: u64
+    after_gen: u64
+    limit: u64
+    lt: LocalTypes
+) -> bool {
+    if is_polling_qualified_path(path) {
+        return true
+    }
+    if path.starts_with("std.") || starts_with_ascii_upper(path) {
+        return false
+    }
+    let seg: view str = path_last_segment(path)
+    if seg == "load" {
+        if chain_end == chain_start + 3 && lookup_local_type(lt, tokens[chain_start].text) == KnownType.Atomic {
+            return true
+        }
+        return is_atomic_load_ordering_arg(tokens, after_gen, limit)
+    }
+    is_polling_method_name(seg)
+}
+
+/// Returns true if `tokens[j]` disqualifies a loop body from being a simple busy-wait (`ON605`).
+priv fn is_forbidden_busy_wait_token(tokens: Vec<Token>, j: u64, end: u64) -> bool {
+    if tokens[j].kind == TokenKind.Question {
+        return true
+    }
+    match tokens[j].kw {
+        .Try | .Catch | .Fail | .For | .While | .Loop => true
+        .Continue => j + 1 < end && tokens[j + 1].kind == TokenKind.LParen
+        _ => false
+    }
+}
+
+/// Checks a dotted chain at `j` inside a busy-wait scan, advancing `j` and recording any `std.tasks.sleep` span.
+priv fn check_busy_wait_dotted(
+    tokens: Vec<Token>
+    mut j: u64
+    end: u64
+    allow_sleep: bool
+    lt: LocalTypes
+    mut sleep_span: Option<Span>
+) -> bool {
+    let chain_start = j
+    let start_span = tokens[j].span
+    let p = j
+    let path = parse_dotted_path_in(tokens, mut p, end)
+    let end_span = tokens[p - 1].span
+    let after_gen = skip_generics_in(tokens, p, end)
+    j = p
+    if !is_call_opener_at(tokens, after_gen, end) {
+        return true
+    }
+    if path == "std.tasks.sleep" {
+        if !allow_sleep {
+            return false
+        }
+        if sleep_span.is_none() {
+            sleep_span = .Some(merge_span(start_span, end_span))
+        }
+        return true
+    }
+    is_polling_dotted_call(tokens, path, chain_start, p, after_gen, end, lt)
+}
+
+/// Checks a `.method(...)` call on a non-ident receiver at `j` inside a busy-wait scan.
+priv fn is_allowed_dot_method_at(tokens: Vec<Token>, j: u64, end: u64) -> bool {
+    let name = tokens[j + 1].text
+    let after_gen = skip_generics_in(tokens, j + 2, end)
+    if !is_call_opener_at(tokens, after_gen, end) || starts_with_ascii_upper(name) {
+        return true
+    }
+    if name == "load" {
+        return is_atomic_load_ordering_arg(tokens, after_gen, end)
+    }
+    let seg: view str = name[0..name.len()]
+    is_polling_method_name(seg)
+}
+
+/// Returns true if tokens at `j` are an indirect call (`](` or `)(`) or a bare function call.
+priv fn is_disallowed_non_dot_call_at(tokens: Vec<Token>, j: u64, start: u64, end: u64) -> bool {
+    let k = tokens[j].kind
+    if (k == TokenKind.RBracket || k == TokenKind.RParen)
+        && j + 1 < end
+        && tokens[j + 1].kind == TokenKind.LParen {
+        return true
+    }
+    k == TokenKind.Ident
+        && tokens[j].kw == Keyword.None
+        && !is_prev_dot(tokens, j, start)
+        && is_call_opener_at(tokens, skip_generics_in(tokens, j + 1, end), end)
+}
+
+/// Scans `range` to verify every call is a recognized polling check (or `std.tasks.sleep` when `allow_sleep`).
+priv fn scan_range_for_busy_wait(
+    tokens: Vec<Token>
+    range: TokenRange
+    allow_sleep: bool
+    lt: LocalTypes
+) -> PollScanResult {
+    let sleep_span: Option<Span> = .None
+    let j = range.start
+    while j < range.end {
+        if is_forbidden_busy_wait_token(tokens, j, range.end) {
+            return PollScanResult { ok: false, sleep_span: .None }
+        }
+        if tokens[j].kw == Keyword.None && is_dotted_chain_at(tokens, j, range.start, range.end) {
+            if !check_busy_wait_dotted(tokens, mut j, range.end, allow_sleep, lt, mut sleep_span) {
+                return PollScanResult { ok: false, sleep_span: .None }
+            }
+            continue
+        }
+        if tokens[j].kind == TokenKind.Dot && j + 1 < range.end && tokens[j + 1].kind == TokenKind.Ident {
+            if !is_allowed_dot_method_at(tokens, j, range.end) {
+                return PollScanResult { ok: false, sleep_span: .None }
+            }
+            j += 2
+            continue
+        }
+        if is_disallowed_non_dot_call_at(tokens, j, range.start, range.end) {
+            return PollScanResult { ok: false, sleep_span: .None }
+        }
+        j += 1
+    }
+    PollScanResult { ok: true, sleep_span: sleep_span }
+}
+
+/// Updates `paren` and `bracket` nesting counters while scanning a `while` condition header.
+priv fn step_while_cond_depth(k: TokenKind, mut paren: u64, mut bracket: u64) {
+    match k {
+        .LParen => paren += 1
+        .RParen if paren > 0 => paren -= 1
+        .LBracket => bracket += 1
+        .RBracket if bracket > 0 => bracket -= 1
+        _ => ()
+    }
+}
+
+/// Returns the next position past a non-body `{ ... }` (closure, struct literal, or braced cond) if it is not the `while` body.
+priv fn skip_non_body_while_brace(tokens: Vec<Token>, pos: u64, limit: u64) -> Option<u64> {
+    let close_b = find_matching_brace_in(tokens, pos, limit)
+    if is_param_closure_brace(tokens, pos, limit) || is_struct_lit_brace(tokens, pos, limit) {
+        return .Some(if close_b < limit { close_b + 1 } else { limit })
+    }
+    if close_b + 1 < limit
+        && tokens[close_b + 1].kind == TokenKind.LBrace
+        && !starts_new_line(tokens, close_b + 1) {
+        return .Some(close_b + 1)
+    }
+    .None
+}
+
+/// Locates the `{` opening a `while` loop body, skipping closures and struct literals inside `<cond>`.
+priv fn find_while_body_brace(tokens: Vec<Token>, start: u64, limit: u64) -> Option<u64> {
+    let pos = start
+    let paren: u64 = 0
+    let bracket: u64 = 0
+    while pos < limit {
+        let k = tokens[pos].kind
+        if paren == 0 && bracket == 0 {
+            if k == TokenKind.Semi || k == TokenKind.RBrace || k == TokenKind.Eof {
+                return .None
+            }
+            if k == TokenKind.LBrace {
+                if skip_non_body_while_brace(tokens, pos, limit) is .Some(next_pos) {
+                    pos = next_pos
+                    continue
+                }
+                return .Some(pos)
+            }
+        }
+        step_while_cond_depth(k, mut paren, mut bracket)
+        pos += 1
+    }
+    .None
+}
+
+/// Emits an `ON605` (`busy_wait_sleep`) finding at `span`.
+priv fn emit_busy_wait_finding(mut ctx: FileContext, item_name: str, span: Span) {
+    emit(
+        mut ctx
+        .ON605
+        span
+        item_name
+        "busy-wait loop polls with `std.tasks.sleep` in `$item_name`"
+        "block on `std.sync.WaitFlag` (`wait_cancel` / `wait_timeout`) or `Channel.recv` instead of polling with `std.tasks.sleep`"
+    )
+}
+
+/// Evaluates a `while` loop at `i` for `ON605`, returning the end of the loop body if flagged.
+priv fn try_flag_busy_wait_while(
+    mut ctx: FileContext
+    item_name: str
+    i: u64
+    limit: u64
+    lt: LocalTypes
+) -> Option<u64> {
+    let .Some(open_b) = find_while_body_brace(ctx.ast.tokens, i + 1, limit) else {
+        return .None
+    }
+    let cond_range = TokenRange { start: i + 1, end: open_b }
+    let body_range = brace_scan_range(ctx.ast.tokens, open_b, limit)
+    if !scan_range_for_busy_wait(ctx.ast.tokens, cond_range, false, lt).ok {
+        return .None
+    }
+    let body_res = scan_range_for_busy_wait(ctx.ast.tokens, body_range, true, lt)
+    if !body_res.ok {
+        return .None
+    }
+    let .Some(span) = body_res.sleep_span else {
+        return .None
+    }
+    emit_busy_wait_finding(mut ctx, item_name, span)
+    .Some(if body_range.end < limit { body_range.end + 1 } else { limit })
+}
+
+/// Evaluates a bare `loop { ... }` at `i` for `ON605`, returning the end of the loop body if flagged.
+priv fn try_flag_busy_wait_loop(
+    mut ctx: FileContext
+    item_name: str
+    i: u64
+    limit: u64
+    lt: LocalTypes
+) -> Option<u64> {
+    if i + 1 >= limit || ctx.ast.tokens[i + 1].kind != TokenKind.LBrace {
+        return .None
+    }
+    let body_range = brace_scan_range(ctx.ast.tokens, i + 1, limit)
+    let body_res = scan_range_for_busy_wait(ctx.ast.tokens, body_range, true, lt)
+    if !body_res.ok {
+        return .None
+    }
+    let .Some(span) = body_res.sleep_span else {
+        return .None
+    }
+    emit_busy_wait_finding(mut ctx, item_name, span)
+    .Some(if body_range.end < limit { body_range.end + 1 } else { limit })
+}
+
+/// Checks a single function or test body for `ON605` (`busy_wait_sleep`).
+priv fn check_on605_body(mut ctx: FileContext, item_name: str, lt: LocalTypes, range: TokenRange) {
+    let i = range.start
+    while i < range.end {
+        if !is_prev_dot(ctx.ast.tokens, i, range.start) {
+            if is_tok_kw(ctx.ast.tokens, i, .While) {
+                if try_flag_busy_wait_while(mut ctx, item_name, i, range.end, lt) is .Some(next_i) {
+                    i = next_i
+                    continue
+                }
+            } else if is_tok_kw(ctx.ast.tokens, i, .Loop) {
+                if try_flag_busy_wait_loop(mut ctx, item_name, i, range.end, lt) is .Some(next_i) {
+                    i = next_i
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+}
+
 priv fn check_concurrency_body(
     mut ctx: FileContext
     item_name: str
@@ -480,8 +1719,10 @@ priv fn check_concurrency_body(
 ) {
     let .Some(range) = inner_body_range(ctx.ast.tokens, body) else { return }
     let lt = collect_local_types(params, ctx.ast.tokens, body)
-    check_on601_body(mut ctx, item_name, range, lt)
+    check_lock_body(mut ctx, item_name, range, lt)
     check_on602_body(mut ctx, item_name, range, [])
+    check_on604_body(mut ctx, item_name, lt, range)
+    check_on605_body(mut ctx, item_name, lt, range)
 }
 
 priv fn check_layer_defer_body(mut ctx: FileContext, layer_name: str, body: TokenRange) {
@@ -490,7 +1731,7 @@ priv fn check_layer_defer_body(mut ctx: FileContext, layer_name: str, body: Toke
     check_on602_body(mut ctx, layer_name, range, skip_ranges)
 }
 
-/// Evaluates `ON601` (`blocking_in_lock`) and `ON602` (`blocking_in_defer`) on `ctx`.
+/// Evaluates `ON601`..`ON605` concurrency rules on `ctx`.
 priv fn run_concurrency_rules(mut ctx: FileContext) {
     for item in ctx.ast.items {
         match item {
@@ -501,7 +1742,7 @@ priv fn run_concurrency_rules(mut ctx: FileContext) {
             }
             .Test(t) => {
                 if t.body is .Some(body) {
-                    check_concurrency_body(mut ctx, t.name, [], body)
+                    check_concurrency_body(mut ctx, t.name, t.params, body)
                 }
             }
             .Decl(d) if d.kind == DeclKind.Layer => {

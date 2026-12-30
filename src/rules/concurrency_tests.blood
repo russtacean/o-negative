@@ -482,3 +482,554 @@ pub layer MixedLayer(ch: Channel<u64>): Svc {
     assert findings[0].span.start_line == 5
 }
 
+// =========================================================================
+// ON603 — nested_mutex_lock
+// =========================================================================
+
+test "ON603 positive: re-entrant self-deadlock on same mutex receiver" {
+    let src = """
+namespace app
+
+pub fn bad_reentrant(shared: Shared<State>) {
+    shared.with_mutex { outer =>
+        shared.with_mutex { inner =>
+            outer.count += inner.count
+        }
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON603")
+    assert findings.len() == 1
+    assert findings[0].slug == "nested_mutex_lock"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].span.start_line == 5
+    assert findings[0].message.contains("re-entrant")
+    assert findings[0].message.contains("`shared`")
+    assert !findings[0].hint.is_empty()
+}
+
+test "ON603 positive: distinct mutex receivers risk AB-BA deadlock" {
+    let src = """
+namespace app
+
+pub fn bad_abba(a: Shared<State>, b: Shared<State>) {
+    a.with_mutex { src =>
+        b.with_mutex { dst =>
+            src.count += dst.count
+        }
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON603")
+    assert findings.len() == 1
+    assert findings[0].span.start_line == 5
+    assert findings[0].message.contains("AB-BA")
+}
+
+test "ON603 positive: Mutex.with, Shared.with_mutex, dotted receiver, and triple nesting" {
+    let src = """
+namespace app
+
+pub fn bad_forms(self: Pool, m: Mutex<u64>, other: Mutex<u64>) {
+    self.lock.with_mutex { a =>
+        Shared.with_mutex(self.lock) { b =>
+            a.count += b.count
+        }
+    }
+    Mutex.with(m) { x =>
+        other.with { y =>
+            m.with { z =>
+                let _ = x + y + z
+            }
+        }
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON603")
+    assert findings.len() == 3
+    assert findings[0].span.start_line == 5
+    assert findings[0].message.contains("re-entrant")
+    assert findings[0].message.contains("`self.lock`")
+    assert findings[1].span.start_line == 10
+    assert findings[1].message.contains("AB-BA")
+    assert findings[2].span.start_line == 11
+    assert findings[2].message.contains("re-entrant")
+    assert findings[2].message.contains("`m`")
+}
+
+test "ON603 positive: nested lock inside test block and alongside ON601" {
+    let src = """
+namespace app
+
+test "nested lock with sleep" {
+    a.with_mutex { x =>
+        b.with_mutex { y =>
+            std.tasks.sleep(5)
+            let _ = x + y
+        }
+    }
+}
+"""
+    let ast = parse_file("src/app_tests.blood", src)
+    let ctx = new_file_context(move ast)
+    run_concurrency_rules(mut ctx)
+    assert ctx.findings.len() == 2
+    assert ctx.findings[0].code == "ON601"
+    assert ctx.findings[0].span.start_line == 6
+    assert ctx.findings[1].code == "ON603"
+    assert ctx.findings[1].symbol == "nested lock with sleep"
+    assert ctx.findings[1].span.start_line == 5
+}
+
+test "ON603 negative: sequential non-nested locks do not trigger" {
+    let src = """
+namespace app
+
+pub fn good_sequential(a: Shared<State>, b: Shared<State>, m: Mutex<u64>) {
+    let delta = b.with_mutex { dst => dst.count }
+    a.with_mutex { src => src.count += delta }
+    a.with_mutex { src => src.count += 1 }
+    Mutex.with(m) { v => let _ = v }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON603")
+    assert findings.is_empty()
+}
+
+test "ON603 negative: Shared.with and non-mutex .with do not count as nested locks" {
+    let src = """
+namespace app
+
+pub fn good_shared_with(sm: Shared<State>, m: Mutex<u64>, shared: Shared<Holder>) {
+    Shared.with(sm) { a =>
+        std.sync.Shared.with(sm) { b =>
+            let _ = a + b
+        }
+    }
+    Shared.with(sm) { a =>
+        Mutex.with(m) { b =>
+            let _ = a + b
+        }
+    }
+    sm.with { a =>
+        m.with { b =>
+            let _ = a + b
+        }
+    }
+    shared.with_mutex { state =>
+        state.builder.with { b =>
+            b.timeout(5)
+        }
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON603")
+    assert findings.is_empty()
+}
+
+test "ON603 positive: view std.sync.Mutex and Mutex.new re-entrant" {
+    let src = """
+namespace app
+
+pub fn bad_view_nested(first: view std.sync.Mutex<u64>, second: view std.sync.Mutex<u64>) {
+    first.with { a =>
+        second.with { b =>
+            let _ = a + b
+        }
+    }
+    let m = Mutex.new(1)
+    m.with { x =>
+        m.with { y =>
+            let _ = x + y
+        }
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON603")
+    assert findings.len() == 2
+    assert findings[0].span.start_line == 5
+    assert findings[0].message.contains("AB-BA")
+    assert findings[1].span.start_line == 11
+    assert findings[1].message.contains("re-entrant")
+}
+
+// =========================================================================
+// ON604 — split_atomic_rmw
+// =========================================================================
+
+test "ON604 positive: bound variable load-then-store on Atomic param" {
+    let src = """
+namespace app
+
+pub fn bad_inc(hits: Atomic<u64>) {
+    let cur = hits.load(.Relaxed)
+    hits.store(cur + 1, .Relaxed)
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON604")
+    assert findings.len() == 1
+    assert findings[0].slug == "split_atomic_rmw"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].span.start_line == 5
+    assert findings[0].message.contains("`hits`")
+    assert !findings[0].hint.is_empty()
+}
+
+test "ON604 positive: inline store(load + 1) and qualified Atomic.load/Atomic.store" {
+    let src = """
+namespace app
+
+pub fn bad_variants(a: Atomic<u64>, b: std.sync.Atomic<u64>) {
+    a.store(a.load(.Relaxed) + 1, .Relaxed)
+    let cur = Atomic.load(b, .Acquire)
+    Atomic.store(b, cur | 1, .Release)
+    std.sync.Atomic.store(a, std.sync.Atomic.load(a, .Relaxed) + 2, .Relaxed)
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON604")
+    assert findings.len() == 3
+    assert findings[0].span.start_line == 4
+    assert findings[1].span.start_line == 6
+    assert findings[2].span.start_line == 7
+}
+
+test "ON604 positive: Atomic.new constructor tracking, derived binding, and test block" {
+    let src = """
+namespace app
+
+pub fn bad_ctor() {
+    let counter = Atomic.new(0)
+    let cur: u64 = counter.load(.Acquire)
+    let next = cur + 1
+    counter.store(next, .Release)
+}
+
+test "atomic split in test" {
+    let n = std.sync.Atomic.new(0)
+    let v = n.load(.Relaxed)
+    n.store(v + 1, .Relaxed)
+}
+"""
+    let ast = parse_file("src/app_tests.blood", src)
+    let findings = run_concurrency(move ast, "ON604")
+    assert findings.len() == 2
+    assert findings[0].symbol == "bad_ctor"
+    assert findings[0].span.start_line == 7
+    assert findings[1].symbol == "atomic split in test"
+    assert findings[1].span.start_line == 13
+}
+
+test "ON604 negative: constant store after load does not trigger" {
+    let src = """
+namespace app
+
+pub fn good_reset(flag: Atomic<bool>) -> bool {
+    let prev = flag.load(.Acquire)
+    flag.store(false, .Release)
+    prev
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON604")
+    assert findings.is_empty()
+}
+
+test "ON604 negative: unknown non-Atomic receiver fails closed" {
+    let src = """
+namespace app
+
+pub fn good_custom_store(cache: Cache) {
+    let cur = cache.load(.Relaxed)
+    cache.store(cur + 1, .Relaxed)
+    cache.store(cache.load(.Relaxed) + 1, .Relaxed)
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON604")
+    assert findings.is_empty()
+}
+
+test "ON604 negative: atomic RMW, distinct atomics, reassignment, and sibling scopes" {
+    let src = """
+namespace app
+
+pub fn good_rmw(a: Atomic<u64>, b: Atomic<u64>, xs: Vec<u64>) {
+    let _ = a.fetch_add(1, .Relaxed)
+    let cur = a.load(.Acquire)
+    let _ = a.compare_exchange(cur, cur + 1, .AcqRel, .Acquire)
+    b.store(cur + 1, .Release)
+    cur = 42
+    a.store(cur, .Release)
+    {
+        let tmp = a.load(.Relaxed)
+        let _ = tmp
+    }
+    let tmp = 7
+    a.store(tmp, .Relaxed)
+    let outer = a.load(.Relaxed)
+    xs.for_each { outer =>
+        a.store(outer + 1, .Relaxed)
+    }
+    let _ = outer
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON604")
+    assert findings.is_empty()
+}
+
+test "ON604 negative: shadowed binders in for, is, destructuring let, match, and pipe closure" {
+    let src = """
+namespace app
+
+pub fn good_shadowed(a: Atomic<u64>, items: Vec<u64>, opt: Option<u64>) {
+    let cur = a.load(.Acquire)
+    items.for_each(|cur| a.store(cur, .Release))
+    match opt {
+        .Some(cur) => a.store(cur, .Release)
+        .None => ()
+    }
+    if opt is .Some(cur) {
+        a.store(cur, .Release)
+    }
+    for cur in items {
+        a.store(cur, .Release)
+    }
+    let .Some(cur) = opt else { return }
+    a.store(cur, .Release)
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON604")
+    assert findings.is_empty()
+}
+
+test "ON604 positive: view Atomic<u64> load-then-store" {
+    let src = """
+namespace app
+
+pub fn bad_view_atomic(a: view Atomic<u64>) {
+    let cur = a.load(.Acquire)
+    a.store(cur + 1, .Release)
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON604")
+    assert findings.len() == 1
+    assert findings[0].span.start_line == 5
+}
+
+// =========================================================================
+// ON605 — busy_wait_sleep
+// =========================================================================
+
+test "ON605 positive: while polling atomic load with sleep" {
+    let src = """
+namespace app
+
+pub fn bad_spin(ready: Atomic<bool>) {
+    while !ready.load(.Acquire) {
+        std.tasks.sleep(10)
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON605")
+    assert findings.len() == 1
+    assert findings[0].slug == "busy_wait_sleep"
+    assert findings[0].severity == Severity.Advice
+    assert findings[0].span.start_line == 5
+    assert !findings[0].hint.is_empty()
+}
+
+test "ON605 positive: bare loop with WaitFlag.is_set, with_mutex cond, try_recv, and Clock.now" {
+    let src = """
+namespace app
+
+pub fn bad_polls(
+    flag: WaitFlag
+    shared: Shared<State>
+    ch: Channel<u64>
+    deadline: u64
+) {
+    loop {
+        if flag.is_set() {
+            break
+        }
+        std.tasks.sleep(5)
+    }
+    while shared.with_mutex { s => !s.done } {
+        std.tasks.sleep(10)
+    }
+    loop {
+        if ch.try_recv() is .Some(msg) {
+            let _ = msg
+            break
+        }
+        if std.sys.Clock.now() > deadline {
+            break
+        }
+        std.tasks.sleep(2)
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON605")
+    assert findings.len() == 3
+    assert findings[0].span.start_line == 13
+    assert findings[1].span.start_line == 16
+    assert findings[2].span.start_line == 26
+}
+
+test "ON605 positive: flags busy-wait loop inside test block" {
+    let src = """
+namespace app
+
+test "spin in test" {
+    while !ready.load(.Acquire) {
+        std.tasks.sleep(5)
+    }
+}
+"""
+    let ast = parse_file("src/app_tests.blood", src)
+    let findings = run_concurrency(move ast, "ON605")
+    assert findings.len() == 1
+    assert findings[0].symbol == "spin in test"
+    assert findings[0].span.start_line == 5
+}
+
+test "ON605 negative: retry loop calling non-polling function in cond does not trigger" {
+    let src = """
+namespace app
+
+pub fn good_retry() {
+    while !try_connect() {
+        std.tasks.sleep(100)
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON605")
+    assert findings.is_empty()
+}
+
+test "ON605 negative: periodic worker loop doing real work does not trigger" {
+    let src = """
+namespace app
+
+pub fn good_periodic(running: Atomic<bool>) {
+    while running.load(.Acquire) {
+        flush()
+        std.tasks.sleep(1000)
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON605")
+    assert findings.is_empty()
+}
+
+test "ON605 negative: stateful loop and loops with try, ?, recv, or nested loop do not trigger" {
+    let src = """
+namespace app
+
+pub fn good_other_loops(ready: Atomic<bool>, ch: Channel<u64>) fails { std.sys.IoError } {
+    loop (i: u64 = 0) {
+        if i >= 3 {
+            break
+        }
+        std.tasks.sleep(10)
+        continue(i + 1)
+    }
+    while !ready.load(.Acquire) {
+        let _ = try check_remote()
+        std.tasks.sleep(10)
+    }
+    while !ready.load(.Acquire) {
+        let _ = check_remote()?
+        std.tasks.sleep(10)
+    }
+    while !ready.load(.Acquire) {
+        let _ = ch.recv()
+        std.tasks.sleep(10)
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON605")
+    assert findings.is_empty()
+}
+
+test "ON605 negative: following bare block, cond ?/try, non-atomic .load, and indirect calls" {
+    let src = """
+namespace app
+
+pub fn good_edge_cases(
+    ready: Atomic<bool>
+    running: Atomic<bool>
+    store: Store
+    cache: Cache
+    key: str
+    id: u64
+    callbacks: Vec<Fn>
+    cb: Fn
+    i: u64
+) fails { std.sys.IoError } {
+    let attempts: u64 = 0
+    while !ready.load(.Acquire) {
+        attempts += 1
+    }
+    {
+        std.tasks.sleep(10)
+    }
+    while store.load(id)? == 0 {
+        std.tasks.sleep(100)
+    }
+    while try check() {
+        std.tasks.sleep(100)
+    }
+    while cache.load(key) == 0 {
+        std.tasks.sleep(500)
+    }
+    while running.load(.Acquire) {
+        callbacks[i]()
+        std.tasks.sleep(10)
+    }
+    while running.load(.Acquire) {
+        (cb)()
+        std.tasks.sleep(10)
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON605")
+    assert findings.is_empty()
+}
+
+test "ON605 positive: field atomic .load(.Acquire) and known Atomic param with variable ordering" {
+    let src = """
+namespace app
+
+pub fn bad_atomic_loads(self: Worker, ready: Atomic<bool>, ord: Ordering) {
+    while self.ready.load(.Acquire) {
+        std.tasks.sleep(10)
+    }
+    while ready.load(ord) {
+        std.tasks.sleep(10)
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON605")
+    assert findings.len() == 2
+    assert findings[0].span.start_line == 5
+    assert findings[1].span.start_line == 8
+}

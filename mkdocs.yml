@@ -124,6 +124,9 @@ nav:
           - "ON6xx · Concurrency":
               - "ON601 · blocking_in_lock": rules/ON601.md
               - "ON602 · blocking_in_defer": rules/ON602.md
+              - "ON603 · nested_mutex_lock": rules/ON603.md
+              - "ON604 · split_atomic_rmw": rules/ON604.md
+              - "ON605 · busy_wait_sleep": rules/ON605.md
       - Configuration: configuration.md
       - CLI reference: cli.md
       - Changelog: changelog.md

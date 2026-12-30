@@ -79,6 +79,9 @@ pub enum RuleId {
     ON501
     ON601
     ON602
+    ON603
+    ON604
+    ON605
 }
 
 /// Typed rule selector matching either an individual rule or an entire rule group.
@@ -133,7 +136,7 @@ priv struct RuleInfo {
     default_severity: Severity
 }
 
-/// Returns all 25 built-in rule identifiers in canonical code order.
+/// Returns all 28 built-in rule identifiers in canonical code order.
 priv fn all_rule_ids() -> Vec<RuleId> {
     [
         .ON101
@@ -161,6 +164,9 @@ priv fn all_rule_ids() -> Vec<RuleId> {
         .ON501
         .ON601
         .ON602
+        .ON603
+        .ON604
+        .ON605
     ]
 }
 
@@ -191,6 +197,9 @@ priv fn rule_info(id: RuleId) -> RuleInfo {
         .ON501 => RuleInfo { code: "ON501", slug: "boundary_violation", group: .ON5xx, default_severity: .Warn }
         .ON601 => RuleInfo { code: "ON601", slug: "blocking_in_lock", group: .ON6xx, default_severity: .Warn }
         .ON602 => RuleInfo { code: "ON602", slug: "blocking_in_defer", group: .ON6xx, default_severity: .Warn }
+        .ON603 => RuleInfo { code: "ON603", slug: "nested_mutex_lock", group: .ON6xx, default_severity: .Warn }
+        .ON604 => RuleInfo { code: "ON604", slug: "split_atomic_rmw", group: .ON6xx, default_severity: .Warn }
+        .ON605 => RuleInfo { code: "ON605", slug: "busy_wait_sleep", group: .ON6xx, default_severity: .Advice }
     }
 }
 
@@ -366,6 +375,24 @@ priv fn rule_docs(id: RuleId) -> (str, str, str, str) {
             "defer chan.send(done)",
             "let _ = chan.try_send(done)"
         )
+        .ON603 => (
+            "Acquiring a mutex inside another mutex lock closure risks deadlock",
+            "Blood mutexes are non-reentrant, so re-locking the same mutex deadlocks immediately, and nesting two distinct locks invites AB-BA lock-order inversion.",
+            "a.with_mutex { src =>\n    b.with_mutex { dst =>\n        src.count += dst.count\n    }\n}",
+            "let delta = b.with_mutex { dst => dst.count }\na.with_mutex { src => src.count += delta }"
+        )
+        .ON604 => (
+            "Separate `Atomic.load` and `Atomic.store` on the same atomic risks lost updates",
+            "Reading an atomic value, computing a new value, and writing it back with `.store` allows concurrent tasks to interleave and overwrite updates. Use an atomic RMW method such as `fetch_add` or `compare_exchange`.",
+            "let cur = hits.load(.Relaxed)\nhits.store(cur + 1, .Relaxed)",
+            "let _ = hits.fetch_add(1, .Relaxed)"
+        )
+        .ON605 => (
+            "Polling loop sleeps repeatedly with `std.tasks.sleep` instead of waiting on a signal",
+            "Busy-wait sleep loops burn CPU, add wakeup latency up to the sleep interval, and inflate step budgets under `Tasks.Deterministic`. Wait on `std.sync.WaitFlag` or `Channel.recv` instead.",
+            "while !ready.load(.Acquire) {\n    std.tasks.sleep(10)\n}",
+            "let _ = flag.wait_cancel(.None)"
+        )
     }
 }
 
@@ -386,7 +413,7 @@ priv fn rule_meta(id: RuleId) -> RuleMeta {
     }
 }
 
-/// Returns metadata for all 25 built-in rules in canonical code order.
+/// Returns metadata for all 28 built-in rules in canonical code order.
 priv fn all_rules() -> Vec<RuleMeta> {
     [rule_meta(id) for id in all_rule_ids()]
 }

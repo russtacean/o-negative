@@ -27,7 +27,7 @@ Value-taking flags accept both `--flag value` and `--flag=value`. Boolean flags 
 
 ### `oneg rules [--json]`
 
-Lists all 25 built-in rules (`ON101`–`ON602`) in canonical code order.
+Lists all 28 built-in rules (`ON101`–`ON605`) in canonical code order.
 
 - Default text output prints fixed-width columns: `code`, `default_severity`, `slug`, and `summary`.
 - `--json` emits a `schema_version: 1` JSON catalog; see [JSON output](#json-output).
@@ -40,6 +40,9 @@ ON102  warn    deep_nesting                Control-flow nesting depth exceeds th
 ON501  warn    boundary_violation          File references a symbol forbidden by an architectural boundary rule
 ON601  warn    blocking_in_lock            Blocking sleep, channel, or I/O call inside a mutex lock
 ON602  warn    blocking_in_defer           Blocking sleep, channel, or network call inside `defer` or `errdefer`
+ON603  warn    nested_mutex_lock           Acquiring a mutex inside another mutex lock closure risks deadlock
+ON604  warn    split_atomic_rmw            Separate `Atomic.load` and `Atomic.store` on the same atomic risks lost updates
+ON605  advice  busy_wait_sleep             Polling loop sleeps repeatedly with `std.tasks.sleep` instead of waiting on a signal
 ```
 
 ### `oneg explain <CODE|SLUG>`
@@ -174,7 +177,7 @@ Top-level fields:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `code` | `string` | Rule code (`"ON101"`–`"ON602"`) |
+| `code` | `string` | Rule code (`"ON101"`–`"ON605"`) |
 | `slug` | `string` | Rule slug (such as `"cognitive_complexity"`) |
 | `severity` | `string` | `"warn"` or `"advice"` |
 | `file` | `string` | Normalized source file path |

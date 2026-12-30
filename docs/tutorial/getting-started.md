@@ -121,5 +121,5 @@ src/headers.blood:4:5: warn[ON301] unannotated_str_slice: `key` slices `line` wi
 - [Suppress a report](../how-to/suppress-a-report.md) silences one finding inline and records why.
 - [Enforce boundaries](../how-to/boundaries.md) prevents modules in one layer from referencing another with `[[boundaries]]`.
 - [Pair with blood lint](../how-to/pair-with-blood-lint.md) combines `blood check`, `blood lint`, and `oneg` locally and in CI.
-- [Rules reference](../rules/index.md) documents all 25 rules (`ON101`–`ON602`).
+- [Rules reference](../rules/index.md) documents all 28 rules (`ON101`–`ON605`).
 - [Configuration](../configuration.md) and [Command line](../cli.md) document every setting, flag, and JSON field.

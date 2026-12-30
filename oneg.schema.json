@@ -167,7 +167,7 @@
     },
     "RuleSelector": {
       "type": "string",
-      "description": "Case-sensitive rule group prefix (ON1xx..ON6xx), rule code (ON101..ON602), or rule slug.",
+      "description": "Case-sensitive rule group prefix (ON1xx..ON6xx), rule code (ON101..ON605), or rule slug.",
       "enum": [
         "ON1xx",
         "ON2xx",
@@ -200,6 +200,9 @@
         "ON501",
         "ON601",
         "ON602",
+        "ON603",
+        "ON604",
+        "ON605",
         "cognitive_complexity",
         "deep_nesting",
         "duplicate_function_body",
@@ -224,7 +227,10 @@
         "ambient_dbg_call",
         "boundary_violation",
         "blocking_in_lock",
-        "blocking_in_defer"
+        "blocking_in_defer",
+        "nested_mutex_lock",
+        "split_atomic_rmw",
+        "busy_wait_sleep"
       ]
     }
   }

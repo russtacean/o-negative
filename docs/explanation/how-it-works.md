@@ -107,14 +107,14 @@ Under `oneg check --diff <REF>`, unchanged files skip single-file rules but are 
 
 ## Local type tracking
 
-Because `oneg` runs before type checking, rules that depend on a variable's type infer a small set of types locally inside each function or test body: `str`, `view str`, `Bytes`, `Vec`, `Map` (including `OrderedMap` and `SecureMap`), `Set`, and `Mutex`.
+Because `oneg` runs before type checking, rules that depend on a variable's type infer a small set of types locally inside each function or test body: `str`, `view str`, `Bytes`, `Vec`, `Map` (including `OrderedMap` and `SecureMap`), `Set`, `Atomic`, and `Mutex`.
 
 `oneg` learns these types from four local sources:
 
-1. **Parameter annotations** such as `raw: str`, `slice: view str`, `buf: std.bytes.Bytes`, `items: Vec<str>`, `index: Map<str, u64>`, `seen: Set<str>`, or `lock: Mutex<State>` (including `view Mutex`).
+1. **Parameter annotations** such as `raw: str`, `slice: view str`, `buf: std.bytes.Bytes`, `items: Vec<str>`, `index: Map<str, u64>`, `seen: Set<str>`, `hits: std.sync.Atomic<u64>`, or `lock: Mutex<State>` (including `view Atomic` and `view Mutex`).
 2. **Explicit `let` annotations** matching the same types (for example, `let out: Bytes = ...`).
 3. **String literals** (`"..."`, raw strings, and multiline strings infer `str`; byte literals `b"..."` remain unknown).
-4. **Recognized constructors and string-returning calls**: `Bytes.{new,with_capacity,zeroed}`, `Vec.{new,with_capacity}`, `Map.new`, `OrderedMap.new`, `SecureMap.new`, `Set.new`, and `Mutex.new` (with optional `std.` prefixes and trailing `?`), plus method chains ending in `.read_text(...)` or zero-argument `.to_str()` / `.trim()` (with optional `?`, excluding chains starting with `try` or containing arithmetic, comparison, boolean, or `is` operators).
+4. **Recognized constructors and string-returning calls**: `Bytes.{new,with_capacity,zeroed}`, `Vec.{new,with_capacity}`, `Map.new`, `OrderedMap.new`, `SecureMap.new`, `Set.new`, `Atomic.new`, and `Mutex.new` (with optional `std.` prefixes and trailing `?`), plus method chains ending in `.read_text(...)` or zero-argument `.to_str()` / `.trim()` (with optional `?`, excluding chains starting with `try` or containing arithmetic, comparison, boolean, or `is` operators).
 
 ### Staying conservative on uncertain bindings
 
@@ -144,7 +144,7 @@ priv fn parse_header(raw: str, entry: (str, u64), values: Vec<str>) {
 }
 ```
 
-Five rules consult local type tracking:
+Eight rules consult local type tracking:
 
 | Rule | How it uses local types |
 | --- | --- |
@@ -153,6 +153,9 @@ Five rules consult local type tracking:
 | [`ON303`](../rules/ON303.md) | Reports `s.clear()` only when `s` is known to be `str` (always reports explicit `std.text.clear(...)`) |
 | [`ON501`](../rules/ON501.md) | Ignores dotted chains whose leading name is a bound local or parameter in the enclosing body |
 | [`ON601`](../rules/ON601.md) | Requires a statically known `Mutex` receiver for unqualified `.with` closures (excluding lock-free `Shared.with` and non-mutex builders) |
+| [`ON603`](../rules/ON603.md) | Requires a statically known `Mutex` receiver for unqualified `.with` closures (excluding lock-free `Shared.with` and non-mutex builders) |
+| [`ON604`](../rules/ON604.md) | Reports split load-then-store updates only on receivers statically known to be `Atomic` |
+| [`ON605`](../rules/ON605.md) | Recognizes `.load(...)` in polling conditions when the receiver is known to be `Atomic` (or an ordering argument is passed) |
 
 ## Excluded directories
 

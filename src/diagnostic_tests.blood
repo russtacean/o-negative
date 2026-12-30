@@ -1,8 +1,8 @@
 namespace oneg
 
-test "all_rules has 25 unique non-empty rules" {
+test "all_rules has 28 unique non-empty rules" {
     let rules = all_rules()
-    assert rules.len() == 25
+    assert rules.len() == 28
     let codes: Set<str> = Set.new()
     let slugs: Set<str> = Set.new()
     for r in rules {
@@ -21,8 +21,8 @@ test "all_rules has 25 unique non-empty rules" {
         assert codes.insert(r.code.clone())
         assert slugs.insert(r.slug.clone())
     }
-    assert codes.len() == 25
-    assert slugs.len() == 25
+    assert codes.len() == 28
+    assert slugs.len() == 28
 }
 
 test "find_rule matches by code, slug, and returns None when missing" {
@@ -146,7 +146,7 @@ test "Span and Finding construct and compare with Eq" {
 
 test "all_rule_ids and typed RuleId metadata helpers stay consistent" {
     let ids = all_rule_ids()
-    assert ids.len() == 25
+    assert ids.len() == 28
     assert ids[3] == RuleId.ON104
     assert ids[4] == RuleId.ON105
     let seen_codes: Set<str> = Set.new()
@@ -174,9 +174,9 @@ test "all_rule_ids and typed RuleId metadata helpers stay consistent" {
             advice_count += 1
         }
     }
-    assert seen_codes.len() == 25
-    assert seen_slugs.len() == 25
-    assert advice_count == 7
+    assert seen_codes.len() == 28
+    assert seen_slugs.len() == 28
+    assert advice_count == 8
     assert rule_default_severity(.ON105) == Severity.Advice
     assert rule_default_severity(.ON206) == Severity.Advice
     assert rule_default_severity(.ON303) == Severity.Advice
@@ -184,10 +184,13 @@ test "all_rule_ids and typed RuleId metadata helpers stay consistent" {
     assert rule_default_severity(.ON403) == Severity.Advice
     assert rule_default_severity(.ON406) == Severity.Advice
     assert rule_default_severity(.ON407) == Severity.Advice
+    assert rule_default_severity(.ON605) == Severity.Advice
     assert rule_default_severity(.ON101) == Severity.Warn
     assert rule_default_severity(.ON104) == Severity.Warn
     assert rule_default_severity(.ON404) == Severity.Warn
     assert rule_default_severity(.ON405) == Severity.Warn
+    assert rule_default_severity(.ON603) == Severity.Warn
+    assert rule_default_severity(.ON604) == Severity.Warn
     assert rule_group(.ON101) == RuleGroup.ON1xx
     assert rule_group(.ON104) == RuleGroup.ON1xx
     assert rule_group(.ON105) == RuleGroup.ON1xx
@@ -201,6 +204,9 @@ test "all_rule_ids and typed RuleId metadata helpers stay consistent" {
     assert rule_group(.ON501) == RuleGroup.ON5xx
     assert rule_group(.ON601) == RuleGroup.ON6xx
     assert rule_group(.ON602) == RuleGroup.ON6xx
+    assert rule_group(.ON603) == RuleGroup.ON6xx
+    assert rule_group(.ON604) == RuleGroup.ON6xx
+    assert rule_group(.ON605) == RuleGroup.ON6xx
 }
 
 test "find_rule_id and parse_rule_group handle valid and invalid inputs" {
@@ -319,11 +325,14 @@ test "find_rule resolves ON104 and ON105 by code and slug" {
     assert_rule_lookup("ON105", "matchable_or_chain", .ON105, .ON1xx, .Advice)
 }
 
-test "find_rule and parse_rule_spec resolve ON404-ON407" {
+test "find_rule and parse_rule_spec resolve ON404-ON407 and ON603-ON605" {
     assert_rule_lookup("ON404", "live_layer_in_fn", .ON404, .ON4xx, .Warn)
     assert_rule_lookup("ON405", "shadowed_provide", .ON405, .ON4xx, .Warn)
     assert_rule_lookup("ON406", "broad_effect_row", .ON406, .ON4xx, .Advice)
     assert_rule_lookup("ON407", "ambient_dbg_call", .ON407, .ON4xx, .Advice)
+    assert_rule_lookup("ON603", "nested_mutex_lock", .ON603, .ON6xx, .Warn)
+    assert_rule_lookup("ON604", "split_atomic_rmw", .ON604, .ON6xx, .Warn)
+    assert_rule_lookup("ON605", "busy_wait_sleep", .ON605, .ON6xx, .Advice)
 
     assert find_rule("stacked_provide").is_none()
     assert find_rule("provide_in_loop").is_none()
@@ -334,7 +343,15 @@ test "find_rule and parse_rule_spec resolve ON404-ON407" {
     assert parse_rule_spec("live_layer_in_fn") == .Some(.Rule(.ON404))
     assert parse_rule_spec("ON406") == .Some(.Rule(.ON406))
     assert parse_rule_spec("broad_effect_row") == .Some(.Rule(.ON406))
+    assert parse_rule_spec("ON603") == .Some(.Rule(.ON603))
+    assert parse_rule_spec("nested_mutex_lock") == .Some(.Rule(.ON603))
+    assert parse_rule_spec("ON605") == .Some(.Rule(.ON605))
+    assert parse_rule_spec("busy_wait_sleep") == .Some(.Rule(.ON605))
     assert rule_matches_spec(.ON404, .Group(.ON4xx))
     assert rule_matches_spec(.ON407, .Group(.ON4xx))
+    assert rule_matches_spec(.ON603, .Group(.ON6xx))
+    assert rule_matches_spec(.ON604, .Group(.ON6xx))
+    assert rule_matches_spec(.ON605, .Group(.ON6xx))
     assert !rule_matches_spec(.ON404, .Group(.ON6xx))
+    assert !rule_matches_spec(.ON603, .Group(.ON4xx))
 }

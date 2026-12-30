@@ -9,6 +9,7 @@ pub enum KnownType {
     Vec
     Map
     Set
+    Atomic
     Mutex
     Unknown
 }
@@ -46,6 +47,7 @@ priv fn classify_sync_type(t: str) -> KnownType {
         t.clone()
     }
     match strip_generic_args(inner) {
+        "Atomic" | "std.sync.Atomic" => .Atomic
         "Mutex" | "std.sync.Mutex" => .Mutex
         _ => .Unknown
     }
@@ -152,6 +154,7 @@ priv fn classify_ctor_path(path: str) -> KnownType {
             | "OrderedMap.new" | "std.OrderedMap.new"
             | "SecureMap.new" | "std.SecureMap.new" => .Map
         "Set.new" | "std.Set.new" => .Set
+        "Atomic.new" | "std.sync.Atomic.new" => .Atomic
         "Mutex.new" | "std.sync.Mutex.new" => .Mutex
         _ => .Unknown
     }

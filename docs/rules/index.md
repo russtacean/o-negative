@@ -1,6 +1,6 @@
 # Rules
 
-`oneg` includes 25 rules across six groups (`ON1xx`–`ON6xx`). Use the table to find a rule, read its examples, and check its default severity.
+`oneg` includes 28 rules across six groups (`ON1xx`–`ON6xx`). Use the table to find a rule, read its examples, and check its default severity.
 
 - Press `/` to search by code, name, group, or description, or narrow by group, default severity, or scope.
 - Active filters are saved in the URL so you can share a filtered view.
@@ -34,6 +34,9 @@
 | [ON501](ON501.md) | `boundary_violation` | `ON5xx` | File references a symbol forbidden by an architectural boundary rule | warn | — |
 | [ON601](ON601.md) | `blocking_in_lock` | `ON6xx` | Blocking sleep, channel, or I/O call inside a mutex lock | warn | — |
 | [ON602](ON602.md) | `blocking_in_defer` | `ON6xx` | Blocking sleep, channel, or network call inside `defer` or `errdefer` | warn | — |
+| [ON603](ON603.md) | `nested_mutex_lock` | `ON6xx` | Acquiring a mutex inside another mutex lock closure risks deadlock | warn | — |
+| [ON604](ON604.md) | `split_atomic_rmw` | `ON6xx` | Separate `Atomic.load` and `Atomic.store` on the same atomic risks lost updates | warn | — |
+| [ON605](ON605.md) | `busy_wait_sleep` | `ON6xx` | Polling loop sleeps repeatedly with `std.tasks.sleep` instead of waiting on a signal | advice | — |
 <!-- RULES_TABLE_END -->
 
 See [Cross-file rules](../explanation/how-it-works.md#cross-file-rules) for how other files in the repository affect [`ON103`](ON103.md), and [Configuration](../configuration.md) for rule policy precedence.

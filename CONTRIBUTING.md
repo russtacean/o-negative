@@ -10,10 +10,10 @@ o-negative (`oneg`) is a standalone Blood binary declared in [package.blood](pac
   - `src/config/` — `oneg.toml` discovery, `extend` inheritance, strict validation, and glob matching.
   - `src/engine/` — directory discovery (`walk.blood`), parallel pipeline (`pipeline.blood`), inline suppressions (`suppress.blood`), and text/JSON reporting (`report.blood`).
   - `src/rules/` — rule implementations grouped by concern (`complexity`, `duplicates`, `matchable_if`, `matchable_or`, `tmp_paths`, `verify_calls`, `ownership`, `effects`, `provide_hygiene`, `boundaries`, `concurrency`).
-  - `src/diagnostic.blood` — canonical rule registry (`RuleId` `ON101`–`ON602`, `RuleGroup` `ON1xx`–`ON6xx`, `RuleMeta`, summaries, rationales, and examples).
+  - `src/diagnostic.blood` — canonical rule registry (`RuleId` `ON101`–`ON605`, `RuleGroup` `ON1xx`–`ON6xx`, `RuleMeta`, summaries, rationales, and examples).
   - `src/main.blood` — CLI argument parsing (`@derive(cli.Command)`), parallel execution, and exit-code dispatch.
 - `docs/` and [mkdocs.yml](mkdocs.yml) hold the [Material for MkDocs](https://squidfunk.github.io/mkdocs-material/) documentation site structured around Diátaxis (`tutorial/`, `how-to/`, `explanation/`, reference pages, and per-rule Markdown pages in `docs/rules/`).
-- `oneg.schema.json` is the Draft-07 JSON Schema for `oneg.toml` (6 rule groups and 56 `RuleSelector` values: 6 groups, 25 codes, and 25 slugs).
+- `oneg.schema.json` is the Draft-07 JSON Schema for `oneg.toml` (6 rule groups and 62 `RuleSelector` values: 6 groups, 28 codes, and 28 slugs).
 
 ## How a run works
 
@@ -59,7 +59,7 @@ Consider a repository where `src/a.blood` is unchanged and `src/b.blood` is modi
 
 ### Fail-closed local type tracking
 
-Rules such as `ON301`, `ON302`, `ON303`, `ON501`, and `ON601` rely on `src/syntax/local_types.blood` to distinguish known types (`Str`, `ViewStr`, `Bytes`, `Vec`, `Map`, `Set`, `Mutex`) from arbitrary values without a full compiler typechecker. Any ambiguity, reassignment to a different type, or shadowing binding in destructuring `let`, `for`, `loop`, `is` patterns, or closure parameters poisons that name to `KnownType.Unknown`, so rules skip uncertain sites instead of emitting false positives.
+Rules such as `ON301`, `ON302`, `ON303`, `ON501`, `ON601`, `ON603`, `ON604`, and `ON605` rely on `src/syntax/local_types.blood` to distinguish known types (`Str`, `ViewStr`, `Bytes`, `Vec`, `Map`, `Set`, `Atomic`, `Mutex`) from arbitrary values without a full compiler typechecker. Any ambiguity, reassignment to a different type, or shadowing binding in destructuring `let`, `for`, `loop`, `is` patterns, or closure parameters poisons that name to `KnownType.Unknown`, so rules skip uncertain sites instead of emitting false positives.
 
 ### Purity boundaries
 
@@ -85,7 +85,7 @@ blood build --release -o ./oneg
 3. Wire the rule entry point into `run_file_rules()` in [src/engine/pipeline.blood](src/engine/pipeline.blood) (or into `finalize_analyzed_files()` if the rule is cross-file).
 4. Add positive, negative, and edge-case tests in the rule's sibling `*_tests.blood` file, and update [src/diagnostic_tests.blood](src/diagnostic_tests.blood) if rule counts or lookup assertions change.
 5. Add a rule reference page at `docs/rules/<CODE>.md` containing `## Why is this bad?`, `## Example` (with a standalone `Use instead:` divider), and `## What it does`, and add it under the matching rule group (`ON1xx`–`ON6xx`: Structure & control flow, Suppressions & tests, Ownership & visibility, Effects & capabilities, Boundaries, Concurrency) in [mkdocs.yml](mkdocs.yml).
-6. Add the new rule code and slug (and group if new) to `definitions.RuleSelector.enum` in [oneg.schema.json](oneg.schema.json) (currently 56 values: 6 groups, 25 codes, and 25 slugs).
+6. Add the new rule code and slug (and group if new) to `definitions.RuleSelector.enum` in [oneg.schema.json](oneg.schema.json) (currently 62 values: 6 groups, 28 codes, and 28 slugs).
 7. Record the new rule in [CHANGELOG.md](CHANGELOG.md).
 
 ## Tests
