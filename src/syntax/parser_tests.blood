@@ -456,11 +456,59 @@ pub layer S.Wrap(x: u64 = 0): S needs { S } {
     let ast = parse_file("layer_wrap.blood", src)
     assert ast.items.len() == 2
     assert_decl_braced(ast.items[0], ast.tokens, .Layer, "S.Wrap", .Pub)
+    if ast.items[0] is .Decl(d) {
+        assert d.needs == ["S"]
+    } else {
+        assert false
+    }
     if ast.items[1] is .Fn(f) {
         assert f.name == "op"
         assert f.is_member
         assert !f.is_extern
         assert f.body.is_some()
+    } else {
+        assert false
+    }
+}
+
+test "parse layer header needs with constructor params, defaults, fails, and alias" {
+    let src = """
+namespace app
+
+pub layer StatefulStore(root: str = "/var/data", retries: u64 = 3): Store
+    needs { std.sys.Host, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let state = root
+    fn get() -> str {
+        state
+    }
+}
+
+priv layer RawAlias: RawSvc needs { std.os.Libc } = OtherRaw
+"""
+    let ast = parse_file("layers.blood", src)
+    assert ast.items.len() == 3
+
+    assert_decl_braced(ast.items[0], ast.tokens, .Layer, "StatefulStore", .Pub)
+    if ast.items[0] is .Decl(d) {
+        assert d.needs == ["std.sys.Host", "std.sys.Clock"]
+    } else {
+        assert false
+    }
+
+    if ast.items[1] is .Fn(f) {
+        assert f.name == "get"
+        assert f.is_member
+        assert f.body.is_some()
+    } else {
+        assert false
+    }
+
+    assert_decl_item(ast.items[2], .Layer, "RawAlias", .Priv)
+    if ast.items[2] is .Decl(d) {
+        assert d.needs == ["std.os.Libc"]
+        assert d.body.is_none()
     } else {
         assert false
     }

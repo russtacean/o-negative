@@ -24,9 +24,9 @@
 | [ON302](ON302.md) | `clone_on_borrowed_key` | `ON3xx` | Unnecessary `.clone()` passed to a key-borrowing collection method | warn | — |
 | [ON303](ON303.md) | `str_clear_in_pure` | `ON3xx` | Calling `.clear()` on a `str` demotes reachable tests out of `Pure` | advice | — |
 | [ON304](ON304.md) | `bare_item_visibility` | `ON3xx` | Top-level item omits explicit `pub` or `priv` visibility | warn | — |
-| [ON401](ON401.md) | `broad_host_effect` | `ON4xx` | Non-`main` function requests the broad `std.sys.Host` capability bundle | warn | — |
-| [ON402](ON402.md) | `raw_libc_effect` | `ON4xx` | Non-FFI function depends on raw `std.os.Libc` | advice | — |
-| [ON403](ON403.md) | `live_layer_in_test` | `ON4xx` | Unit test wires `std.sys.Host` or a `*.Live` layer | advice | — |
+| [ON401](ON401.md) | `broad_host_effect` | `ON4xx` | Non-`main` function or layer requests the broad `std.sys.Host` capability bundle | warn | — |
+| [ON402](ON402.md) | `raw_libc_effect` | `ON4xx` | Non-FFI function or layer depends on raw `std.os.Libc` | advice | — |
+| [ON403](ON403.md) | `live_layer_in_test` | `ON4xx` | Unit test wires a live host layer (`Host`, `*.Live`, `PoolTasks`, `SystemFs`, `FsSys`, `Libc`) | advice | — |
 | [ON501](ON501.md) | `boundary_violation` | `ON5xx` | File references a symbol forbidden by an architectural boundary rule | warn | — |
 | [ON601](ON601.md) | `blocking_in_lock` | `ON6xx` | Blocking sleep, channel, or I/O call inside a mutex lock | warn | — |
 | [ON602](ON602.md) | `blocking_in_defer` | `ON6xx` | Blocking channel or network call inside `defer` or `errdefer` | warn | — |

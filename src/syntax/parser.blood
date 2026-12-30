@@ -499,16 +499,31 @@ priv fn parse_member_fns(tokens: Vec<Token>, body: TokenRange, ctx: FnContext, m
     }
 }
 
-priv fn skip_decl_clause_block(tokens: Vec<Token>, mut pos: u64) -> bool {
+priv fn parse_decl_clause_block(
+    tokens: Vec<Token>
+    mut pos: u64
+    capture_needs: bool
+    mut needs: Vec<str>
+) -> bool {
     match tok_kw(tokens, pos) {
-        .Needs | .Fails => ()
-        _ => return false
+        .Needs => {
+            pos += 1
+            if capture_needs {
+                parse_path_set_into(tokens, mut pos, mut needs)
+            } else if tok_kind(tokens, pos) == TokenKind.LBrace {
+                pos = advance_past_delim(tokens, pos, tokens.len(), .LBrace, .RBrace)
+            }
+            true
+        }
+        .Fails => {
+            pos += 1
+            if tok_kind(tokens, pos) == TokenKind.LBrace {
+                pos = advance_past_delim(tokens, pos, tokens.len(), .LBrace, .RBrace)
+            }
+            true
+        }
+        _ => false
     }
-    pos += 1
-    if tok_kind(tokens, pos) == TokenKind.LBrace {
-        pos = advance_past_delim(tokens, pos, tokens.len(), .LBrace, .RBrace)
-    }
-    true
 }
 
 priv fn is_decl_header_stop(tokens: Vec<Token>, pos: u64) -> bool {
@@ -516,7 +531,12 @@ priv fn is_decl_header_stop(tokens: Vec<Token>, pos: u64) -> bool {
         || (starts_new_line(tokens, pos) && is_top_level_starter(tokens, pos))
 }
 
-priv fn skip_decl_header_to_body(tokens: Vec<Token>, mut pos: u64) {
+priv fn skip_decl_header_to_body(
+    tokens: Vec<Token>
+    mut pos: u64
+    capture_needs: bool
+    mut needs: Vec<str>
+) {
     let depth: u64 = 0
     while pos < tokens.len() {
         let k = tokens[pos].kind
@@ -524,7 +544,7 @@ priv fn skip_decl_header_to_body(tokens: Vec<Token>, mut pos: u64) {
             break
         }
         if depth == 0 {
-            if skip_decl_clause_block(tokens, mut pos) {
+            if parse_decl_clause_block(tokens, mut pos, capture_needs, mut needs) {
                 continue
             }
             if is_decl_header_stop(tokens, pos) {
@@ -558,11 +578,12 @@ priv fn parse_decl(
         n
     }
 
+    let needs: Vec<str> = []
     let body: Option<TokenRange> = if kind == DeclKind.Const || kind == DeclKind.TypeAlias {
         skip_non_braced_decl_tail(tokens, mut pos)
         .None
     } else {
-        skip_decl_header_to_body(tokens, mut pos)
+        skip_decl_header_to_body(tokens, mut pos, kind == DeclKind.Layer, mut needs)
         consume_braced_body(tokens, mut pos)
     }
 
@@ -572,6 +593,7 @@ priv fn parse_decl(
         name: name
         visibility: vis
         attrs: attrs
+        needs: needs
         body: body
         span: merge_span(start_span, end_span)
     }

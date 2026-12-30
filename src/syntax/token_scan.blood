@@ -372,6 +372,26 @@ priv fn provide_entry_leaf(entry: ProvideLayerEntry) -> view str {
     full
 }
 
+/// Returns the provider path without a trailing lowercase constructor method segment when called with `(...)`.
+priv fn provide_entry_base_path(entry: ProvideLayerEntry) -> str {
+    let n = entry.path.len()
+    let last_dot: Option<u64> = .None
+    for i in 0..n {
+        if entry.path.byte(i) == '.' {
+            last_dot = .Some(i)
+        }
+    }
+    if entry.followed_by_paren {
+        if last_dot is .Some(d) {
+            if d + 1 < n && is_ascii_lower(entry.path.byte(d + 1)) {
+                let base: view str = entry.path[0..d]
+                return base.to_owned()
+            }
+        }
+    }
+    entry.path.clone()
+}
+
 priv fn skip_provide_chain_tail(tokens: Vec<Token>, mut pos: u64, limit: u64) {
     while pos < limit {
         match tokens[pos].kind {
@@ -414,16 +434,146 @@ priv fn scan_provide_layer_ident(
     pos
 }
 
-priv fn skip_provide_cond_to_brace(tokens: Vec<Token>, mut j: u64, limit: u64) {
+priv fn find_provide_cond_brace(tokens: Vec<Token>, start: u64, limit: u64) -> u64 {
+    let pos = start
     let d = DelimDepth {}
-    while j < limit {
-        let k = tokens[j].kind
+    while pos < limit {
+        let k = tokens[pos].kind
         if delim_depth_is_zero(d) && k == TokenKind.LBrace {
-            j += 1
-            return
+            return pos
         }
         step_delim_depth(k, mut d)
-        j += 1
+        pos += 1
+    }
+    limit
+}
+
+priv fn skip_provide_cond_to_brace(tokens: Vec<Token>, mut j: u64, limit: u64) {
+    let brace = find_provide_cond_brace(tokens, j, limit)
+    j = if brace < limit { brace + 1 } else { limit }
+}
+
+priv fn find_match_arm_arrow(tokens: Vec<Token>, start: u64, limit: u64) -> Option<u64> {
+    let pos = start
+    let d = DelimDepth {}
+    while pos < limit {
+        let k = tokens[pos].kind
+        if k == TokenKind.Eof {
+            return .None
+        }
+        if delim_depth_is_zero(d) && k == TokenKind.FatArrow {
+            return .Some(pos)
+        }
+        step_delim_depth(k, mut d)
+        pos += 1
+    }
+    .None
+}
+
+priv fn is_provide_arm_continuation(tokens: Vec<Token>, pos: u64, limit: u64) -> bool {
+    if tokens[pos].kw == Keyword.Else {
+        return true
+    }
+    tokens[pos].kind == TokenKind.Dot
+        && pos + 1 < limit
+        && tokens[pos + 1].kind == TokenKind.Ident
+        && !starts_with_ascii_upper(tokens[pos + 1].text)
+}
+
+priv fn is_provide_arm_terminator(tokens: Vec<Token>, arm_start: u64, pos: u64, limit: u64) -> bool {
+    let k = tokens[pos].kind
+    if k == TokenKind.Comma || k == TokenKind.Semi {
+        return true
+    }
+    pos > arm_start
+        && starts_new_line(tokens, pos)
+        && !is_provide_arm_continuation(tokens, pos, limit)
+}
+
+priv fn find_provide_arm_expr_end(tokens: Vec<Token>, arm_start: u64, limit: u64) -> u64 {
+    let pos = arm_start
+    let d = DelimDepth {}
+    while pos < limit {
+        let k = tokens[pos].kind
+        if k == TokenKind.Eof {
+            break
+        }
+        if delim_depth_is_zero(d) && is_provide_arm_terminator(tokens, arm_start, pos, limit) {
+            break
+        }
+        step_delim_depth(k, mut d)
+        pos += 1
+    }
+    pos
+}
+
+priv fn scan_provide_match_body(
+    tokens: Vec<Token>
+    start: u64
+    limit: u64
+    mut entries: Vec<ProvideLayerEntry>
+) {
+    let pos = start
+    while pos < limit {
+        let k = tokens[pos].kind
+        if k == TokenKind.Comma || k == TokenKind.Semi {
+            pos += 1
+            continue
+        }
+        let .Some(arrow) = find_match_arm_arrow(tokens, pos, limit) else {
+            break
+        }
+        let arm_start = arrow + 1
+        if arm_start >= limit {
+            break
+        }
+        if tokens[arm_start].kind == TokenKind.LBrace {
+            let arm_close = find_matching_brace_in(tokens, arm_start, limit)
+            scan_provide_header_range(tokens, arm_start + 1, arm_close, mut entries)
+            pos = if arm_close < limit { arm_close + 1 } else { limit }
+        } else {
+            let arm_end = find_provide_arm_expr_end(tokens, arm_start, limit)
+            scan_provide_header_range(tokens, arm_start, arm_end, mut entries)
+            pos = arm_end
+        }
+    }
+}
+
+priv fn scan_provide_header_range(
+    tokens: Vec<Token>
+    start: u64
+    limit: u64
+    mut entries: Vec<ProvideLayerEntry>
+) {
+    let j = start
+    while j < limit {
+        let kw = tokens[j].kw
+        if kw == Keyword.If {
+            j += 1
+            skip_provide_cond_to_brace(tokens, mut j, limit)
+            continue
+        }
+        if kw == Keyword.Match {
+            let match_open = find_provide_cond_brace(tokens, j + 1, limit)
+            if match_open >= limit {
+                return
+            }
+            let match_close = find_matching_brace_in(tokens, match_open, limit)
+            scan_provide_match_body(tokens, match_open + 1, match_close, mut entries)
+            j = if match_close < limit { match_close + 1 } else { limit }
+            continue
+        }
+        if kw != Keyword.None {
+            j += 1
+            continue
+        }
+        match tokens[j].kind {
+            .Ident if !is_prev_dot(tokens, j, start) =>
+                j = scan_provide_layer_ident(tokens, j, limit, mut entries)
+            .LParen => j = advance_past_delim(tokens, j, limit, .LParen, .RParen)
+            .LBracket => j = advance_past_delim(tokens, j, limit, .LBracket, .RBracket)
+            _ => j += 1
+        }
     }
 }
 
@@ -434,26 +584,7 @@ priv fn parse_provide_header_layers(tokens: Vec<Token>, open_brace: u64, close_b
         return entries
     }
     let limit = clamp_tok_end(tokens, close_brace)
-    let j = open_brace + 1
-    while j < limit {
-        let kw = tokens[j].kw
-        if kw == Keyword.If || kw == Keyword.Match {
-            j += 1
-            skip_provide_cond_to_brace(tokens, mut j, limit)
-            continue
-        }
-        if kw != Keyword.None {
-            j += 1
-            continue
-        }
-        match tokens[j].kind {
-            .Ident if !is_prev_dot(tokens, j, open_brace + 1) =>
-                j = scan_provide_layer_ident(tokens, j, limit, mut entries)
-            .LParen => j = advance_past_delim(tokens, j, limit, .LParen, .RParen)
-            .LBracket => j = advance_past_delim(tokens, j, limit, .LBracket, .RBracket)
-            _ => j += 1
-        }
-    }
+    scan_provide_header_range(tokens, open_brace + 1, limit, mut entries)
     entries
 }
 

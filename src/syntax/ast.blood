@@ -74,6 +74,7 @@ pub struct DeclItem {
     pub name: str
     pub visibility: Visibility
     pub attrs: Vec<Attr>
+    pub needs: Vec<str> = []
     pub body: Option<TokenRange>
     pub span: Span
 }

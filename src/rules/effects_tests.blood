@@ -286,3 +286,189 @@ extern service SysRaw {
     let findings = run_effects("src/ffi.blood", src)
     assert findings.is_empty()
 }
+
+test "ON401 flags layer headers needing std.sys.Host and namespace-relative Host" {
+    let src = """
+namespace app
+
+pub layer AppStore(root: str = "."): Store needs { std.sys.Host } {
+    fn load(p: str) -> str { p }
+}
+
+pub layer CleanStore: Store needs { std.sys.Fs, std.sys.Clock } {
+    fn load(p: str) -> str { p }
+}
+"""
+    let findings = run_effects("src/store.blood", src)
+    assert findings.len() == 1
+    assert findings[0].code == "ON401"
+    assert findings[0].symbol == "AppStore"
+    assert findings[0].span.start_line == 3
+
+    let sys_src = """
+namespace std.sys
+
+pub layer SysLayer: Svc needs { Host } {
+    fn op() { () }
+}
+"""
+    let sys_findings = run_effects("src/sys_layer.blood", sys_src)
+    assert sys_findings.len() == 1
+    assert sys_findings[0].code == "ON401"
+    assert sys_findings[0].symbol == "SysLayer"
+
+    let user_src = """
+namespace ssh
+
+pub layer SshLayer: Svc needs { Host } {
+    fn op() { () }
+}
+"""
+    let user_findings = run_effects("src/ssh_layer.blood", user_src)
+    assert user_findings.is_empty()
+}
+
+test "ON402 flags layer headers needing std.os.Libc and skips FFI-attributed layers" {
+    let src = """
+namespace app
+
+pub layer RawLogger: Logger needs { std.os.Libc } {
+    fn log(msg: str) { () }
+}
+
+@extern
+pub layer FfiBridge: Logger needs { std.os.Libc } {
+    fn log(msg: str) { () }
+}
+
+pub layer SafeLogger: Logger needs { std.sys.Stdio } {
+    fn log(msg: str) { () }
+}
+"""
+    let findings = run_effects("src/logger.blood", src)
+    assert findings.len() == 1
+    assert findings[0].code == "ON402"
+    assert findings[0].severity == Severity.Advice
+    assert findings[0].symbol == "RawLogger"
+    assert findings[0].span.start_line == 3
+
+    let os_src = """
+namespace std.os
+
+priv layer OsRaw: Svc needs { Libc } {
+    fn op() { () }
+}
+"""
+    let os_findings = run_effects("src/os_layer.blood", os_src)
+    assert os_findings.len() == 1
+    assert os_findings[0].code == "ON402"
+    assert os_findings[0].symbol == "OsRaw"
+
+    let user_src = """
+namespace compat
+
+pub layer CompatLayer: Svc needs { Libc } {
+    fn op() { () }
+}
+"""
+    let user_findings = run_effects("src/compat_layer.blood", user_src)
+    assert user_findings.is_empty()
+}
+
+test "ON403 flags PoolTasks, SystemFs, FsSys, Libc, and namespace-relative equivalents" {
+    let src = """
+namespace app
+
+test "live host and pool layers" {
+    provide { std.tasks.PoolTasks, std.sys.SystemFs, std.sys.FsSys, std.os.Libc } {
+        assert true
+    }
+}
+"""
+    let findings = run_effects("src/live_extra_tests.blood", src)
+    assert findings.len() == 4
+    assert findings[0].code == "ON403"
+    assert findings[0].message.contains("std.tasks.PoolTasks")
+    assert findings[1].code == "ON403"
+    assert findings[1].message.contains("std.sys.SystemFs")
+    assert findings[2].code == "ON403"
+    assert findings[2].message.contains("std.sys.FsSys")
+    assert findings[3].code == "ON403"
+    assert findings[3].message.contains("std.os.Libc")
+
+    let tasks_ns = """
+namespace std.tasks
+
+test "bare pool in std.tasks" {
+    provide { PoolTasks } { assert true }
+}
+"""
+    assert run_effects("src/tasks_tests.blood", tasks_ns).len() == 1
+
+    let sys_ns = """
+namespace std.sys.fs
+
+test "bare fs layers in std.sys" {
+    provide { SystemFs, FsSys } { assert true }
+}
+"""
+    assert run_effects("src/sys_tests.blood", sys_ns).len() == 2
+
+    let os_ns = """
+namespace std.os
+
+test "bare libc in std.os" {
+    provide { Libc } { assert true }
+}
+"""
+    assert run_effects("src/os_tests.blood", os_ns).len() == 1
+}
+
+test "ON403 ignores user-defined PoolTasks, SystemFs, FsSys, and Libc outside std.*" {
+    let src = """
+namespace myapp
+
+test "custom test doubles" {
+    provide { PoolTasks, SystemFs, FsSys, Libc, Host } {
+        assert true
+    }
+}
+"""
+    let findings = run_effects("src/custom_tests.blood", src)
+    assert findings.is_empty()
+}
+
+test "ON403 flags lowercase builder constructors on live layers" {
+    let src = """
+namespace app
+
+test "live builders" {
+    let url = "postgres://localhost/test"
+    provide { Db.Live.connect(url), std.tasks.PoolTasks.with_threads(4) } {
+        assert true
+    }
+}
+"""
+    let findings = run_effects("src/builder_tests.blood", src)
+    assert findings.len() == 2
+    assert findings[0].code == "ON403"
+    assert findings[0].message.contains("Db.Live.connect")
+    assert findings[1].code == "ON403"
+    assert findings[1].message.contains("std.tasks.PoolTasks.with_threads")
+}
+
+test "ON403 ignores match arm patterns like Mode.Live in provide header" {
+    let src = """
+namespace app
+
+test "conditional mock provide" {
+    let mode = Mode.Test
+    provide { match mode { Mode.Live => Db.Mock, Mode.Test => Db.Fake } } {
+        assert true
+    }
+}
+"""
+    let findings = run_effects("src/match_tests.blood", src)
+    assert findings.is_empty()
+}
+

@@ -25,41 +25,72 @@ priv fn is_ffi_fn(attrs: Vec<Attr>) -> bool {
     has_attr(attrs, "extern") || has_attr(attrs, "c_fn") || has_attr(attrs, "export")
 }
 
-priv fn is_live_layer_path(path: str) -> bool {
-    path == "std.sys.Host" || path.ends_with(".Live")
+priv fn is_live_layer_path(path: str, ns: str) -> bool {
+    if path.ends_with(".Live") {
+        return true
+    }
+    match path {
+        "std.sys.Host" | "std.sys.SystemFs" | "std.sys.FsSys"
+            | "std.tasks.PoolTasks" | "std.os.Libc" => true
+        "Host" | "SystemFs" | "FsSys" => ns == "std.sys" || ns.starts_with("std.sys.")
+        "sys.Host" | "sys.SystemFs" | "sys.FsSys" => ns == "std"
+        "PoolTasks" => ns == "std.tasks" || ns.starts_with("std.tasks.")
+        "tasks.PoolTasks" => ns == "std"
+        "Libc" => ns == "std.os" || ns.starts_with("std.os.")
+        "os.Libc" => ns == "std"
+        _ => false
+    }
+}
+
+priv fn check_broad_host_needs(mut ctx: FileContext, name: str, span: Span, needs: Vec<str>) {
+    for need in needs {
+        if is_broad_host_need(need, ctx.ast.ns) {
+            emit(
+                mut ctx
+                .ON401
+                span
+                name
+                "`$name` requests the broad `$need` capability bundle"
+                "declare only the minimal services needed (e.g. std.sys.Fs, std.sys.Clock, std.sys.Stdio)"
+            )
+            break
+        }
+    }
+}
+
+priv fn check_raw_libc_needs(mut ctx: FileContext, name: str, span: Span, needs: Vec<str>) {
+    for need in needs {
+        if is_raw_libc_need(need, ctx.ast.ns) {
+            emit(
+                mut ctx
+                .ON402
+                span
+                name
+                "`$name` depends on raw `$need` outside mockable `Host`"
+                "prefer mockable std.sys.Stdio, std.sys.Fs, or std.sys.Env, or return u8 from main"
+            )
+            break
+        }
+    }
 }
 
 priv fn check_fn_effect_rules(mut ctx: FileContext, f: FnItem) {
     if !is_main_fn_name(f.name) {
-        for need in f.needs {
-            if is_broad_host_need(need, ctx.ast.ns) {
-                emit(
-                    mut ctx
-                    .ON401
-                    f.span
-                    f.name
-                    "`${f.name}` requests the broad `${need}` capability bundle"
-                    "declare only the minimal services needed (e.g. std.sys.Fs, std.sys.Clock, std.sys.Stdio)"
-                )
-                break
-            }
-        }
+        check_broad_host_needs(mut ctx, f.name, f.span, f.needs)
     }
 
     if !f.is_extern && !is_ffi_fn(f.attrs) {
-        for need in f.needs {
-            if is_raw_libc_need(need, ctx.ast.ns) {
-                emit(
-                    mut ctx
-                    .ON402
-                    f.span
-                    f.name
-                    "`${f.name}` depends on raw `${need}` outside mockable `Host`"
-                    "prefer mockable std.sys.Stdio, std.sys.Fs, or std.sys.Env, or return u8 from main"
-                )
-                break
-            }
-        }
+        check_raw_libc_needs(mut ctx, f.name, f.span, f.needs)
+    }
+}
+
+priv fn check_decl_effect_rules(mut ctx: FileContext, d: DeclItem) {
+    if d.kind != DeclKind.Layer {
+        return
+    }
+    check_broad_host_needs(mut ctx, d.name, d.span, d.needs)
+    if !is_ffi_fn(d.attrs) {
+        check_raw_libc_needs(mut ctx, d.name, d.span, d.needs)
     }
 }
 
@@ -71,7 +102,8 @@ priv fn check_test_live_layers(mut ctx: FileContext, t: TestItem) {
     let blocks = find_provide_blocks(ctx.ast.tokens, body)
     for block in blocks {
         for entry in block.layers {
-            if is_live_layer_path(entry.path) {
+            let base = provide_entry_base_path(entry)
+            if is_live_layer_path(base, ctx.ast.ns) {
                 emit(
                     mut ctx
                     .ON403
@@ -91,7 +123,7 @@ priv fn run_effect_rules(mut ctx: FileContext) {
         match ctx.ast.items[i] {
             .Fn(f) => check_fn_effect_rules(mut ctx, f)
             .Test(t) => check_test_live_layers(mut ctx, t)
-            .Decl(_) => ()
+            .Decl(d) => check_decl_effect_rules(mut ctx, d)
         }
     }
 }

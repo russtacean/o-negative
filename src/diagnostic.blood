@@ -295,20 +295,20 @@ priv fn rule_docs(id: RuleId) -> (str, str, str, str) {
             "priv fn helper(x: u64) -> u64 { x + 1 }"
         )
         .ON401 => (
-            "Non-`main` function requests the broad `std.sys.Host` capability bundle",
+            "Non-`main` function or layer requests the broad `std.sys.Host` capability bundle",
             "Requesting `std.sys.Host` violates least-privilege capabilities and forces every caller and test to wire the entire host. Declare only the specific services needed.",
             "pub fn load(p: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {\n    std.sys.Fs.read_text(p)?\n}",
             "pub fn load(p: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {\n    std.sys.Fs.read_text(p)?\n}"
         )
         .ON402 => (
-            "Non-FFI function depends on raw `std.os.Libc`",
+            "Non-FFI function or layer depends on raw `std.os.Libc`",
             "`std.os.Libc` sits outside `Host` and cannot be mocked in tests. Prefer `std.sys.Stdio`, `std.sys.Fs`, `std.sys.Env`, or returning `u8` from `main`.",
             "pub fn greet() needs { std.os.Libc } fails { std.os.Errno } {\n    std.os.print(\"hi\")?\n}",
             "pub fn greet() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    std.sys.Stdio.write_out(\"hi\")?\n}"
         )
         .ON403 => (
-            "Unit test wires `std.sys.Host` or a `*.Live` layer",
-            "Providing live OS layers demotes tests to non-deterministic, uncacheable `HostEffectful`. Use `MemFs`, `Clock.Fixed`, `Env.Test`, `Stdio.Capture`, or `Tasks.Deterministic` (or tag `@tag(\"integration\")`).",
+            "Unit test wires a live host layer (`Host`, `*.Live`, `PoolTasks`, `SystemFs`, `FsSys`, `Libc`)",
+            "Providing live OS or thread-pool layers demotes tests to non-deterministic, uncacheable `HostEffectful`. Use `MemFs`, `Clock.Fixed`, `Env.Test`, `Stdio.Capture`, or `Tasks.Deterministic` (or tag `@tag(\"integration\")`).",
             "test \"reads config\" {\n    provide { std.sys.Host } { ... }\n}",
             "test \"reads config\" {\n    provide { std.sys.MemFs } { ... }\n}"
         )

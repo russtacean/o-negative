@@ -744,6 +744,7 @@ test "run_cli check produces identical JSON under PoolTasks and Tasks.Determinis
         let det_json = std.sys.Stdio.Capture.stdout_text()?
         std.sys.Stdio.Capture.clear_stdout()
 
+        // oneg: allow(ON403) -- intentionally exercises PoolTasks against Tasks.Deterministic for parity
         let pool_code = provide { std.tasks.PoolTasks } {
             run_cli(["check", "--json", "/proj"])?
         }
@@ -770,6 +771,7 @@ test "run_cli check produces identical JSON under PoolTasks and Tasks.Determinis
 }
 
 test "run_cli check under PoolTasks reports first failing file deterministically" {
+    // oneg: allow(ON403) -- intentionally exercises PoolTasks for deterministic error ordering
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         std.sys.Env.Test.set("PWD", "/proj")
         std.sys.Fs.make_dir_all("/proj/src")?

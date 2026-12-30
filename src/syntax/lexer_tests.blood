@@ -497,3 +497,66 @@ test "parse_scrutinee_eq_const_in rejects non-constant, non-pure, float, ALL_CAP
     assert parse_scrutinee_eq_const_in(cut.tokens, 0, 2).is_none()
     assert parse_scrutinee_eq_const_in(cut.tokens, 5, 10).is_none()
 }
+
+test "provide_entry_base_path strips lowercase ctor methods and preserves variants and bare paths" {
+    let src = """
+provide {
+    Db.Live.connect(url),
+    std.tasks.PoolTasks.with_threads(4),
+    std.sys.MemFs.with_files(m),
+    std.sys.Clock.Fixed(0),
+    std.sys.Host
+} { work() }
+"""
+    let lexed = lex(src)
+    let blocks = find_provide_blocks(lexed.tokens, TokenRange { start: 0, end: lexed.tokens.len() })
+    assert blocks.len() == 1
+    assert blocks[0].layers.len() == 5
+    assert provide_entry_base_path(blocks[0].layers[0]) == "Db.Live"
+    assert provide_entry_base_path(blocks[0].layers[1]) == "std.tasks.PoolTasks"
+    assert provide_entry_base_path(blocks[0].layers[2]) == "std.sys.MemFs"
+    assert provide_entry_base_path(blocks[0].layers[3]) == "std.sys.Clock.Fixed"
+    assert provide_entry_base_path(blocks[0].layers[4]) == "std.sys.Host"
+}
+
+test "parse_provide_header_layers skips match arm patterns across newline, braced, and comma forms" {
+    let nl_src = """
+provide {
+    match mode {
+        Mode.Live => Db.Mock
+        Mode.Test => Db.Fake
+    }
+} { work() }
+"""
+    let nl_lexed = lex(nl_src)
+    let nl_blocks = find_provide_blocks(nl_lexed.tokens, TokenRange { start: 0, end: nl_lexed.tokens.len() })
+    assert nl_blocks.len() == 1
+    assert nl_blocks[0].layers.len() == 2
+    assert nl_blocks[0].layers[0].path == "Db.Mock"
+    assert nl_blocks[0].layers[1].path == "Db.Fake"
+
+    let braced_src = """
+provide {
+    match mode {
+        Mode.Live => { Db.Live }
+        Mode.Test => { Db.Mock }
+    }
+} { work() }
+"""
+    let braced_lexed = lex(braced_src)
+    let braced_blocks = find_provide_blocks(braced_lexed.tokens, TokenRange { start: 0, end: braced_lexed.tokens.len() })
+    assert braced_blocks.len() == 1
+    assert braced_blocks[0].layers.len() == 2
+    assert braced_blocks[0].layers[0].path == "Db.Live"
+    assert braced_blocks[0].layers[1].path == "Db.Mock"
+
+    let comma_src = "provide { match mode { Mode.A => Db.Mock, Mode.B => Db.Live.connect(url) } } { work() }"
+    let comma_lexed = lex(comma_src)
+    let comma_blocks = find_provide_blocks(comma_lexed.tokens, TokenRange { start: 0, end: comma_lexed.tokens.len() })
+    assert comma_blocks.len() == 1
+    assert comma_blocks[0].layers.len() == 2
+    assert comma_blocks[0].layers[0].path == "Db.Mock"
+    assert comma_blocks[0].layers[1].path == "Db.Live.connect"
+    assert comma_blocks[0].layers[1].followed_by_paren
+    assert provide_entry_base_path(comma_blocks[0].layers[1]) == "Db.Live"
+}

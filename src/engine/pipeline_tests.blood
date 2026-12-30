@@ -303,16 +303,16 @@ test "pipeline: suppression, per-file-ignores, deny promotion, truncation, and v
 
     let (all_findings, suppressed_count) = check_sources(move asts, cfg, .None)
     assert suppressed_count == 1
-    assert all_findings.len() == 3
+    assert all_findings.len() == 4
 
     let (emitted, summary, ok) = build_report_state(move all_findings, 2, suppressed_count, 2, false)
     assert !ok
     assert summary.files == 2
     assert summary.warnings == 1
-    assert summary.advice == 2
+    assert summary.advice == 3
     assert summary.suppressed == 1
     assert summary.shown == 2
-    assert summary.truncated == 1
+    assert summary.truncated == 2
     assert emitted.len() == 2
     assert emitted[0].severity == Severity.Warn
     assert emitted[0].code == "ON303"
@@ -327,10 +327,10 @@ test "pipeline: suppression, per-file-ignores, deny promotion, truncation, and v
     let sum_c = root.field("summary")?
     assert sum_c.field("files")?.as_u64()? == 2
     assert sum_c.field("warnings")?.as_u64()? == 1
-    assert sum_c.field("advice")?.as_u64()? == 2
+    assert sum_c.field("advice")?.as_u64()? == 3
     assert sum_c.field("suppressed")?.as_u64()? == 1
     assert sum_c.field("shown")?.as_u64()? == 2
-    assert sum_c.field("truncated")?.as_u64()? == 1
+    assert sum_c.field("truncated")?.as_u64()? == 2
 
     let findings_c = root.field("findings")?
     let first = findings_c.index(0)?
