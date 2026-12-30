@@ -222,6 +222,7 @@ test "ON601 positive: flags blocking call inside lock in test block" {
 namespace app
 
 test "lock in test" {
+    let m = Mutex.new(0)
     m.with { mut v =>
         std.tasks.sleep(5)
         let _ = v
@@ -232,7 +233,56 @@ test "lock in test" {
     let findings = run_concurrency(move ast, "ON601")
     assert findings.len() == 1
     assert findings[0].symbol == "lock in test"
+    assert findings[0].span.start_line == 6
+}
+
+test "ON601 negative: lock-free Shared.with and non-mutex .with do not trigger" {
+    let src = """
+namespace app
+
+pub fn good_lockfree_with(sm: Shared<State>, inbox: Inbox, ch: Channel<u64>) {
+    Shared.with(sm) { s =>
+        let _ = ch.recv()
+        let _ = s
+    }
+    std.sync.Shared.with(sm) { s =>
+        std.tasks.sleep(5)
+        let _ = s
+    }
+    sm.with { s =>
+        std.tasks.sleep(5)
+        let _ = s
+    }
+    inbox.state.with { s =>
+        let _ = s.channel.recv()
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON601")
+    assert findings.is_empty()
+}
+
+test "ON601 positive: view std.sync.Mutex and Mutex.new with m.with" {
+    let src = """
+namespace app
+
+pub fn bad_view_mutex(m: view std.sync.Mutex<u64>, ch: Channel<u64>) {
+    m.with { v =>
+        ch.send(v)
+    }
+    let local = Mutex.new(0)
+    local.with { mut x =>
+        std.tasks.sleep(5)
+        let _ = x
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON601")
+    assert findings.len() == 2
     assert findings[0].span.start_line == 5
+    assert findings[1].span.start_line == 9
 }
 
 // =========================================================================
@@ -351,3 +401,84 @@ test "defer in test" {
     assert findings[1].span.start_line == 11
     assert findings[1].message.contains("errdefer")
 }
+
+test "ON602 positive: std.tasks.sleep inside defer and errdefer" {
+    let src = """
+namespace app
+
+pub fn bad_sleep_defer() {
+    defer std.tasks.sleep(10)
+    errdefer {
+        std.tasks.sleep(25)
+    }
+}
+"""
+    let ast = parse_file("src/app.blood", src)
+    let findings = run_concurrency(move ast, "ON602")
+    assert findings.len() == 2
+    assert findings[0].span.start_line == 4
+    assert findings[0].message.contains("std.tasks.sleep")
+    assert findings[1].span.start_line == 6
+    assert findings[1].message.contains("errdefer")
+}
+
+test "ON602 positive and negative: top-level defer and errdefer inside stateful layer" {
+    let bad_src = """
+namespace app
+
+pub layer BadPool(ch: Channel<u64>, sock: u64): Pool {
+    defer ch.send(0)
+    errdefer {
+        std.tasks.sleep(5)
+        std.sys.Net.write(sock, "bye")
+    }
+    fn run() {
+        ()
+    }
+}
+"""
+    let bad_ast = parse_file("src/pool.blood", bad_src)
+    let bad_findings = run_concurrency(move bad_ast, "ON602")
+    assert bad_findings.len() == 3
+    assert bad_findings[0].symbol == "BadPool"
+    assert bad_findings[0].span.start_line == 4
+    assert bad_findings[1].symbol == "BadPool"
+    assert bad_findings[1].span.start_line == 6
+    assert bad_findings[2].symbol == "BadPool"
+    assert bad_findings[2].span.start_line == 7
+
+    let good_src = """
+namespace app
+
+pub layer GoodPool(ch: Channel<u64>, sock: u64): Pool {
+    defer std.sys.Net.close_quiet(sock)
+    errdefer {
+        let _ = ch.try_send(0)
+    }
+    fn run() {
+        ()
+    }
+}
+"""
+    let good_ast = parse_file("src/good_pool.blood", good_src)
+    let good_findings = run_concurrency(move good_ast, "ON602")
+    assert good_findings.is_empty()
+}
+
+test "ON602 does not double-report defer inside a layer member fn" {
+    let src = """
+namespace app
+
+pub layer MixedLayer(ch: Channel<u64>): Svc {
+    fn op() {
+        defer ch.send(1)
+    }
+}
+"""
+    let ast = parse_file("src/mixed.blood", src)
+    let findings = run_concurrency(move ast, "ON602")
+    assert findings.len() == 1
+    assert findings[0].symbol == "op"
+    assert findings[0].span.start_line == 5
+}
+

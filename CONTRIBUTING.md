@@ -59,7 +59,7 @@ Consider a repository where `src/a.blood` is unchanged and `src/b.blood` is modi
 
 ### Fail-closed local type tracking
 
-Rules such as `ON301`, `ON302`, `ON303`, and `ON501` rely on `src/syntax/local_types.blood` to distinguish known types (`Str`, `ViewStr`, `Bytes`, `Vec`, `Map`, `Set`) from arbitrary values without a full compiler typechecker. Any ambiguity, reassignment to a different type, or shadowing binding in destructuring `let`, `for`, `loop`, `is` patterns, or closure parameters poisons that name to `KnownType.Unknown`, so rules skip uncertain sites instead of emitting false positives.
+Rules such as `ON301`, `ON302`, `ON303`, `ON501`, and `ON601` rely on `src/syntax/local_types.blood` to distinguish known types (`Str`, `ViewStr`, `Bytes`, `Vec`, `Map`, `Set`, `Mutex`) from arbitrary values without a full compiler typechecker. Any ambiguity, reassignment to a different type, or shadowing binding in destructuring `let`, `for`, `loop`, `is` patterns, or closure parameters poisons that name to `KnownType.Unknown`, so rules skip uncertain sites instead of emitting false positives.
 
 ### Purity boundaries
 

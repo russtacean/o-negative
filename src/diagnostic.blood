@@ -361,8 +361,8 @@ priv fn rule_docs(id: RuleId) -> (str, str, str, str) {
             "let snap = shared.with_mutex { state => state.snapshot() }\nstd.tasks.sleep(10)"
         )
         .ON602 => (
-            "Blocking channel or network call inside `defer` or `errdefer`",
-            "Cancellation does not wake socket or channel waits inside `defer`/`errdefer`, which can hang shutdown indefinitely. Close handles non-blockingly or flush before exiting.",
+            "Blocking sleep, channel, or network call inside `defer` or `errdefer`",
+            "Cancellation does not wake sleep, socket, or channel waits inside `defer`/`errdefer` (including stateful `layer` cleanups), which can hang shutdown indefinitely. Close handles non-blockingly or flush before exiting.",
             "defer chan.send(done)",
             "let _ = chan.try_send(done)"
         )

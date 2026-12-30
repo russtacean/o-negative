@@ -39,7 +39,7 @@ ON102  warn    deep_nesting                Control-flow nesting depth exceeds th
 ...
 ON501  warn    boundary_violation          File references a symbol forbidden by an architectural boundary rule
 ON601  warn    blocking_in_lock            Blocking sleep, channel, or I/O call inside a mutex lock
-ON602  warn    blocking_in_defer           Blocking channel or network call inside `defer` or `errdefer`
+ON602  warn    blocking_in_defer           Blocking sleep, channel, or network call inside `defer` or `errdefer`
 ```
 
 ### `oneg explain <CODE|SLUG>`

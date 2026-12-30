@@ -35,7 +35,7 @@ priv fn is_param_closure_brace(tokens: Vec<Token>, brace_idx: u64, limit: u64) -
         .Mut | .Move => p += 1
         _ => ()
     }
-    if p >= limit || tok_kind(tokens, p) != TokenKind.Ident {
+    if p >= limit || tok_kind(tokens, p) != TokenKind.Ident || tok_kw(tokens, p) != Keyword.None {
         return false
     }
     p += 1
@@ -215,7 +215,7 @@ priv fn is_nonblocking_defer_suffix(seg: view str) -> bool {
 /// Returns true if a qualified dotted path is a blocking wait forbidden inside `defer`/`errdefer` (`ON602`).
 priv fn is_blocking_defer_path(path: str) -> bool {
     match path {
-        "Channel.send" | "Channel.recv" => true
+        "std.tasks.sleep" | "Channel.send" | "Channel.recv" => true
         _ if path.starts_with("std.sys.Net.") => !is_nonblocking_defer_suffix(path_last_segment(path))
         _ => false
     }
@@ -272,7 +272,7 @@ priv fn emit_blocking_finding(
         span
         item_name
         "blocking call `$call_desc` inside `$defer_kw` in `$item_name`"
-        "cancellation does not wake socket or channel waits inside `defer`/`errdefer`; close handles non-blockingly or use `try_send`/`try_recv`"
+        "cancellation does not wake sleep, socket, or channel waits inside `defer`/`errdefer`; close handles non-blockingly or use `try_send`/`try_recv`"
     )
 }
 
@@ -315,25 +315,79 @@ priv fn scan_range_for_blocking(
     }
 }
 
-/// Locates the scan range of a mutex lock closure at token index `i`, if any.
-priv fn find_lock_closure_range(tokens: Vec<Token>, i: u64, limit: u64) -> Option<TokenRange> {
-    if tokens[i].kind == TokenKind.Dot && is_ident_text(tokens, i + 1, "with_mutex") {
+/// Extracts a simple local or dotted receiver path immediately preceding `.` at `dot_idx`.
+priv fn extract_dot_receiver(tokens: Vec<Token>, dot_idx: u64, min_idx: u64) -> Option<str> {
+    if dot_idx <= min_idx
+        || tokens[dot_idx - 1].kind != TokenKind.Ident
+        || tokens[dot_idx - 1].kw != Keyword.None {
+        return .None
+    }
+    let start = dot_idx - 1
+    while start >= min_idx + 2
+        && tokens[start - 1].kind == TokenKind.Dot
+        && tokens[start - 2].kind == TokenKind.Ident
+        && tokens[start - 2].kw == Keyword.None {
+        start -= 2
+    }
+    if start > min_idx {
+        match tokens[start - 1].kind {
+            .Dot => return .None
+            .RParen | .RBracket if !starts_new_line(tokens, start) => return .None
+            _ => ()
+        }
+    }
+    let p = start
+    .Some(parse_dotted_path_in(tokens, mut p, dot_idx))
+}
+
+/// Locates a `Mutex.with` or `<mutex>.with` lock closure range at `.` token index `i`.
+priv fn find_with_lock_range(
+    tokens: Vec<Token>
+    i: u64
+    range_start: u64
+    limit: u64
+    lt: LocalTypes
+) -> Option<TokenRange> {
+    if i > range_start && is_ident_text(tokens, i - 1, "Shared") {
+        return .None
+    }
+    if i > range_start && is_ident_text(tokens, i - 1, "Mutex") {
         return find_call_closure_range(tokens, i + 2, limit, false)
     }
-    if is_ident_text(tokens, i, "Mutex") && tok_kind(tokens, i + 1) == TokenKind.Dot && is_ident_text(tokens, i + 2, "with") {
-        return find_call_closure_range(tokens, i + 3, limit, false)
+    let .Some(recv) = extract_dot_receiver(tokens, i, range_start) else {
+        return .None
     }
-    if tokens[i].kind == TokenKind.Dot && is_ident_text(tokens, i + 1, "with") {
-        return find_call_closure_range(tokens, i + 2, limit, true)
+    if lookup_local_type(lt, recv) != KnownType.Mutex {
+        return .None
+    }
+    find_call_closure_range(tokens, i + 2, limit, true)
+}
+
+/// Locates the scan range of a mutex lock closure at token index `i`, if any.
+priv fn find_lock_closure_range(
+    tokens: Vec<Token>
+    i: u64
+    range_start: u64
+    limit: u64
+    lt: LocalTypes
+) -> Option<TokenRange> {
+    if tokens[i].kind != TokenKind.Dot || i + 1 >= limit {
+        return .None
+    }
+    if is_ident_text(tokens, i + 1, "with_mutex") {
+        return find_call_closure_range(tokens, i + 2, limit, false)
+    }
+    if is_ident_text(tokens, i + 1, "with") {
+        return find_with_lock_range(tokens, i, range_start, limit, lt)
     }
     .None
 }
 
 /// Checks a single function or test body for `ON601` (`blocking_in_lock`).
-priv fn check_on601_body(mut ctx: FileContext, item_name: str, body: TokenRange) {
+priv fn check_on601_body(mut ctx: FileContext, item_name: str, body: TokenRange, lt: LocalTypes) {
     let i = body.start
     while i < body.end {
-        if find_lock_closure_range(ctx.ast.tokens, i, body.end) is .Some(scan) {
+        if find_lock_closure_range(ctx.ast.tokens, i, body.start, body.end, lt) is .Some(scan) {
             scan_range_for_blocking(mut ctx, item_name, .Lock, scan)
             i = if scan.end < body.end { scan.end + 1 } else { body.end }
             continue
@@ -361,10 +415,42 @@ priv fn find_defer_expr_end(tokens: Vec<Token>, start: u64, limit: u64, defer_li
     j
 }
 
-/// Checks a single function or test body for `ON602` (`blocking_in_defer`).
-priv fn check_on602_body(mut ctx: FileContext, item_name: str, body: TokenRange) {
+/// Collects member `fn` body token ranges contained within a `layer` body so top-level scanning does not double-report them.
+priv fn collect_member_fn_bodies(items: Vec<Item>, range: TokenRange) -> Vec<TokenRange> {
+    let bodies: Vec<TokenRange> = []
+    for item in items {
+        if item is .Fn(f) {
+            if f.body is .Some(fb) && fb.start >= range.start && fb.end <= range.end {
+                bodies.push(fb)
+            }
+        }
+    }
+    bodies
+}
+
+/// If `pos` falls inside any skipped range (such as a layer member `fn` body), returns that range's exclusive end index.
+priv fn skip_range_end_at(pos: u64, skip_ranges: Vec<TokenRange>) -> Option<u64> {
+    for r in skip_ranges {
+        if pos >= r.start && pos < r.end {
+            return .Some(r.end)
+        }
+    }
+    .None
+}
+
+/// Checks a single function, test, or layer body for `ON602` (`blocking_in_defer`), skipping any `skip_ranges`.
+priv fn check_on602_body(
+    mut ctx: FileContext
+    item_name: str
+    body: TokenRange
+    skip_ranges: Vec<TokenRange>
+) {
     let i = body.start
     while i < body.end {
+        if skip_range_end_at(i, skip_ranges) is .Some(next_i) {
+            i = next_i
+            continue
+        }
         let blocking: BlockingContext = match ctx.ast.tokens[i].kw {
             .Defer => .Defer
             .Errdefer => .Errdefer
@@ -386,10 +472,22 @@ priv fn check_on602_body(mut ctx: FileContext, item_name: str, body: TokenRange)
     }
 }
 
-priv fn check_concurrency_body(mut ctx: FileContext, item_name: str, body: TokenRange) {
+priv fn check_concurrency_body(
+    mut ctx: FileContext
+    item_name: str
+    params: Vec<Param>
+    body: TokenRange
+) {
     let .Some(range) = inner_body_range(ctx.ast.tokens, body) else { return }
-    check_on601_body(mut ctx, item_name, range)
-    check_on602_body(mut ctx, item_name, range)
+    let lt = collect_local_types(params, ctx.ast.tokens, body)
+    check_on601_body(mut ctx, item_name, range, lt)
+    check_on602_body(mut ctx, item_name, range, [])
+}
+
+priv fn check_layer_defer_body(mut ctx: FileContext, layer_name: str, body: TokenRange) {
+    let .Some(range) = inner_body_range(ctx.ast.tokens, body) else { return }
+    let skip_ranges = collect_member_fn_bodies(ctx.ast.items, range)
+    check_on602_body(mut ctx, layer_name, range, skip_ranges)
 }
 
 /// Evaluates `ON601` (`blocking_in_lock`) and `ON602` (`blocking_in_defer`) on `ctx`.
@@ -398,12 +496,17 @@ priv fn run_concurrency_rules(mut ctx: FileContext) {
         match item {
             .Fn(f) => {
                 if f.body is .Some(body) {
-                    check_concurrency_body(mut ctx, f.name, body)
+                    check_concurrency_body(mut ctx, f.name, f.params, body)
                 }
             }
             .Test(t) => {
                 if t.body is .Some(body) {
-                    check_concurrency_body(mut ctx, t.name, body)
+                    check_concurrency_body(mut ctx, t.name, [], body)
+                }
+            }
+            .Decl(d) if d.kind == DeclKind.Layer => {
+                if d.body is .Some(body) {
+                    check_layer_defer_body(mut ctx, d.name, body)
                 }
             }
             .Decl(_) => ()

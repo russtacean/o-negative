@@ -33,7 +33,7 @@
 | [ON407](ON407.md) | `ambient_dbg_call` | `ON4xx` | Non-test code calls ambient `dbg` outside tracked logging effects | advice | — |
 | [ON501](ON501.md) | `boundary_violation` | `ON5xx` | File references a symbol forbidden by an architectural boundary rule | warn | — |
 | [ON601](ON601.md) | `blocking_in_lock` | `ON6xx` | Blocking sleep, channel, or I/O call inside a mutex lock | warn | — |
-| [ON602](ON602.md) | `blocking_in_defer` | `ON6xx` | Blocking channel or network call inside `defer` or `errdefer` | warn | — |
+| [ON602](ON602.md) | `blocking_in_defer` | `ON6xx` | Blocking sleep, channel, or network call inside `defer` or `errdefer` | warn | — |
 <!-- RULES_TABLE_END -->
 
 See [Cross-file rules](../explanation/how-it-works.md#cross-file-rules) for how other files in the repository affect [`ON103`](ON103.md), and [Configuration](../configuration.md) for rule policy precedence.

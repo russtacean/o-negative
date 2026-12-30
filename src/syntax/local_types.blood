@@ -9,6 +9,7 @@ pub enum KnownType {
     Vec
     Map
     Set
+    Mutex
     Unknown
 }
 
@@ -37,6 +38,19 @@ priv fn is_map_type_text(t: str) -> bool {
     }
 }
 
+priv fn classify_sync_type(t: str) -> KnownType {
+    let inner = if t.starts_with("view ") {
+        let rest: view str = t[5..t.len()]
+        rest.to_owned().trim()
+    } else {
+        t.clone()
+    }
+    match strip_generic_args(inner) {
+        "Mutex" | "std.sync.Mutex" => .Mutex
+        _ => .Unknown
+    }
+}
+
 /// Classifies a type annotation string into a `KnownType`, failing closed to `Unknown`.
 priv fn infer_type_text(type_text: str) -> KnownType {
     let t = type_text.trim()
@@ -52,7 +66,7 @@ priv fn infer_type_text(type_text: str) -> KnownType {
     match strip_generic_args(t) {
         "Vec" | "std.Vec" => .Vec
         "Set" | "std.Set" => .Set
-        _ => .Unknown
+        _ => classify_sync_type(t)
     }
 }
 
@@ -138,6 +152,7 @@ priv fn classify_ctor_path(path: str) -> KnownType {
             | "OrderedMap.new" | "std.OrderedMap.new"
             | "SecureMap.new" | "std.SecureMap.new" => .Map
         "Set.new" | "std.Set.new" => .Set
+        "Mutex.new" | "std.sync.Mutex.new" => .Mutex
         _ => .Unknown
     }
 }
