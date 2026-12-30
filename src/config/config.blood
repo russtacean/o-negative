@@ -7,12 +7,13 @@ pub struct ConfigError {
     pub message: str
 }
 
-/// Numeric thresholds for structural complexity and duplication rules.
+/// Numeric thresholds for structural complexity, duplication, and effect-row rules.
 @derive(Copy, Eq, Show)
 pub struct Thresholds {
     pub cognitive_complexity: u64 = 20
     pub nesting_depth: u64 = 5
     pub duplicate_tokens: u64 = 40
+    pub max_needs: u64 = 5
 }
 
 /// Rule exemptions scoped to files matching a glob pattern.
@@ -49,6 +50,7 @@ priv struct RawLayer {
     cognitive_complexity: Option<u64> = .None
     nesting_depth: Option<u64> = .None
     duplicate_tokens: Option<u64> = .None
+    max_needs: Option<u64> = .None
     allow: Option<Vec<RuleSpec>> = .None
     extend_allow: Vec<RuleSpec> = []
     deny: Option<Vec<RuleSpec>> = .None
@@ -145,6 +147,7 @@ priv fn parse_thresholds_table(path: str, val: toml.Value, mut layer: RawLayer) 
             "cognitive_complexity" => layer.cognitive_complexity = .Some(expect_non_negative_u64(path, e.key, e.value)?)
             "nesting_depth" => layer.nesting_depth = .Some(expect_non_negative_u64(path, e.key, e.value)?)
             "duplicate_tokens" => layer.duplicate_tokens = .Some(expect_non_negative_u64(path, e.key, e.value)?)
+            "max_needs" => layer.max_needs = .Some(expect_non_negative_u64(path, e.key, e.value)?)
             _ => fail config_error(path, "unknown key '${e.key}' in [thresholds]")
         }
     }
@@ -257,6 +260,7 @@ priv fn apply_layer(move base: Config, move layer: RawLayer) -> Config {
     cfg.thresholds.cognitive_complexity = layer.cognitive_complexity ?? cfg.thresholds.cognitive_complexity
     cfg.thresholds.nesting_depth = layer.nesting_depth ?? cfg.thresholds.nesting_depth
     cfg.thresholds.duplicate_tokens = layer.duplicate_tokens ?? cfg.thresholds.duplicate_tokens
+    cfg.thresholds.max_needs = layer.max_needs ?? cfg.thresholds.max_needs
     merge_list(mut cfg.allow, move layer.allow, move layer.extend_allow)
     merge_list(mut cfg.deny, move layer.deny, move layer.extend_deny)
     merge_list(mut cfg.exclude, move layer.exclude, move layer.extend_exclude)

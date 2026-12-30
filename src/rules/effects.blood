@@ -74,14 +74,105 @@ priv fn check_raw_libc_needs(mut ctx: FileContext, name: str, span: Span, needs:
     }
 }
 
-priv fn check_fn_effect_rules(mut ctx: FileContext, f: FnItem) {
+priv fn check_broad_effect_row(mut ctx: FileContext, f: FnItem, max_needs: u64) {
+    if f.needs.len() > max_needs {
+        emit(
+            mut ctx
+            .ON406
+            f.span
+            f.name
+            "function `${f.name}` declares ${f.needs.len()} capabilities in `needs` (max $max_needs)"
+            "extract pure helper functions or group related capabilities behind a cohesive domain service or bundle"
+        )
+    }
+}
+
+priv fn dbg_call_lparen(tokens: Vec<Token>, after_callee: u64, limit: u64) -> Option<u64> {
+    let lp = skip_generics_in(tokens, after_callee, limit)
+    if lp < limit && tokens[lp].kind == TokenKind.LParen {
+        .Some(lp)
+    } else {
+        .None
+    }
+}
+
+priv fn is_qualified_std_dbg(tokens: Vec<Token>, i: u64, limit: u64) -> bool {
+    i + 2 < limit
+        && is_ident_text(tokens, i, "std")
+        && tokens[i + 1].kind == TokenKind.Dot
+        && is_ident_text(tokens, i + 2, "dbg")
+}
+
+priv fn emit_ambient_dbg(
+    mut ctx: FileContext
+    fn_name: str
+    start_idx: u64
+    lparen_idx: u64
+    limit: u64
+) {
+    let close_idx = find_matching_paren_in(ctx.ast.tokens, lparen_idx, limit)
+    let end_idx = if close_idx < limit && ctx.ast.tokens[close_idx].kind == TokenKind.RParen {
+        close_idx
+    } else {
+        lparen_idx
+    }
+    let span = merge_span(tok_span(ctx.ast.tokens, start_idx), tok_span(ctx.ast.tokens, end_idx))
+    emit(
+        mut ctx
+        .ON407
+        span
+        fn_name
+        "ambient `dbg` call in `${fn_name}` bypasses Blood's effect system"
+        "remove debug output before shipping, or declare `needs { std.Log }` and log through `std.Log`"
+    )
+}
+
+priv fn check_ambient_dbg_calls(mut ctx: FileContext, f: FnItem) {
+    if ctx.ast.path.ends_with("_tests.blood") {
+        return
+    }
+    let .Some(body) = f.body else { return }
+    let .Some(range) = inner_body_range(ctx.ast.tokens, body) else { return }
+    let lt = collect_local_types(f.params, ctx.ast.tokens, body)
+    let has_local_dbg = lt.types.contains("dbg")
+    let has_local_std = lt.types.contains("std")
+    let i = range.start
+    while i < range.end {
+        if is_prev_dot(ctx.ast.tokens, i, range.start) {
+            i += 1
+            continue
+        }
+        if !has_local_std && is_qualified_std_dbg(ctx.ast.tokens, i, range.end) {
+            if dbg_call_lparen(ctx.ast.tokens, i + 3, range.end) is .Some(lp) {
+                emit_ambient_dbg(mut ctx, f.name, i, lp, range.end)
+                i = lp + 1
+                continue
+            }
+            i += 3
+            continue
+        }
+        if !has_local_dbg && is_ident_text(ctx.ast.tokens, i, "dbg") {
+            if dbg_call_lparen(ctx.ast.tokens, i + 1, range.end) is .Some(lp) {
+                emit_ambient_dbg(mut ctx, f.name, i, lp, range.end)
+                i = lp + 1
+                continue
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn check_fn_effect_rules(mut ctx: FileContext, f: FnItem, cfg: Config) {
     if !is_main_fn_name(f.name) {
         check_broad_host_needs(mut ctx, f.name, f.span, f.needs)
+        check_broad_effect_row(mut ctx, f, cfg.thresholds.max_needs)
     }
 
     if !f.is_extern && !is_ffi_fn(f.attrs) {
         check_raw_libc_needs(mut ctx, f.name, f.span, f.needs)
     }
+
+    check_ambient_dbg_calls(mut ctx, f)
 }
 
 priv fn check_decl_effect_rules(mut ctx: FileContext, d: DeclItem) {
@@ -117,11 +208,11 @@ priv fn check_test_live_layers(mut ctx: FileContext, t: TestItem) {
     }
 }
 
-/// Evaluates ON401-ON403 effect and capability hygiene rules on `ctx.ast`, appending into `ctx.findings`.
-priv fn run_effect_rules(mut ctx: FileContext) {
+/// Evaluates ON401-ON403 and ON406-ON407 effect and capability hygiene rules on ctx.ast, appending into ctx.findings.
+priv fn run_effect_rules(mut ctx: FileContext, cfg: Config) {
     for i in 0..ctx.ast.items.len() {
         match ctx.ast.items[i] {
-            .Fn(f) => check_fn_effect_rules(mut ctx, f)
+            .Fn(f) => check_fn_effect_rules(mut ctx, f, cfg)
             .Test(t) => check_test_live_layers(mut ctx, t)
             .Decl(d) => check_decl_effect_rules(mut ctx, d)
         }

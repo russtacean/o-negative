@@ -1,10 +1,14 @@
 namespace oneg
 
-priv fn run_effects(path: str, src: str) -> Vec<Finding> {
+priv fn run_effects_with_cfg(path: str, src: str, cfg: Config) -> Vec<Finding> {
     let ast = parse_file(path, src)
     let ctx = new_file_context(move ast)
-    run_effect_rules(mut ctx)
+    run_effect_rules(mut ctx, cfg)
     ctx.findings
+}
+
+priv fn run_effects(path: str, src: str) -> Vec<Finding> {
+    run_effects_with_cfg(path, src, default_config())
 }
 
 // --- ON401: broad_host_effect ---
@@ -472,3 +476,184 @@ test "conditional mock provide" {
     assert findings.is_empty()
 }
 
+// --- ON406: broad_effect_row ---
+
+test "ON406 allows exactly 5 needs and flags 6 needs at default threshold" {
+    let src = """
+namespace app
+
+pub fn five_caps() needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    ()
+}
+
+pub fn six_caps() needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } {
+    ()
+}
+"""
+    let findings = run_effects("src/caps.blood", src)
+    assert findings.len() == 1
+    assert findings[0].code == "ON406"
+    assert findings[0].slug == "broad_effect_row"
+    assert findings[0].severity == Severity.Advice
+    assert findings[0].file == "src/caps.blood"
+    assert findings[0].span.start_line == 7
+    assert findings[0].symbol == "six_caps"
+    assert findings[0].message == "function `six_caps` declares 6 capabilities in `needs` (max 5)"
+    assert !findings[0].hint.is_empty()
+}
+
+test "ON406 respects custom max_needs threshold including 0" {
+    let src = """
+namespace app
+
+pub fn two_caps() needs { std.sys.Fs, std.sys.Clock } {
+    ()
+}
+
+pub fn three_caps() needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    ()
+}
+
+pub fn zero_caps() {
+    ()
+}
+"""
+    let cfg = default_config()
+    cfg.thresholds.max_needs = 2
+    let findings = run_effects_with_cfg("src/caps.blood", src, cfg)
+    assert findings.len() == 1
+    assert findings[0].code == "ON406"
+    assert findings[0].symbol == "three_caps"
+    assert findings[0].message == "function `three_caps` declares 3 capabilities in `needs` (max 2)"
+
+    let strict_cfg = default_config()
+    strict_cfg.thresholds.max_needs = 0
+    let strict_findings = run_effects_with_cfg("src/caps.blood", src, strict_cfg)
+    assert strict_findings.len() == 2
+    assert strict_findings[0].symbol == "two_caps"
+    assert strict_findings[1].symbol == "three_caps"
+}
+
+test "ON406 exempts main, dotted main, and layer declarations" {
+    let src = """
+namespace app
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } {
+    0
+}
+
+pub fn App.main() -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } {
+    0
+}
+
+pub layer AppEnv: EnvSvc needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } {
+    fn ready() -> bool { true }
+}
+"""
+    let findings = run_effects("src/main.blood", src)
+    assert findings.is_empty()
+}
+
+// --- ON407: ambient_dbg_call ---
+
+test "ON407 flags bare dbg, qualified std.dbg, and generic std.dbg calls" {
+    let src = """
+namespace app
+
+pub fn inspect(x: u64) -> u64 {
+    let a = dbg(x)
+    let b = std.dbg(a)
+    std.dbg<u64>(b)
+}
+"""
+    let findings = run_effects("src/inspect.blood", src)
+    assert findings.len() == 3
+    assert findings[0].code == "ON407"
+    assert findings[0].slug == "ambient_dbg_call"
+    assert findings[0].severity == Severity.Advice
+    assert findings[0].file == "src/inspect.blood"
+    assert findings[0].span.start_line == 4
+    assert findings[0].span.end_line == 4
+    assert findings[0].symbol == "inspect"
+    assert findings[0].message == "ambient `dbg` call in `inspect` bypasses Blood's effect system"
+    assert !findings[0].hint.is_empty()
+    assert findings[1].code == "ON407"
+    assert findings[1].span.start_line == 5
+    assert findings[2].code == "ON407"
+    assert findings[2].span.start_line == 6
+}
+
+test "ON407 catches nested dbg inside std.dbg without double-reporting" {
+    let src = """
+namespace app
+
+pub fn nested(x: u64) -> u64 {
+    std.dbg(dbg(x))
+}
+"""
+    let findings = run_effects("src/nested.blood", src)
+    assert findings.len() == 2
+    assert findings[0].span.start_col == 5
+    assert findings[1].span.start_col == 13
+}
+
+test "ON407 ignores shadowed local and parameter dbg and method .dbg()" {
+    let src = """
+namespace app
+
+pub fn param_dbg(dbg: fn(u64) -> u64, x: u64) -> u64 {
+    dbg(x)
+}
+
+pub fn local_dbg(x: u64) -> u64 {
+    let dbg = { v: u64 => v }
+    dbg(x)
+}
+
+pub fn method_dbg(item: Item) -> u64 {
+    item.dbg()
+}
+
+pub fn shadowed_std(std: CustomStd, x: u64) -> u64 {
+    std.dbg(x)
+}
+
+pub fn still_std_dbg(dbg: fn(u64) -> u64, x: u64) -> u64 {
+    let _ = dbg(x)
+    std.dbg(x)
+}
+"""
+    let findings = run_effects("src/shadow.blood", src)
+    assert findings.len() == 1
+    assert findings[0].code == "ON407"
+    assert findings[0].symbol == "still_std_dbg"
+    assert findings[0].span.start_line == 22
+}
+
+test "ON407 exempts test blocks and helper functions in *_tests.blood files" {
+    let src = """
+namespace app
+
+priv fn test_helper(x: u64) -> u64 {
+    dbg(x)
+}
+
+test "uses dbg" {
+    let _ = dbg(1)
+    let _ = std.dbg(2)
+    assert true
+}
+"""
+    assert run_effects("src/app_tests.blood", src).is_empty()
+
+    let prod_src = """
+namespace app
+
+test "inline test in source file" {
+    let _ = dbg(1)
+    let _ = std.dbg(2)
+    assert true
+}
+"""
+    assert run_effects("src/app.blood", prod_src).is_empty()
+}

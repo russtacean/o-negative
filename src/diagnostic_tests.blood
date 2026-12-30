@@ -1,8 +1,8 @@
 namespace oneg
 
-test "all_rules has 21 unique non-empty rules" {
+test "all_rules has 25 unique non-empty rules" {
     let rules = all_rules()
-    assert rules.len() == 21
+    assert rules.len() == 25
     let codes: Set<str> = Set.new()
     let slugs: Set<str> = Set.new()
     for r in rules {
@@ -21,8 +21,8 @@ test "all_rules has 21 unique non-empty rules" {
         assert codes.insert(r.code.clone())
         assert slugs.insert(r.slug.clone())
     }
-    assert codes.len() == 21
-    assert slugs.len() == 21
+    assert codes.len() == 25
+    assert slugs.len() == 25
 }
 
 test "find_rule matches by code, slug, and returns None when missing" {
@@ -146,7 +146,7 @@ test "Span and Finding construct and compare with Eq" {
 
 test "all_rule_ids and typed RuleId metadata helpers stay consistent" {
     let ids = all_rule_ids()
-    assert ids.len() == 21
+    assert ids.len() == 25
     assert ids[3] == RuleId.ON104
     assert ids[4] == RuleId.ON105
     let seen_codes: Set<str> = Set.new()
@@ -174,22 +174,30 @@ test "all_rule_ids and typed RuleId metadata helpers stay consistent" {
             advice_count += 1
         }
     }
-    assert seen_codes.len() == 21
-    assert seen_slugs.len() == 21
-    assert advice_count == 5
+    assert seen_codes.len() == 25
+    assert seen_slugs.len() == 25
+    assert advice_count == 7
     assert rule_default_severity(.ON105) == Severity.Advice
     assert rule_default_severity(.ON206) == Severity.Advice
     assert rule_default_severity(.ON303) == Severity.Advice
     assert rule_default_severity(.ON402) == Severity.Advice
     assert rule_default_severity(.ON403) == Severity.Advice
+    assert rule_default_severity(.ON406) == Severity.Advice
+    assert rule_default_severity(.ON407) == Severity.Advice
     assert rule_default_severity(.ON101) == Severity.Warn
     assert rule_default_severity(.ON104) == Severity.Warn
+    assert rule_default_severity(.ON404) == Severity.Warn
+    assert rule_default_severity(.ON405) == Severity.Warn
     assert rule_group(.ON101) == RuleGroup.ON1xx
     assert rule_group(.ON104) == RuleGroup.ON1xx
     assert rule_group(.ON105) == RuleGroup.ON1xx
     assert rule_group(.ON204) == RuleGroup.ON2xx
     assert rule_group(.ON301) == RuleGroup.ON3xx
     assert rule_group(.ON401) == RuleGroup.ON4xx
+    assert rule_group(.ON404) == RuleGroup.ON4xx
+    assert rule_group(.ON405) == RuleGroup.ON4xx
+    assert rule_group(.ON406) == RuleGroup.ON4xx
+    assert rule_group(.ON407) == RuleGroup.ON4xx
     assert rule_group(.ON501) == RuleGroup.ON5xx
     assert rule_group(.ON601) == RuleGroup.ON6xx
     assert rule_group(.ON602) == RuleGroup.ON6xx
@@ -309,4 +317,24 @@ priv fn assert_rule_lookup(code: str, slug: str, id: RuleId, grp: RuleGroup, sev
 test "find_rule resolves ON104 and ON105 by code and slug" {
     assert_rule_lookup("ON104", "matchable_if_chain", .ON104, .ON1xx, .Warn)
     assert_rule_lookup("ON105", "matchable_or_chain", .ON105, .ON1xx, .Advice)
+}
+
+test "find_rule and parse_rule_spec resolve ON404-ON407" {
+    assert_rule_lookup("ON404", "live_layer_in_fn", .ON404, .ON4xx, .Warn)
+    assert_rule_lookup("ON405", "shadowed_provide", .ON405, .ON4xx, .Warn)
+    assert_rule_lookup("ON406", "broad_effect_row", .ON406, .ON4xx, .Advice)
+    assert_rule_lookup("ON407", "ambient_dbg_call", .ON407, .ON4xx, .Advice)
+
+    assert find_rule("stacked_provide").is_none()
+    assert find_rule("provide_in_loop").is_none()
+    assert find_rule("ON408").is_none()
+    assert find_rule("ON409").is_none()
+
+    assert parse_rule_spec("ON404") == .Some(.Rule(.ON404))
+    assert parse_rule_spec("live_layer_in_fn") == .Some(.Rule(.ON404))
+    assert parse_rule_spec("ON406") == .Some(.Rule(.ON406))
+    assert parse_rule_spec("broad_effect_row") == .Some(.Rule(.ON406))
+    assert rule_matches_spec(.ON404, .Group(.ON4xx))
+    assert rule_matches_spec(.ON407, .Group(.ON4xx))
+    assert !rule_matches_spec(.ON404, .Group(.ON6xx))
 }

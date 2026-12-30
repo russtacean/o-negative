@@ -5,6 +5,7 @@ test "default_config has expected thresholds and empty lists" {
     assert cfg.thresholds.cognitive_complexity == 20
     assert cfg.thresholds.nesting_depth == 5
     assert cfg.thresholds.duplicate_tokens == 40
+    assert cfg.thresholds.max_needs == 5
     assert cfg.allow.is_empty()
     assert cfg.deny.is_empty()
     assert cfg.exclude.is_empty()
@@ -20,6 +21,7 @@ extend = "../oneg.toml"
 cognitive_complexity = 25
 nesting_depth = 6
 duplicate_tokens = 50
+max_needs = 3
 
 [rules]
 allow = ["ON304", "ON1xx"]
@@ -42,6 +44,7 @@ reason = "domain layer must stay pure"
     assert cfg.thresholds.cognitive_complexity == 25
     assert cfg.thresholds.nesting_depth == 6
     assert cfg.thresholds.duplicate_tokens == 50
+    assert cfg.thresholds.max_needs == 3
     assert cfg.allow.len() == 2
     assert cfg.allow[0] == RuleSpec.Rule(.ON304)
     assert cfg.allow[1] == RuleSpec.Group(.ON1xx)
@@ -290,6 +293,29 @@ exclude = ["gen/**"]
 
         assert is_file_excluded(cfg, "/repo/pkg/gen/auto.blood")
         assert !is_file_excluded(cfg, "/repo/pkg/src/main.blood")
+    }
+}
+
+test "parse_config_str rejects negative or non-integer max_needs" {
+    let neg = try parse_config_str("oneg.toml", "[thresholds]\nmax_needs = -1\n")
+    assert neg.is_err()
+
+    let non_int = try parse_config_str("oneg.toml", "[thresholds]\nmax_needs = \"five\"\n")
+    assert non_int.is_err()
+}
+
+test "load_config_file inherits and overrides thresholds.max_needs via extend" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/needs/sub")?
+        std.sys.write_text("/needs/oneg.toml", "[thresholds]\nmax_needs = 4\n")?
+        std.sys.write_text("/needs/sub/inherit.toml", "extend = \"../oneg.toml\"\n")?
+        std.sys.write_text("/needs/sub/override.toml", "extend = \"../oneg.toml\"\n\n[thresholds]\nmax_needs = 8\n")?
+
+        let inherited = load_config_file("/needs/sub/inherit.toml")?
+        assert inherited.thresholds.max_needs == 4
+
+        let overridden = load_config_file("/needs/sub/override.toml")?
+        assert overridden.thresholds.max_needs == 8
     }
 }
 

@@ -35,7 +35,7 @@ Details of each step:
 - **Upward search:** in each directory, `oneg` checks `oneg.toml` first and `.oneg.toml` second (`oneg.toml` wins if both exist). Search stops after checking a directory that contains `workspace.blood` or `.git`, or at the filesystem root. A workspace-root config is therefore loaded, while configs outside the repository boundary are ignored.
 - **Explicit `--config <PATH>`:** bypasses upward search and the user fallback, loading `<PATH>` directly and resolving any `extend` chain inside it. Path globs in `[files]`, `[per-file-ignores]`, and `[[boundaries]]` match relative to `<PATH>`'s parent directory.
 - **User fallback:** when upward search finds no project config and `HOME` is set and non-empty, `oneg` loads `$HOME/.config/oneg/oneg.toml` if it exists (including any `extend` chain). When loaded as a fallback, relative globs match against the linted file paths directly rather than relative to `~/.config/oneg`.
-- **Built-in defaults:** `cognitive_complexity = 20`, `nesting_depth = 5`, `duplicate_tokens = 40`, and empty rule, exclude, per-file-ignore, and boundary lists.
+- **Built-in defaults:** `cognitive_complexity = 20`, `nesting_depth = 5`, `duplicate_tokens = 40`, `max_needs = 5`, and empty rule, exclude, per-file-ignore, and boundary lists.
 - **CLI overrides:** `--max-complexity` overrides `thresholds.cognitive_complexity`, `--allow` appends to `allow`, and `--deny` overrides all allow lists and `[per-file-ignores]`.
 
 ## Full example
@@ -47,6 +47,7 @@ extend = "../oneg.toml"
 cognitive_complexity = 20
 nesting_depth = 5
 duplicate_tokens = 40
+max_needs = 5
 
 [rules]
 allow = []
@@ -79,13 +80,14 @@ reason = "domain layer must stay pure and I/O-free"
 
 ## Thresholds
 
-The `[thresholds]` table accepts non-negative integers (`u64`) for structural rules in `ON1xx`:
+The `[thresholds]` table accepts non-negative integers (`u64`) for structural and effect-row rules:
 
 | Key | Default | Rule | Trigger |
 | --- | ---: | --- | --- |
 | `cognitive_complexity` | `20` | [`ON101`](rules/ON101.md) | Fires when function or test complexity is `> cognitive_complexity` |
 | `nesting_depth` | `5` | [`ON102`](rules/ON102.md) | Fires when maximum control-flow nesting depth is `> nesting_depth` |
 | `duplicate_tokens` | `40` | [`ON103`](rules/ON103.md) | Minimum raw body token count (`>= duplicate_tokens`) to index a function |
+| `max_needs` | `5` | [`ON406`](rules/ON406.md) | Fires when a non-`main` function's `needs` row exceeds `max_needs` capabilities |
 
 Thresholds merge per key: any key omitted in a child config inherits the parent value or built-in default. `--max-complexity <N>` on the command line overrides `thresholds.cognitive_complexity`.
 

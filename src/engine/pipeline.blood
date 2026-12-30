@@ -115,7 +115,8 @@ priv fn run_file_rules(mut ctx: FileContext, cfg: Config) {
     run_tmp_path_rules(mut ctx)
     run_verify_and_sleep_rules(mut ctx)
     run_ownership_rules(mut ctx)
-    run_effect_rules(mut ctx)
+    run_effect_rules(mut ctx, cfg)
+    run_provide_rules(mut ctx)
     run_boundary_rules(mut ctx, cfg)
     run_concurrency_rules(mut ctx)
 }

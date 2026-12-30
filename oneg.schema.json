@@ -49,7 +49,7 @@
   "definitions": {
     "Thresholds": {
       "type": "object",
-      "description": "Numeric thresholds for structural complexity and duplication rules in ON1xx.",
+      "description": "Numeric thresholds for structural complexity, duplication, and effect-row rules.",
       "additionalProperties": false,
       "properties": {
         "cognitive_complexity": {
@@ -69,6 +69,12 @@
           "minimum": 0,
           "default": 40,
           "description": "Minimum raw body token count required for ON103 (duplicate_function_body) to index a function."
+        },
+        "max_needs": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 5,
+          "description": "Maximum allowed capabilities in a non-main function's needs row for ON406 (broad_effect_row). Fires when the count exceeds this value."
         }
       }
     },
@@ -187,6 +193,10 @@
         "ON401",
         "ON402",
         "ON403",
+        "ON404",
+        "ON405",
+        "ON406",
+        "ON407",
         "ON501",
         "ON601",
         "ON602",
@@ -208,6 +218,10 @@
         "broad_host_effect",
         "raw_libc_effect",
         "live_layer_in_test",
+        "live_layer_in_fn",
+        "shadowed_provide",
+        "broad_effect_row",
+        "ambient_dbg_call",
         "boundary_violation",
         "blocking_in_lock",
         "blocking_in_defer"

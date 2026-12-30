@@ -115,6 +115,10 @@ nav:
               - "ON401 · broad_host_effect": rules/ON401.md
               - "ON402 · raw_libc_effect": rules/ON402.md
               - "ON403 · live_layer_in_test": rules/ON403.md
+              - "ON404 · live_layer_in_fn": rules/ON404.md
+              - "ON405 · shadowed_provide": rules/ON405.md
+              - "ON406 · broad_effect_row": rules/ON406.md
+              - "ON407 · ambient_dbg_call": rules/ON407.md
           - "ON5xx · Boundaries":
               - "ON501 · boundary_violation": rules/ON501.md
           - "ON6xx · Concurrency":

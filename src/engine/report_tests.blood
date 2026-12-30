@@ -199,7 +199,7 @@ test "format_rules_text, format_rules_json, and format_explain_text" {
         last_group = grp.clone()
         count += 1
     }
-    assert count == 21
+    assert count == 25
     assert first_code == "ON101" && first_slug == "cognitive_complexity"
     assert last_code == "ON602" && last_slug == "blocking_in_defer" && last_group == "ON6xx"
 

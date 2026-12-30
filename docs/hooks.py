@@ -659,7 +659,7 @@ def on_post_build(*, config: Any) -> None:
         "# o-negative",
         "",
         "> Companion static analysis linter (`oneg`) for Blood 0.0.28+, written in Blood.",
-        "> 21 rules across six groups: structure & control flow, suppressions & tests,",
+        f"> {len(rules)} rules across six groups: structure & control flow, suppressions & tests,",
         "> ownership & visibility, effects & capabilities, boundaries, and concurrency.",
         "",
         "## Getting started",

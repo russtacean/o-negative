@@ -9,7 +9,7 @@ Blood's toolchain and `oneg` split static analysis along the compiler boundary: 
 | `blood check` | Syntax errors, type checking, borrow and ownership verification, effect and `fails` checking |
 | `blood lint` | Compiler-integrated semantic lints: `needless_clone`, `unused_fails`, `unmarked_copy`, `bool_param_flag`, `silent_catch`, `assertless_test`, `unwired_export`, `remove_front_in_loop`, `--dead`, and `lexicon` (configured via `blood-lint.json`) |
 | `blood rewrite` | Mechanical syntax migrations and automatic source edits |
-| `oneg` | Pre-typecheck companion checks across six groups: structure & control flow (`ON101`–`ON105`), suppressions & tests (`ON201`–`ON206`), ownership & visibility (`ON301`–`ON304`), effects & capabilities (`ON401`–`ON403`), boundaries (`ON501`), and concurrency (`ON601`–`ON602`) |
+| `oneg` | Pre-typecheck companion checks across six groups: structure & control flow (`ON101`–`ON105`), suppressions & tests (`ON201`–`ON206`), ownership & visibility (`ON301`–`ON304`), effects & capabilities (`ON401`–`ON407`), boundaries (`ON501`), and concurrency (`ON601`–`ON602`) |
 
 Syntax errors remain `blood check`'s responsibility: when `oneg` encounters malformed top-level syntax, it recovers to the next declaration and checks the rest of the file. Both `blood lint` and `oneg` can report separate findings on the same function or line when they detect distinct issues.
 

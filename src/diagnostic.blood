@@ -72,6 +72,10 @@ pub enum RuleId {
     ON401
     ON402
     ON403
+    ON404
+    ON405
+    ON406
+    ON407
     ON501
     ON601
     ON602
@@ -129,7 +133,7 @@ priv struct RuleInfo {
     default_severity: Severity
 }
 
-/// Returns all 21 built-in rule identifiers in canonical code order.
+/// Returns all 25 built-in rule identifiers in canonical code order.
 priv fn all_rule_ids() -> Vec<RuleId> {
     [
         .ON101
@@ -150,6 +154,10 @@ priv fn all_rule_ids() -> Vec<RuleId> {
         .ON401
         .ON402
         .ON403
+        .ON404
+        .ON405
+        .ON406
+        .ON407
         .ON501
         .ON601
         .ON602
@@ -176,6 +184,10 @@ priv fn rule_info(id: RuleId) -> RuleInfo {
         .ON401 => RuleInfo { code: "ON401", slug: "broad_host_effect", group: .ON4xx, default_severity: .Warn }
         .ON402 => RuleInfo { code: "ON402", slug: "raw_libc_effect", group: .ON4xx, default_severity: .Advice }
         .ON403 => RuleInfo { code: "ON403", slug: "live_layer_in_test", group: .ON4xx, default_severity: .Advice }
+        .ON404 => RuleInfo { code: "ON404", slug: "live_layer_in_fn", group: .ON4xx, default_severity: .Warn }
+        .ON405 => RuleInfo { code: "ON405", slug: "shadowed_provide", group: .ON4xx, default_severity: .Warn }
+        .ON406 => RuleInfo { code: "ON406", slug: "broad_effect_row", group: .ON4xx, default_severity: .Advice }
+        .ON407 => RuleInfo { code: "ON407", slug: "ambient_dbg_call", group: .ON4xx, default_severity: .Advice }
         .ON501 => RuleInfo { code: "ON501", slug: "boundary_violation", group: .ON5xx, default_severity: .Warn }
         .ON601 => RuleInfo { code: "ON601", slug: "blocking_in_lock", group: .ON6xx, default_severity: .Warn }
         .ON602 => RuleInfo { code: "ON602", slug: "blocking_in_defer", group: .ON6xx, default_severity: .Warn }
@@ -312,6 +324,30 @@ priv fn rule_docs(id: RuleId) -> (str, str, str, str) {
             "test \"reads config\" {\n    provide { std.sys.Host } { ... }\n}",
             "test \"reads config\" {\n    provide { std.sys.MemFs } { ... }\n}"
         )
+        .ON404 => (
+            "Non-`main` function wires a live host or `*.Live` layer in `provide`",
+            "Providing live production layers inside helper functions silently overrides test mocks from callers and reconstructs stateful layers on every call. Declare the service in `needs` and wire live layers at `main`.",
+            "pub fn load_user(id: u64) -> User needs { std.sys.Net } {\n    provide { Db.Live } {\n        Db.find_user(id)\n    }\n}",
+            "pub fn load_user(id: u64) -> User needs { Db } {\n    Db.find_user(id)\n}"
+        )
+        .ON405 => (
+            "Nested `provide` re-provides the same layer or widens a sandboxed layer to `Host`",
+            "Re-providing the same layer inside an outer `provide` silently resets stateful layers such as `MemFs`, `SimClock`, or `Env.Test`, and widening a sandboxed `std.sys.*` mock back to `std.sys.Host` leaks real OS access into an isolated scope.",
+            "provide { std.sys.MemFs } {\n    std.sys.write_text(\"a.txt\", \"1\")?\n    provide { std.sys.MemFs } {\n        let _ = std.sys.Fs.read_text(\"a.txt\")?\n    }\n}",
+            "provide { std.sys.MemFs } {\n    std.sys.write_text(\"a.txt\", \"1\")?\n    let _ = std.sys.Fs.read_text(\"a.txt\")?\n}"
+        )
+        .ON406 => (
+            "Non-`main` function exceeds the configured `needs` capability threshold",
+            "Functions requesting many independent capabilities tangle pure domain logic with I/O orchestration and bypass least-privilege design. Extract pure helpers or group related operations behind a domain service.",
+            "pub fn sync() needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } {\n    ()\n}",
+            "pub fn sync() needs { OrderStore, std.sys.Clock } {\n    ()\n}"
+        )
+        .ON407 => (
+            "Non-test code calls ambient `dbg` outside tracked logging effects",
+            "`dbg` writes to stderr without declaring `needs { std.Log }` or `needs { std.sys.Stdio }`. Remove debug calls before shipping or log through `std.Log`.",
+            "pub fn parse(line: str) -> str {\n    dbg(line.trim())\n}",
+            "pub fn parse(line: str) -> str needs { std.Log } {\n    let trimmed = line.trim()\n    std.Log.debug(\"parsed line\")\n    trimmed\n}"
+        )
         .ON501 => (
             "File references a symbol forbidden by an architectural boundary rule",
             "Enforces `[[boundaries]]` rules in `oneg.toml` so layered modules cannot silently depend on forbidden packages or I/O services.",
@@ -350,7 +386,7 @@ priv fn rule_meta(id: RuleId) -> RuleMeta {
     }
 }
 
-/// Returns metadata for all 21 built-in rules in canonical code order.
+/// Returns metadata for all 25 built-in rules in canonical code order.
 priv fn all_rules() -> Vec<RuleMeta> {
     [rule_meta(id) for id in all_rule_ids()]
 }

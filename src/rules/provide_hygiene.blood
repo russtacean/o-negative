@@ -1,0 +1,185 @@
+namespace oneg
+
+priv fn is_arena_layer_path(path: str) -> bool {
+    path == "Arena" || path.ends_with(".Arena")
+}
+
+// --- ON404: live_layer_in_fn ---
+
+priv fn check_live_layer_in_fn(mut ctx: FileContext, fn_name: str, blocks: Vec<ProvideBlock>) {
+    for block in blocks {
+        for entry in block.layers {
+            let base = provide_entry_base_path(entry)
+            if is_live_layer_path(base, ctx.ast.ns) {
+                emit(
+                    mut ctx
+                    .ON404
+                    entry.span
+                    fn_name
+                    "function `$fn_name` provides live layer `${entry.path}`"
+                    "declare the required service in `needs` and wire `${entry.path}` at `main` (or an entry point)"
+                )
+            }
+        }
+    }
+}
+
+// --- ON405: shadowed_provide ---
+
+priv fn is_std_sys_host_provider(canon: str) -> bool {
+    match canon {
+        "std.sys.Fs.Live" | "std.sys.SystemFs" | "std.sys.MemFs"
+            | "std.sys.SimFs" | "std.sys.DenyAllFs" | "std.sys.Fs.Empty"
+            | "std.sys.Clock.Live" | "std.sys.Clock.Fixed" | "std.sys.Clock.Test"
+            | "std.sys.Env.Live" | "std.sys.Env.Test" | "std.sys.Env.Fixed"
+            | "std.sys.SystemEnv"
+            | "std.sys.Stdio.Live" | "std.sys.Stdio.Null" | "std.sys.Stdio.Capture"
+            | "std.sys.Stdio.BrokenPipe" | "std.sys.Stdio.Full" | "std.sys.SystemStdio"
+            | "std.sys.Net.Live"
+            | "std.sys.Process.Live" | "std.sys.Process.Test" | "std.sys.SystemProcess"
+            | "std.sys.Signals.Live" | "std.sys.Signals.Test"
+            | "std.sys.Poll.Live" | "std.sys.Random.Live" | "std.sys.Tty.Live"
+            | "std.sys.Threads.Live" | "std.sys.Dns.Live" => true
+        _ => false
+    }
+}
+
+priv fn is_known_std_sys_canon(canon: str) -> bool {
+    canon == "std.sys.Host" || canon == "std.sys.FsSys" || is_std_sys_host_provider(canon)
+}
+
+priv fn canonical_std_ns_path(base: str) -> str {
+    if base.starts_with("sys.") {
+        let candidate = "std.$base"
+        if is_known_std_sys_canon(candidate) {
+            return candidate
+        }
+    }
+    if base.starts_with("tasks.Tasks.Deterministic.") {
+        return "std.$base"
+    }
+    match base {
+        "tasks.PoolTasks" | "tasks.Tasks.Deterministic" | "tasks.SimClock"
+            | "os.Libc" | "sim.SimClock" | "sim.NetEnv" | "sim.SimNet" => "std.$base"
+        _ => base.clone()
+    }
+}
+
+priv fn canonical_provide_path(base: str, ns: str) -> str {
+    if ns == "std" {
+        return canonical_std_ns_path(base)
+    }
+    if ns == "std.sys" || ns.starts_with("std.sys.") {
+        let candidate = "std.sys.$base"
+        if is_known_std_sys_canon(candidate) {
+            return candidate
+        }
+    }
+    if ns == "std.tasks" || ns.starts_with("std.tasks.") {
+        if base == "PoolTasks"
+            || base == "Tasks.Deterministic"
+            || base == "SimClock"
+            || base.starts_with("Tasks.Deterministic.")
+        {
+            return "std.tasks.$base"
+        }
+    }
+    if (ns == "std.os" || ns.starts_with("std.os.")) && base == "Libc" {
+        return "std.os.Libc"
+    }
+    if (ns == "std.sim" || ns.starts_with("std.sim."))
+        && (base == "SimClock" || base == "NetEnv" || base == "SimNet")
+    {
+        return "std.sim.$base"
+    }
+    base.clone()
+}
+
+priv fn entry_shadows_outer(inner_base: str, outer_base: str, ns: str) -> bool {
+    if is_arena_layer_path(inner_base) || is_arena_layer_path(outer_base) {
+        return false
+    }
+    let inner_canon = canonical_provide_path(inner_base, ns)
+    let outer_canon = canonical_provide_path(outer_base, ns)
+    if inner_canon == outer_canon {
+        return true
+    }
+    inner_canon == "std.sys.Host" && is_std_sys_host_provider(outer_canon)
+}
+
+priv fn find_shadowed_outer_path(
+    blocks: Vec<ProvideBlock>
+    inner_idx: u64
+    inner_entry: ProvideLayerEntry
+    ns: str
+) -> Option<str> {
+    let inner_open = blocks[inner_idx].header_open
+    let inner_close = blocks[inner_idx].header_close
+    let inner_base = provide_entry_base_path(inner_entry)
+    let k = inner_idx
+    while k > 0 {
+        k -= 1
+        let .Some(ob) = blocks[k].body_range else { continue }
+        if inner_open < ob.start || inner_close > ob.end {
+            continue
+        }
+        for oe in blocks[k].layers {
+            let outer_base = provide_entry_base_path(oe)
+            if entry_shadows_outer(inner_base, outer_base, ns) {
+                return .Some(oe.path.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn check_shadowed_provide(mut ctx: FileContext, item_name: str, blocks: Vec<ProvideBlock>) {
+    for i in 1..blocks.len() {
+        for inner_entry in blocks[i].layers {
+            if find_shadowed_outer_path(blocks, i, inner_entry, ctx.ast.ns) is .Some(outer_path) {
+                emit(
+                    mut ctx
+                    .ON405
+                    inner_entry.span
+                    item_name
+                    "nested `provide` layer `${inner_entry.path}` shadows outer `$outer_path` in `$item_name`"
+                    "remove the duplicate `provide` or keep one scope so stateful layers (such as MemFs or SimClock) are not silently reset"
+                )
+            }
+        }
+    }
+}
+
+// --- Entry point ---
+
+priv fn check_fn_provide_rules(mut ctx: FileContext, f: FnItem) {
+    let .Some(body) = f.body else { return }
+    let blocks = find_provide_blocks(ctx.ast.tokens, body)
+    if blocks.is_empty() {
+        return
+    }
+    if !is_main_fn_name(f.name) && !f.is_extern && !is_ffi_fn(f.attrs) {
+        check_live_layer_in_fn(mut ctx, f.name, blocks)
+    }
+    check_shadowed_provide(mut ctx, f.name, blocks)
+}
+
+priv fn check_test_provide_rules(mut ctx: FileContext, t: TestItem) {
+    let .Some(body) = t.body else { return }
+    let blocks = find_provide_blocks(ctx.ast.tokens, body)
+    if blocks.is_empty() {
+        return
+    }
+    check_shadowed_provide(mut ctx, t.name, blocks)
+}
+
+/// Evaluates ON404-ON405 provide hygiene rules on ctx.ast, appending into ctx.findings.
+priv fn run_provide_rules(mut ctx: FileContext) {
+    for i in 0..ctx.ast.items.len() {
+        match ctx.ast.items[i] {
+            .Fn(f) => check_fn_provide_rules(mut ctx, f)
+            .Test(t) => check_test_provide_rules(mut ctx, t)
+            .Decl(_) => ()
+        }
+    }
+}

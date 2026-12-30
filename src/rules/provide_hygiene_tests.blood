@@ -1,0 +1,311 @@
+namespace oneg
+
+priv fn run_provide(path: str, src: str) -> Vec<Finding> {
+    let ast = parse_file(path, src)
+    let ctx = new_file_context(move ast)
+    run_provide_rules(mut ctx)
+    ctx.findings
+}
+
+priv fn run_provide_for(path: str, src: str, code: str) -> Vec<Finding> {
+    let all = run_provide(path, src)
+    let out: Vec<Finding> = []
+    for f in move all {
+        if f.code == code {
+            out.push(move f)
+        }
+    }
+    out
+}
+
+// --- ON404: live_layer_in_fn ---
+
+test "ON404 flags non-main function providing *.Live or live host layers" {
+    let src = """
+namespace app
+
+pub fn load_user(id: u64) -> u64 {
+    provide { Db.Live, std.sys.Host } {
+        id
+    }
+}
+"""
+    let findings = run_provide_for("src/users.blood", src, "ON404")
+    assert findings.len() == 2
+    assert findings[0].code == "ON404"
+    assert findings[0].slug == "live_layer_in_fn"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].file == "src/users.blood"
+    assert findings[0].span.start_line == 4
+    assert findings[0].symbol == "load_user"
+    assert findings[0].message == "function `load_user` provides live layer `Db.Live`"
+    assert findings[0].hint.contains("Db.Live")
+    assert findings[1].message == "function `load_user` provides live layer `std.sys.Host`"
+}
+
+test "ON404 flags PoolTasks, SystemFs, FsSys, Libc, and namespace-relative forms" {
+    let src = """
+namespace app
+
+priv fn wire_all() {
+    provide { std.tasks.PoolTasks, std.sys.SystemFs, std.sys.FsSys, std.os.Libc } {
+        ()
+    }
+}
+"""
+    let findings = run_provide_for("src/wire.blood", src, "ON404")
+    assert findings.len() == 4
+    assert findings[0].message.contains("std.tasks.PoolTasks")
+    assert findings[1].message.contains("std.sys.SystemFs")
+    assert findings[2].message.contains("std.sys.FsSys")
+    assert findings[3].message.contains("std.os.Libc")
+
+    let sys_src = """
+namespace std.sys
+
+priv fn helper() {
+    provide { Host } { () }
+}
+"""
+    let sys_findings = run_provide_for("src/sys.blood", sys_src, "ON404")
+    assert sys_findings.len() == 1
+    assert sys_findings[0].symbol == "helper"
+}
+
+test "ON404 flags lowercase builder constructors and ignores match arm patterns" {
+    let src = """
+namespace app
+
+pub fn connect_all(url: str) {
+    provide { Db.Live.connect(url), std.tasks.PoolTasks.with_threads(4) } {
+        ()
+    }
+}
+
+pub fn pick_mock(mode: Mode) {
+    provide { match mode { Mode.Live => Db.Mock, Mode.Test => Db.Fake } } {
+        ()
+    }
+}
+"""
+    let findings = run_provide_for("src/builders.blood", src, "ON404")
+    assert findings.len() == 2
+    assert findings[0].symbol == "connect_all"
+    assert findings[0].message.contains("Db.Live.connect")
+    assert findings[1].symbol == "connect_all"
+    assert findings[1].message.contains("std.tasks.PoolTasks.with_threads")
+}
+
+test "ON404 allows main, dotted main, FFI functions, Arena, mocks, wrappers, and tests" {
+    let src = """
+namespace app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Db.Live } {
+        0
+    }
+}
+
+pub fn App.main() -> u8 {
+    provide { std.sys.Host } {
+        0
+    }
+}
+
+@c_fn
+priv fn bridge_c() {
+    provide { std.os.Libc } { () }
+}
+
+@export
+pub fn exported_entry() {
+    provide { std.sys.Host } { () }
+}
+
+@extern
+priv fn extern_bridge() {
+    provide { std.os.Libc } { () }
+}
+
+pub fn run_helper() {
+    provide { std.mem.Arena, std.sys.MemFs, Db.Log } {
+        let mode = Mode.Live
+        let _ = mode
+    }
+}
+
+test "tests are checked by ON403 not ON404" {
+    provide { std.sys.Host } {
+        assert true
+    }
+}
+"""
+    let findings = run_provide_for("src/ok.blood", src, "ON404")
+    assert findings.is_empty()
+}
+
+// --- ON405: shadowed_provide ---
+
+test "ON405 flags exact duplicate layers including builder constructors" {
+    let src = """
+namespace app
+
+test "duplicate MemFs" {
+    provide { std.sys.MemFs } {
+        let x = 1
+        provide { std.sys.MemFs } {
+            assert x == 1
+        }
+    }
+}
+
+test "duplicate MemFs with builder" {
+    let m = Map.new()
+    provide { std.sys.MemFs } {
+        provide { std.sys.MemFs.with_files(m) } {
+            assert true
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { Db.Live, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let a = 1
+        provide { Db.Live, std.sys.SystemEnv, std.tasks.PoolTasks } {
+            let _ = a
+            0
+        }
+    }
+}
+"""
+    let findings = run_provide_for("src/shadow.blood", src, "ON405")
+    assert findings.len() == 5
+    assert findings[0].code == "ON405"
+    assert findings[0].slug == "shadowed_provide"
+    assert findings[0].severity == Severity.Warn
+    assert findings[0].span.start_line == 6
+    assert findings[0].symbol == "duplicate MemFs"
+    assert findings[0].message.contains("std.sys.MemFs")
+    assert findings[1].span.start_line == 15
+    assert findings[1].message.contains("std.sys.MemFs.with_files")
+    assert findings[1].message.contains("std.sys.MemFs")
+    assert findings[2].span.start_line == 24
+    assert findings[2].message.contains("Db.Live")
+    assert findings[3].message.contains("std.sys.SystemEnv")
+    assert findings[4].message.contains("std.tasks.PoolTasks")
+}
+
+test "ON405 flags widening std.sys providers back to Host and namespace-relative forms" {
+    let src = """
+namespace app
+
+pub fn main() -> u8 {
+    provide { std.sys.MemFs } {
+        let _ = 1
+        provide { std.sys.Host } {
+            0
+        }
+    }
+}
+
+test "widening Clock.Fixed and SystemFs back to Host" {
+    provide { std.sys.Clock.Fixed } {
+        provide { std.sys.Host } {
+            assert true
+        }
+    }
+    provide { std.sys.SystemFs } {
+        provide { std.sys.Host } {
+            assert true
+        }
+    }
+}
+"""
+    let findings = run_provide_for("src/widen.blood", src, "ON405")
+    assert findings.len() == 3
+    assert findings[0].message.contains("std.sys.Host")
+    assert findings[0].message.contains("std.sys.MemFs")
+    assert findings[1].message.contains("std.sys.Host")
+    assert findings[1].message.contains("std.sys.Clock.Fixed")
+    assert findings[2].message.contains("std.sys.Host")
+    assert findings[2].message.contains("std.sys.SystemFs")
+
+    let std_src = """
+namespace std
+
+priv fn std_dup_and_widen() {
+    provide { sys.MemFs } {
+        provide { std.sys.MemFs } { () }
+    }
+    provide { sys.MemFs } {
+        provide { sys.Host } { () }
+    }
+}
+"""
+    let std_findings = run_provide_for("src/std_shadow.blood", std_src, "ON405")
+    assert std_findings.len() == 2
+    assert std_findings[0].message.contains("std.sys.MemFs")
+    assert std_findings[0].message.contains("sys.MemFs")
+    assert std_findings[1].message.contains("sys.Host")
+    assert std_findings[1].message.contains("sys.MemFs")
+}
+
+test "ON405 allows narrowing Host, separate services, FsSys, cross-mock swaps, wrappers, Arena, and siblings" {
+    let src = """
+namespace app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let _ = 1
+        provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+            0
+        }
+    }
+}
+
+pub fn wrappers_and_arena() {
+    provide { Db.Live, std.mem.Arena } {
+        let _ = 1
+        provide { Db.Log, std.mem.Arena } {
+            ()
+        }
+    }
+}
+
+test "distinct services, FsSys, cross-mock swaps, and sequential sibling provides" {
+    provide { std.sys.MemFs } {
+        let _ = 1
+        provide { std.sys.Clock.Fixed } {
+            assert true
+        }
+    }
+    provide { std.sys.SystemFs } {
+        provide { std.sys.FsSys } {
+            assert true
+        }
+    }
+    provide { std.sys.Stdio.Null } {
+        provide { std.sys.Stdio.Capture } {
+            provide { std.sys.Stdio.Full } {
+                assert true
+            }
+        }
+    }
+    provide { std.sys.Stdio.Null } {
+        provide { std.sys.Stdio.BrokenPipe } {
+            assert true
+        }
+    }
+    provide { std.tasks.PoolTasks } {
+        provide { std.tasks.Tasks.Deterministic } {
+            assert true
+        }
+    }
+    provide { std.sys.MemFs } {
+        assert true
+    }
+}
+"""
+    let findings = run_provide_for("src/shadow_ok.blood", src, "ON405")
+    assert findings.is_empty()
+}

@@ -27,7 +27,7 @@ Value-taking flags accept both `--flag value` and `--flag=value`. Boolean flags 
 
 ### `oneg rules [--json]`
 
-Lists all 21 built-in rules (`ON101`–`ON602`) in canonical code order.
+Lists all 25 built-in rules (`ON101`–`ON602`) in canonical code order.
 
 - Default text output prints fixed-width columns: `code`, `default_severity`, `slug`, and `summary`.
 - `--json` emits a `schema_version: 1` JSON catalog; see [JSON output](#json-output).

@@ -1,6 +1,6 @@
 # Rules
 
-`oneg` includes 21 rules across six groups (`ON1xx`–`ON6xx`). Use the table to find a rule, read its examples, and check its default severity.
+`oneg` includes 25 rules across six groups (`ON1xx`–`ON6xx`). Use the table to find a rule, read its examples, and check its default severity.
 
 - Press `/` to search by code, name, group, or description, or narrow by group, default severity, or scope.
 - Active filters are saved in the URL so you can share a filtered view.
@@ -27,6 +27,10 @@
 | [ON401](ON401.md) | `broad_host_effect` | `ON4xx` | Non-`main` function or layer requests the broad `std.sys.Host` capability bundle | warn | — |
 | [ON402](ON402.md) | `raw_libc_effect` | `ON4xx` | Non-FFI function or layer depends on raw `std.os.Libc` | advice | — |
 | [ON403](ON403.md) | `live_layer_in_test` | `ON4xx` | Unit test wires a live host layer (`Host`, `*.Live`, `PoolTasks`, `SystemFs`, `FsSys`, `Libc`) | advice | — |
+| [ON404](ON404.md) | `live_layer_in_fn` | `ON4xx` | Non-`main` function wires a live host or `*.Live` layer in `provide` | warn | — |
+| [ON405](ON405.md) | `shadowed_provide` | `ON4xx` | Nested `provide` re-provides the same layer or widens a sandboxed layer to `Host` | warn | — |
+| [ON406](ON406.md) | `broad_effect_row` | `ON4xx` | Non-`main` function exceeds the configured `needs` capability threshold | advice | — |
+| [ON407](ON407.md) | `ambient_dbg_call` | `ON4xx` | Non-test code calls ambient `dbg` outside tracked logging effects | advice | — |
 | [ON501](ON501.md) | `boundary_violation` | `ON5xx` | File references a symbol forbidden by an architectural boundary rule | warn | — |
 | [ON601](ON601.md) | `blocking_in_lock` | `ON6xx` | Blocking sleep, channel, or I/O call inside a mutex lock | warn | — |
 | [ON602](ON602.md) | `blocking_in_defer` | `ON6xx` | Blocking channel or network call inside `defer` or `errdefer` | warn | — |
